@@ -8,10 +8,28 @@
     .preview-panel:not(.collapsed) { width: 320px; }
 }
 
+/* (2026-12-01) Below this width the strip on the left, the actions group on the right and a
+   usable prompt frame no longer fit on one row. The group keeps its place (right-aligned) but
+   moves to its own row ABOVE the frame, which gets its full width back - same thing the user
+   had before, only inside the input panel instead of the removed top row. */
+@media (max-width: 1150px) {
+    .input-container { flex-wrap: wrap; }
+    .input-side-bar { order: -1; flex: 1 0 100%; max-width: none; justify-content: flex-end; }
+    .input-wrapper { flex: 0 1 800px; }
+}
+
 @media (max-width: 768px) {
     .sidebar { position: fixed; left: 0; top: 0; height: 100vh; z-index: 100; transform: translateX(-100%); }
     .sidebar.open { transform: translateX(0); }
     .menu-btn { display: block !important; }
+    /* (2026-12-01) The floating sidebar toggle sits over the conversation here, so the first
+       message starts below it instead of underneath the button. */
+    .chat-container { padding-top: 56px; }
+    /* (2026-12-01) Only the two icons stay beside the prompt frame here; the working-root field
+       would eat the frame's whole width, and the same group shows it full width inside the
+       Files panel (the panel is an overlay on this width). */
+    .input-side-bar { min-width: 0; }
+    .input-side-bar .working-root-chip { display: none; }
     .files-panel { position: fixed; right: 0; top: 0; height: 100vh; z-index: 100; transform: translateX(100%); width: var(--files-panel-width); }
     .files-panel.open { transform: translateX(0); }
     .preview-panel { position: fixed; right: 0; top: 0; height: 100vh; z-index: 99; transform: translateX(100%); width: 320px; transition: transform 0.3s ease; }
@@ -47,13 +65,19 @@
     .diff-block-arrow { width: 26px; height: 26px; font-size: 14px; }
 }
 
+/* (2026-12-01) The sidebar toggle used to sit in the removed top row. It is the only control
+   that row still had to host and it only ever appears on narrow screens (the <=768px rule above
+   turns it on), where it floats over the top-left corner of the conversation frame. On desktop
+   it stays display:none, so the messages get the full height up to the window's top edge. */
 .menu-btn {
     display: none;
-    background: none;
-    border: none;
+    position: absolute; top: 12px; left: 12px; z-index: 6;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
     color: var(--text-primary);
     cursor: pointer;
-    margin-right: 12px;
+    padding: 4px;
+    border-radius: 6px;
 }
 
 .streaming-code {

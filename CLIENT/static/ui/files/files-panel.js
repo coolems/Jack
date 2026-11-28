@@ -7,14 +7,15 @@
     
 // Files panel toggle + panel resize drag logic.
 
-// ===== HEADER ACTIONS RELOCATION =====
-// When the Files panel is open the shrinking .main header would squeeze these
-// controls into the stats text, so they are moved into the top of the panel
-// (#filesPanelTools) and returned to .header when the panel closes.
+// ===== ACTIONS GROUP RELOCATION =====
+// The settings icon, the Files toggle and the working-root field live beside the prompt frame
+// (.input-side-bar, index.html). While the Files panel is open they are moved into the top of
+// the panel (#filesPanelTools) so the file tree owns every pixel below them; closing the panel
+// puts the same node back into the prompt frame's slot.
 
 function _getHeaderActions() { return document.getElementById('headerActions'); }
 function _getFilesPanelTools() { return document.getElementById('filesPanelTools'); }
-function _getHeader() { return document.querySelector('.header'); }
+function _getInputSideBar() { return document.getElementById('inputSideBar'); }
 
 function relocateHeaderActionsIntoPanel() {
     const actions = _getHeaderActions();
@@ -22,14 +23,18 @@ function relocateHeaderActionsIntoPanel() {
     if (!actions || !tools) return;
     actions.classList.add('in-files-panel');
     tools.appendChild(actions);
+    const slot = _getInputSideBar();
+    // Flagged, not :empty - the slot's markup indentation is a text node, so :empty never matches.
+    if (slot) slot.classList.add('is-empty');
 }
 
-function relocateHeaderActionsToHeader() {
+function relocateHeaderActionsToInputArea() {
     const actions = _getHeaderActions();
-    const header = _getHeader();
-    if (!actions || !header) return;
+    const slot = _getInputSideBar();
+    if (!actions || !slot) return;
     actions.classList.remove('in-files-panel');
-    header.appendChild(actions);
+    slot.appendChild(actions);
+    slot.classList.remove('is-empty');
 }
 
 // ===== PANEL TOGGLE =====
@@ -51,7 +56,7 @@ function toggleFilesPanel() {
 
         panel.style.width = '';
 
-        relocateHeaderActionsToHeader();
+        relocateHeaderActionsToInputArea();
 
     } else {
 

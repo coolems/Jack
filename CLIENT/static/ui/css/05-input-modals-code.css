@@ -8,8 +8,13 @@
     /* (2026-10-15) prompt frame keeps its original full-width sizing/centering.
        License badge lives in the bottom-left corner on a layer UNDER the
        prompt frame, so resizing can never let the prompt visually cover it -
-       the frame simply stays on top where they meet. */
+       the frame simply stays on top where they meet.
+       (2026-12-01 user request) The row is a flex row now: the prompt frame first, then the
+       settings / Files / working-root slot (.input-side-bar below) which the frame's
+       margin-right:auto pushes to the right edge. The frame SHRINKS when the slot needs room,
+       so the two can never overlap. */
     position: relative; padding: 24px; background: var(--bg-primary); border-top: 1px solid var(--border); flex-shrink: 0;
+    display: flex; align-items: flex-start; gap: 12px;
     /* Width of the info strip (clock + statistics + wordmark + license) on the left.
        305px is the statistics window: the widest realistic line, "128K ctx | 12.3K sent |
        102.4K left | \u26A1 128.5 t/s (est)", is 282px of text at 12.5px inside a 305px pill,
@@ -26,7 +31,9 @@
     /* Pinned to the right of the info strip: margin-left IS the strip width, so the frame
        sits 12px after the widest thing in the strip at every window width (no centring air).
        It keeps its 800px size while there is room and narrows instead of ever covering the
-       strip. */
+       strip - and (2026-12-01) it also gives up width to the actions slot on its right, which
+       is why it is a shrinking flex item with no hard width. */
+    flex: 0 1 800px; min-width: 0;
     max-width: min(800px, calc(100% - var(--info-strip)));
     margin-left: var(--info-strip);
     margin-right: auto;
@@ -35,6 +42,39 @@
     display: flex; flex-direction: column; gap: 12px;
     transition: border-color 0.2s;
 }
+
+/* ===== ACTIONS SLOT NEXT TO THE PROMPT FRAME (2026-12-01) =====
+   Home of #headerActions while the Files panel is closed: settings icon, Files toggle and the
+   working-root field, right of the prompt frame and top-edge aligned with it, in ONE row and in
+   the same order they had in the old top row. It is a flex item with flex: 0 0 auto, so it is
+   never squeezed vertically and never stretched down the frame's height.
+   Width budget: 436px is the row at full size (two 36px icons + gaps + the chip's own 340px cap)
+   and 216px is the floor (icons + the chip's 120px minimum). The slot carries the larger
+   flex-shrink, so when the window is not wide enough for both, the CHIP gives way first and the
+   prompt frame only narrows after the row has reached its floor. */
+.input-side-bar {
+    flex: 0 5 auto;
+    min-width: 216px;
+    max-width: 436px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-end;
+}
+.input-side-bar .header-actions {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 12px;
+}
+.input-side-bar .working-root-chip { flex: 0 1 340px; min-width: 120px; max-width: 340px; }
+.input-side-bar .working-root-chip-label { max-width: none; min-width: 0; }
+.input-side-bar .working-root-chip-input { min-width: 0; }
+/* Files panel open: the group is inside #filesPanelTools, so the slot is flagged empty by
+   files-panel.js and must not leave a gap (or, on narrow screens, a whole empty row) next to
+   the prompt frame. (:empty cannot be used - the markup indents leave text nodes in the slot.) */
+.input-side-bar.is-empty { display: none; }
 
 
 .input-wrapper:focus-within { border-color: var(--accent); }

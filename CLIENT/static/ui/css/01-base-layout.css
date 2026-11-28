@@ -186,17 +186,6 @@ body {
 /* ===== MAIN AREA ===== */
 .main { flex: 1; display: flex; flex-direction: column; position: relative; min-width: 0; }
 
-.header {
-    height: 60px;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 24px;
-    background: var(--bg-primary);
-    flex-shrink: 0;
-}
-
 .logo {
     font-size: 20px;
     font-weight: 600;
@@ -206,11 +195,12 @@ body {
     -webkit-text-fill-color: transparent;
 }
 
-.header-left {
-    display: flex;
-    align-items: center;
-}
-
+/* ===== SETTINGS / FILES / WORKING-ROOT GROUP =====
+   (2026-12-01 user request) The old 60px top row (.header) was removed so the conversation runs
+   to the top edge of the window. This group - settings icon, Files toggle, working-root field -
+   now lives in the input panel (see .input-side-bar in css/05), to the RIGHT of the prompt
+   frame, in the same order it had above. Opening the Files panel still moves the whole group
+   into #filesPanelTools (rules below), so the file tree keeps every pixel under it. */
 .header-actions { display: flex; gap: 12px; align-items: center; }
 
 /* ===== CONNECTION STATUS =====
@@ -325,10 +315,10 @@ body {
     .working-root-chip.editing .working-root-chip-label { display: none; }
     .working-root-chip.editing .working-root-chip-input { display: block; }
 
-    /* ===== HEADER ACTIONS RELOCATED INTO FILES PANEL (2026-11-26) =====
-       When #filesPanel is open, JS moves #headerActions into #filesPanelTools so the
-       shrinking .main header no longer squeezes the icons into the history-status text.
-       The same node is moved back into .header when the panel closes. */
+    /* ===== ACTIONS GROUP RELOCATED INTO FILES PANEL =====
+       (2026-11-26) When #filesPanel is open the group is moved into #filesPanelTools so it never
+       has to compete for a row with the prompt frame; (2026-12-01) the place it returns to when
+       the panel closes is the input panel slot (.input-side-bar, right of the prompt frame). */
     .files-panel-tools { display: none; }
     .files-panel-tools:not(:empty) {
         display: block;
