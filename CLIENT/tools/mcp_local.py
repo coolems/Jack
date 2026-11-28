@@ -15,23 +15,23 @@ card on THIS chat and the role gate matches the schema exactly.
 
 import json
 import logging
-import threading
+from contextvars import ContextVar
 from typing import Any, Dict
 
 logger = logging.getLogger("COOLEMS.MCP.LocalTools")
 
 #: The turn's context, installed for the duration of one call (see set_call_context).
-_context_local = threading.local()
+_context_local = ContextVar("mcp_call_context", default=None)
 
 
-def set_call_context(ctx: Dict[str, Any]) -> None:
+def set_call_context(ctx: Dict[str, Any]):
     """Install the calling turn's context for the duration of one MCP meta-tool call."""
-    _context_local.context = ctx if isinstance(ctx, dict) else {}
+    return _context_local.set(ctx if isinstance(ctx, dict) else {})
 
 
-def clear_call_context() -> None:
+def clear_call_context(token) -> None:
     """Drop it, so a stale turn's websocket/role can never leak into the next call."""
-    _context_local.context = {}
+    _context_local.reset(token)
 
 
 def _err(msg: str) -> str:
@@ -54,6 +54,11 @@ async def list_mcp_servers() -> str:
     if reg is None:
         return err
     rows = reg.status()
+    role = _ctx().get("role")
+    for row in rows:
+        client = reg.get(row["name"])
+        if role and client.connected and client.cfg.allows_role(role):
+            row["requestable_tools"] = [t.name for t in client.tools]
     if not rows:
         return "No MCP servers are enabled. Add one to CLIENT/client_config/mcp_servers.json."
     return json.dumps({"servers": rows, "problems": reg.problems}, ensure_ascii=False, indent=2)
@@ -125,7 +130,7 @@ async def read_mcp_resource(server: str, uri: str) -> str:
 
 def _ctx() -> Dict[str, Any]:
     """The calling turn's context, installed by tools.local_registry around the call."""
-    ctx = getattr(_context_local, "context", None)
+    ctx = _context_local.get()
     return ctx if isinstance(ctx, dict) else {}
 
 
@@ -150,7 +155,7 @@ MCP_TOOL_DEFINITIONS: Dict[str, Dict] = {
             "name": "list_mcp_servers",
             "description": (
                 "List the MCP servers configured in this CLIENT: enabled, connected, tool "
-                "count, resource count, and the failure reason for any that did not connect. "
+                "count, exact requestable tool names for your role, resource count, and the failure reason for any that did not connect. "
                 "Call this before using an mcp__<server>__<tool> name so you never guess one."),
             "parameters": {"type": "object", "properties": {}, "required": []},
         },

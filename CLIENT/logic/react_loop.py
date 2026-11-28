@@ -30,6 +30,8 @@ from client_config import (
     AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION,
     AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
     AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS,
+    AGENTIC_MAX_TOOL_ARGS_CHARS,
+    AGENTIC_TRUNCATION_RESUME_THINKING,
     get_context_window,
 )
 
@@ -56,6 +58,7 @@ from .tool_lock import tool_lock, SCREEN_BROWSER_TOOLS
 # histogram, unremovable block, injected notices, per-tool schema cost, top contributors)
 # instead of a single percentage line.
 from .context_report import build_budget_report, log_budget
+from .read_tasks import ReadTasks
 from .tool_arguments import argument_problem, input_error
 from .tool_markup import (
     parse_markup_tool_calls as _parse_markup_tool_calls,
@@ -104,6 +107,27 @@ def _is_context_exhaustion(err: BaseException) -> bool:
     return ("truncated its own tool-call" in text
             or "exceeds the context window" in text
             or "requests are never truncated" in text)
+
+
+def _tool_call_args_chars(tc: Dict) -> int:
+    """Serialized size (chars) of one tool call's arguments, for the payload budget."""
+    if not isinstance(tc, dict):
+        return 0
+    func = tc.get("function")
+    args = func.get("arguments") if isinstance(func, dict) else None
+    if isinstance(args, str):
+        return len(args)
+    if isinstance(args, dict):
+        try:
+            return len(json.dumps(args))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _oversized_tool_calls(tool_calls: List[Dict], limit: int) -> List[Dict]:
+    """Tool calls whose serialized arguments exceed *limit* chars (pre-flight budget)."""
+    return [tc for tc in tool_calls if _tool_call_args_chars(tc) > limit]
 
 
 def _loop_boundary(messages: List[Dict]) -> int:
@@ -353,13 +377,14 @@ async def run_react_loop(
     context_recoveries = 0
     MAX_CONTEXT_RECOVERIES = 3
 
-    # TRUNCATION-RESUME BUDGET - how many times this run may ask the model to resume a
-    # response cut off at the output token limit (finish_reason == "length"). A truncated
-    # answer is NOT an ordinary thinking step: without this budget the loop would hit
-    # max-thinking-iterations, inject 'end with TASK DONE' and re-ask from scratch forever.
-    # After the budget is spent we accept the best partial answer instead of looping.
+    # TRUNCATION-RESUME COUNTER - how many times this run has resumed a response cut off at
+    # the output token limit (finish_reason == "length"). A truncated answer is now a
+    # CONTINUATION signal, never a terminal failure: the loop keeps resuming (thinking
+    # disabled, see suppress_thinking_next) until the model emits finish_reason == "stop",
+    # bounded only by the global AGENTIC_MAX_TOOL_ITERATIONS cap. The partial is preserved so
+    # no user-visible work is ever lost to the truncation notice.
     truncation_resumes = 0
-    MAX_TRUNCATION_RESUMES = 2
+    suppress_thinking_next = False
 
     # CONTEXT-GUARDIAN BUDGET - how many times this run may inject the near-limit
     # guardian message. It fires at AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION of the FULL
@@ -423,6 +448,14 @@ async def run_react_loop(
     _tools_for_est = getattr(config, "ollama_tools", None) or []
     est_tools_tokens = await _schema_token_cost(config, _tools_for_est)
 
+
+    reads = ReadTasks()
+
+    async def run_read(name, arguments):
+        result = await tool_executor.execute(tool_name=name, tool_args=arguments,
+                    conversation_history=[], live_messages=[], websocket=config.websocket,
+                    conversation_id=getattr(config, "conversation_id", None))
+        return _clip_tool_result(str(result))
 
     try:
         while tool_iteration < AGENTIC_MAX_TOOL_ITERATIONS:
@@ -620,6 +653,7 @@ async def run_react_loop(
                 messages = safe_trim_history(
                     messages, trim_budget, live_protected,
                     loop_start=_loop_boundary(messages),
+                    compact=True,
                 )
                 # Post-trim figure uses the SAME expression as the decision (local estimate +
                 # server overhead): the overhead form survives a rebuild of the list, so the
@@ -746,6 +780,7 @@ async def run_react_loop(
                 messages = safe_trim_history(
                     messages, trim_budget, live_protected,
                     loop_start=_loop_boundary(messages), allow_loop_trim=True,
+                    compact=True,
                 )
                 current_tokens = get_token_count(messages) + est_tools_tokens + anchor_overhead
                 if current_tokens < guardian_limit:
@@ -770,7 +805,14 @@ async def run_react_loop(
             # a multi-hour agentic run. The trim-budget rule above makes this rare; this is
             # the safety net for when it still happens (e.g. protected messages alone are huge).
             try:
-                provider_result, stats = await call_provider_with_retry(config, updated_messages)
+                provider_result, stats = await call_provider_with_retry(
+                    config, updated_messages,
+                    enable_thinking_override=(
+                        AGENTIC_TRUNCATION_RESUME_THINKING if suppress_thinking_next else None
+                    ),
+                )
+                # One-shot: the truncation-resume suppression applies to exactly this call.
+                suppress_thinking_next = False
 
 
             except RuntimeError as _prov_err:
@@ -796,6 +838,7 @@ async def run_react_loop(
                         messages, aggressive_limit, live_protected,
                         loop_start=_loop_boundary(messages),
                         allow_loop_trim=context_guardian_injections > 0,
+                        compact=True,
                     )
                     # Same re-arm rule as the other trims: the aggressive trim lowered the
                     # real cost, so the guardian must not stay armed/disarmed on a stale figure.
@@ -899,8 +942,11 @@ async def run_react_loop(
                     continue
                 if partial:
                     temp_thinking.append(partial)
-                if (truncation_resumes >= MAX_TRUNCATION_RESUMES
-                        or tool_iteration + 1 >= AGENTIC_MAX_TOOL_ITERATIONS):
+                # Terminal only at the GLOBAL iteration cap: a truncated generation is now a
+                # continuation signal, so the loop keeps resuming until the model finishes
+                # naturally (finish_reason == "stop"). The partial is already in temp_thinking
+                # above, so no visible work is discarded even if the cap is eventually hit.
+                if tool_iteration + 1 >= AGENTIC_MAX_TOOL_ITERATIONS:
                     notice = "The model response was cut off and could not be completed."
                     if discarded:
                         notice += " The incomplete tool-call batch did not run."
@@ -909,6 +955,10 @@ async def run_react_loop(
                     break
 
                 truncation_resumes += 1
+                # Force the continuation call to be concise: disable thinking so the model does
+                # not re-burn the whole output budget on a reasoning block before producing the
+                # actual answer/tool call (the observed root cause of finish_reason == "length").
+                suppress_thinking_next = True
                 if discarded:
                     instruction = ("Your previous tool-call batch was cut off and none of that batch ran. "
                                    "If still needed, send one small, complete tool call with valid arguments. "
@@ -922,14 +972,14 @@ async def run_react_loop(
                 else:
                     instruction = ("Your previous response was cut off before producing a visible answer. "
                                    "Answer directly and briefly, or make one small tool call if needed.")
-                logger.warning("[AGENTIC] Recovering incomplete generation (%s/%s, discarded_tools=%s)",
-                               truncation_resumes, MAX_TRUNCATION_RESUMES, discarded)
+                logger.warning("[AGENTIC] Recovering incomplete generation (attempt %s, discarded_tools=%s)",
+                               truncation_resumes, discarded)
                 if config.websocket:
                     try:
                         await config.websocket.send_text(json.dumps({
                             "type": "system",
                             "content": ("The model response was cut off. "
-                                        f"Recovering ({truncation_resumes}/{MAX_TRUNCATION_RESUMES})…"),
+                                        f"Recovering (attempt {truncation_resumes})…"),
                         }))
                     except Exception:
                         pass  # UI socket may already be closed
@@ -999,6 +1049,34 @@ async def run_react_loop(
                 }
                 messages.append(assistant_msg)
 
+                # ---- PRE-FLIGHT PAYLOAD BUDGET ----
+                # Reject any single tool call whose serialized arguments exceed the per-call
+                # budget BEFORE execution. This is the deterministic root-cause guard for the
+                # "one write_file carrying a 15KB build script" pattern that truncated a single
+                # generation. The model is told to split, and the OpenAI tool-result contract
+                # is kept valid with explicit "NOT EXECUTED" results for every skipped id.
+                _oversized = _oversized_tool_calls(tool_calls, AGENTIC_MAX_TOOL_ARGS_CHARS)
+                if _oversized:
+                    _oversized_names = ", ".join(dict.fromkeys(
+                        (tc.get("function") or {}).get("name", "?") for tc in _oversized))
+                    _skip_reason = ("NOT EXECUTED: this tool call's arguments are too large for "
+                                    "one generation. Split the payload into smaller calls - e.g. "
+                                    "write_file mode='a' repeatedly, or python_exec in chunks.")
+                    for tc in tool_calls:
+                        messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
+                                         "content": _skip_reason})
+                    messages.append({"role": "user", "content": (
+                        f"[SYSTEM NOTICE] Tool call(s) {_oversized_names} were rejected: their "
+                        f"arguments exceed the per-call budget ({AGENTIC_MAX_TOOL_ARGS_CHARS} chars). "
+                        "Split the payload into smaller calls and retry."
+                    )})
+                    logger.warning(
+                        "[AGENTIC] Rejected oversized tool call(s) %s (args > %s chars)",
+                        _oversized_names, AGENTIC_MAX_TOOL_ARGS_CHARS,
+                    )
+                    tool_iteration += 1
+                    continue
+
 
                 # Execute each tool call of this batch. Re-check the stop event between
                 # individual tools of a multi-tool batch so a cancel mid-batch stops the
@@ -1030,6 +1108,24 @@ async def run_react_loop(
                     # ToolExecutor (no SERVER source to compile). Grow the schema and
                     # re-count its cost so the budget chain matches what is actually sent.
                     _fn = (tc.get("function") or {}).get("name", "") if isinstance(tc, dict) else ""
+                    schema = {}
+                    for _d in getattr(config, "ollama_tools", None) or []:
+                        _func = _d.get("function") if isinstance(_d, dict) else None
+                        if isinstance(_func, dict) and _func.get("name"):
+                            schema[_func["name"]] = _func
+                    if _fn not in schema:
+                        messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
+                                         "content": "Not executed: request the exact tool schema first."})
+                        continue
+                    if _fn in ("start_background_read", "collect_background_read"):
+                        args = tc["function"].get("arguments", {})
+                        try:
+                            args = json.loads(args) if isinstance(args, str) else args
+                            content = await reads.handle(_fn, args, schema, run_read)
+                        except Exception as exc:
+                            content = f"Background read failed: {str(exc)[:500]}"
+                        messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": content})
+                        continue
                     if _fn == "request_tools":
                         _new_schema = await _handle_request_tools_call(tc, config, messages)
                         if _new_schema is not None:
@@ -1266,7 +1362,8 @@ async def run_react_loop(
 
 
         raise
-
+    finally:
+        await reads.close()
 
 
 # Tool-call markup parsing lives in logic/tool_markup.py (imported above as
@@ -1317,8 +1414,6 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     except Exception as e:  # pragma: no cover - defensive; a schema refresh must not break a turn
         logger.debug(f"[AGENTIC.DEBUG] react_loop - tool schema refresh failed (keeping previous): {e}")
         return None
-    if not local:
-        return None
 
     def _name_of(d: Any) -> str:
         return d.get("function", {}).get("name", "") if isinstance(d, dict) else ""
@@ -1334,7 +1429,7 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     except Exception:
         seam_names = local_names
     old_names = _names(old)
-    remote = [d for d in old if _name_of(d) not in seam_names]
+    remote = [d for d in old if _name_of(d) not in seam_names and not _name_of(d).startswith("mcp__")]
     remote_names = _names(remote)
     # GATED (2026-11-20): local tools enter the schema only via request_tools. Refresh
     # (re-decide role) the local tools ALREADY present; never auto-add a brand-new local
@@ -1342,7 +1437,7 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     new = remote + [d for d in local if _name_of(d) in old_names and _name_of(d) not in remote_names]
 
     new_names = _names(new)
-    if new_names == old_names:
+    if {_name_of(d): d for d in new} == {_name_of(d): d for d in old}:
         return None
 
     logger.info(
@@ -1393,8 +1488,12 @@ async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]
         )
         config.ollama_tools = new_schema
         added = sorted(_name_of(d) for d in new_schema if _name_of(d) not in current_names)
-        content = (f"Added tools to this turn's schema: {added or 'none (already available or not found in the catalog)'}. "
-                   "Continue with the task.")
+        available = {_name_of(d) for d in new_schema}
+        content = f"Added tools: {added}. Requested names now callable: {sorted(set(names) & available)}."
+        other = sorted(set(names) - available)
+        if other:
+            content += (f" Not callable by these names: {other} (category names are not functions). "
+                        "For MCP call list_mcp_servers and request its exact requestable_tools names.")
         logger.info(
             f"[AGENTIC.DEBUG] react_loop - request_tools({sorted(names)}) -> schema "
             f"{len(new_schema)} tool(s), added {added or 'none'}"

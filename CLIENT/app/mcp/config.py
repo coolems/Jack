@@ -98,9 +98,7 @@ class McpServerConfig:
 
     def allows_role(self, role) -> bool:
         """'*' = any authenticated role; an unknown role is refused (fail-closed)."""
-        if "*" in self.roles:
-            return True
-        return bool(role) and role in self.roles
+        return bool(role) and ("*" in self.roles or role in self.roles)
 
     def consent_kind(self) -> str:
         """Which consent card gates this server's first use."""

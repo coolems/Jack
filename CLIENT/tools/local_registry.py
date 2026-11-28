@@ -167,7 +167,7 @@ async def call(name: str, arguments: Dict[str, Any], *, websocket,
                     "Do not retry it or work around it with another tool.")
         # The context lives exactly as long as this call, so a resource read can ask a
         # consent card on THIS chat and no stale turn context can leak.
-        mcp.set_call_context(ctx)
+        token = mcp.set_call_context(ctx)
         try:
             result = mcp.MCP_HANDLERS[name](**(arguments or {}))
             if asyncio.iscoroutine(result):
@@ -180,7 +180,7 @@ async def call(name: str, arguments: Dict[str, Any], *, websocket,
             logger.error(f"[LOCAL-TOOL] {name} failed: {e!r}")
             return f"ERROR: local tool '{name}' failed: {type(e).__name__}: {e}"
         finally:
-            mcp.clear_call_context()
+            mcp.clear_call_context(token)
 
     if is_mcp_tool(name):
         # mcp__<server>__<tool>: the registry owns the role gate, consent and dispatch.

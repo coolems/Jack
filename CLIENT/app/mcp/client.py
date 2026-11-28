@@ -292,7 +292,8 @@ class McpClient:
         return self._reduce(result, tool)
 
     def _reduce(self, result: Any, tool: str) -> McpToolResult:
-        result = result or {}
+        if not isinstance(result, dict):
+            return McpToolResult("Invalid MCP tool result: expected an object.", is_error=True)
         parts = result.get("content") or []
         texts: List[str] = []
         blobs: List[str] = []
@@ -305,7 +306,7 @@ class McpClient:
                 texts.append(str(part.get("text") or ""))
             elif kind == "image" or (kind == "resource" and isinstance(part.get("resource"), dict)
                                      and part["resource"].get("blob")):
-                blob = str(part.get("blob") or part.get("resource", {}).get("blob") or "")
+                blob = str(part.get("data") or part.get("blob") or part.get("resource", {}).get("blob") or "")
                 mime = str(part.get("mimeType") or part.get("resource", {}).get("mimeType")
                            or "application/octet-stream")
                 saved = self._save_blob(blob, mime, tool)
@@ -319,6 +320,8 @@ class McpClient:
             else:
                 texts.append(f"[unsupported content part: {kind}]")
         body = "\n".join(t for t in texts if t)
+        if not body and isinstance(result.get("structuredContent"), dict):
+            body = json.dumps(result["structuredContent"], ensure_ascii=False)
         if blobs:
             body = (body + "\n" if body else "") + "\n".join(blobs)
         # Spill ONLY when the payload is oversized; a binary-only result uses the saved

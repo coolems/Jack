@@ -11,6 +11,8 @@ import inspect
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
+from app.read_task_schema import START, COLLECT, READ_TOOLS
+
 from .tool_cache import ToolCache
 from .tool_fetcher import ToolFetcher
 from .dynamic_loader import DynamicModuleLoader, ToolCompilationError
@@ -20,7 +22,9 @@ logger = logging.getLogger("COOLEMS.Tools.Remote.Orchestrator")
 
 def _def_name(d: Any) -> str:
     """Tool name from a definition dict ('' when malformed)."""
-    return d.get("function", {}).get("name", "") if isinstance(d, dict) else ""
+    if not isinstance(d, dict):
+        return ""
+    return d.get("definition", d).get("function", {}).get("name", "")
 
 
 #: The escalation escape hatch. Always present in an intent-gated starter set so the
@@ -71,7 +75,10 @@ _LOCAL_TOOL_HINTS = (
     "\n\n## CLIENT-local (also available on request)\n"
     "- ask_user_question — ask the user a question on a card (blocking or timed)\n"
     "- list_mcp_servers / list_mcp_resources / list_mcp_resource_templates / "
-    "read_mcp_resource — inspect connected MCP servers and read their resources"
+    "read_mcp_resource — list_mcp_servers returns exact requestable names. Use those schemas, "
+    "not raw network calls. Prefer native job IDs and collect outputs instead of resubmitting.\n"
+    "- For independent workspace reads, request grep/glob_files/read_file/list_files, then "
+    "use start_background_read and collect_background_read to overlap work."
 )
 
 
@@ -121,7 +128,7 @@ class RemoteToolOrchestrator:
         One shared in-flight task dedupes overlapping callers; nothing needs a lock because
         only the event-loop thread touches this state."""
         # Fast path - already initialized with data
-        if self._initialized and self._cache.get_definitions():
+        if self._initialized:
             return True
 
         # Another coroutine is already fetching — share its result (dedupe).
@@ -134,7 +141,7 @@ class RemoteToolOrchestrator:
             except Exception as e:
                 logger.error(f"[INIT] Lazy init failed while sharing in-flight task: {e}")
                 return False
-            return bool(self._cache.get_definitions())
+            return self._initialized
 
         # Start the fetch on THIS loop. create_task accepts a task 'name' since
         # Python 3.8; fall back to ensure_future (no name) for older venvs.
@@ -158,7 +165,7 @@ class RemoteToolOrchestrator:
             # (after a failure, or after clear_tools()) starts a fresh fetch.
             self._init_task = None
 
-        if count > 0:
+        if count > 0 or self._initialized:
             self._initialized = True
             logger.info(f"[INIT] Lazy init SUCCESS — {count} tools loaded from SERVER")
             return True
@@ -198,7 +205,10 @@ class RemoteToolOrchestrator:
         response before CoolemsClientProvider exists. Returns the number of tools;
         install_shared_modules() is idempotent."""
         try:
-            definitions = result.get("definitions", [])
+            if not isinstance(result.get("definitions"), list):
+                logger.error("Invalid tools response: missing definitions list")
+                return 0
+            definitions = result["definitions"]
             allowed_tools = result.get("allowed_tools")
 
             # Handle shared modules from SERVER
@@ -226,10 +236,6 @@ class RemoteToolOrchestrator:
                 _bl_count = len(self._config_constants["PYTHON_EXEC_BLOCKED_LIBS"])
                 logger.info(f"[INIT] python_exec blocked-libs set from SERVER: {_bl_count} module(s)"
                             + (" (EMPTY = allow everything)" if _bl_count == 0 else ""))
-
-            if not definitions:
-                logger.warning("SERVER sent empty tool list (no tools available)")
-                return 0
 
             # Store in cache
             self._cache.set_definitions(definitions, allowed_tools)
@@ -364,7 +370,8 @@ class RemoteToolOrchestrator:
             logger.warning("get_ollama_tools called but no definitions cached — SERVER may be unavailable")
 
         # Extract ONLY the definition field of each cached entry
-        tool_defs = [d["definition"] if "definition" in d else d for d in defs]
+        allowed = self._cache.get_allowed_tools()
+        tool_defs = [d.get("definition", d) for d in defs if allowed is None or _def_name(d) in allowed]
 
         local = await self.local_definitions(api_key)
         if local:
@@ -386,7 +393,7 @@ class RemoteToolOrchestrator:
         handler's starter_tools() call has already awaited before the turn runs. Returns ''
         when the SERVER shipped no catalog (empty tool list / legacy server)."""
         catalog = self._cache.get_catalog()
-        return (catalog + _LOCAL_TOOL_HINTS) if catalog else ""
+        return catalog + _LOCAL_TOOL_HINTS
 
     async def starter_tools(self, api_key: str = None, tool_types: List[str] = None) -> List[Dict]:
         """Intent-gated per-turn schema: only the folders matching the user's intent + request_tools.
@@ -403,18 +410,21 @@ class RemoteToolOrchestrator:
             folders.update(_INTENT_CATEGORY_MAP.get(t, ()))
 
         categories = self._cache.get_categories()
-        allowed = set(self._cache.get_allowed_tools() or [])
+        allowed = self._cache.get_allowed_tools()
         defs = self._cache.get_definitions()
 
         out: List[Dict] = []
         for d in defs:
             name = _def_name(d)
-            if allowed and name not in allowed:
+            if allowed is not None and name not in allowed:
                 continue
             if categories.get(name) in folders:
                 out.append(d["definition"] if "definition" in d else d)
 
+        out.extend(d for d in await self.local_definitions(api_key) if _def_name(d) == "list_mcp_servers")
         # request_tools always rides along (the escalation escape hatch).
+        if any(_def_name(d) in READ_TOOLS for d in out):
+            out.extend([START, COLLECT])
         out.append(REQUEST_TOOLS_DEFINITION)
 
         logger.info(
@@ -435,7 +445,7 @@ class RemoteToolOrchestrator:
         await self._ensure_initialized()
 
         categories = self._cache.get_categories()
-        allowed = set(self._cache.get_allowed_tools() or [])
+        allowed = self._cache.get_allowed_tools()
         defs = self._cache.get_definitions()
 
         requested = {n for n in (names or []) if isinstance(n, str) and n.strip()}
@@ -466,9 +476,9 @@ class RemoteToolOrchestrator:
         # Remote: keep already-granted + add the requested folders' tools (role-filtered).
         for d in defs:
             name = _def_name(d)
-            if allowed and name not in allowed:
+            if allowed is not None and name not in allowed:
                 continue
-            if name in existing or categories.get(name) in folders_to_add:
+            if name in existing or name in requested or categories.get(name) in folders_to_add:
                 _add(d["definition"] if "definition" in d else d)
 
         # Local: keep already-granted + add explicitly requested local tools.
@@ -477,6 +487,9 @@ class RemoteToolOrchestrator:
                 _add(d)
 
         # request_tools always stays.
+        if seen.intersection(READ_TOOLS):
+            _add(START)
+            _add(COLLECT)
         _add(REQUEST_TOOLS_DEFINITION)
 
         added = sorted(seen - existing)
@@ -511,18 +524,19 @@ class RemoteToolOrchestrator:
             pass
 
         allowed = self._cache.get_allowed_tools()
-        if allowed and tool_name not in allowed:
+        if allowed is not None and tool_name not in allowed:
             return False
-        return tool_name in self.tools or any(
-            d.get("function", {}).get("name") == tool_name
+        return any(
+            _def_name(d) == tool_name
             for d in self._cache.get_definitions()
         )
 
     async def get_tool_names(self, api_key: str = None) -> list:
         """Get all known tool names (remote + CLIENT-local)."""
         await self._ensure_initialized()  # Ensure tools are loaded first
-        names = sorted(d.get("function", {}).get("name", "")
-                       for d in self._cache.get_definitions())
+        allowed = self._cache.get_allowed_tools()
+        names = sorted(_def_name(d) for d in self._cache.get_definitions()
+                       if allowed is None or _def_name(d) in allowed)
         try:
             from tools.local_ask_registry import local_tool_names, allowed_for_role
             from app.keys import get_key_role
@@ -720,6 +734,9 @@ class RemoteToolOrchestrator:
         Context kwargs: websocket / conversation_id (python_exec stores them on a threading.local
         anchor so the sandboxed child can relay consent to this chat; desktop tools carry the id
         on 'tools._consent' to verify the per-app grant) and cycle (the turn's CycleRecorder)."""
+        if not await self.is_tool_allowed(tool_name, api_key):
+            return f"Error: tool '{tool_name}' is not available for this role."
+
         # Ensure tool is loaded (may raise ToolCompilationError)
         await self.ensure_tool_loaded(tool_name)
 

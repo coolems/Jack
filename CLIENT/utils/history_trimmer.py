@@ -102,14 +102,54 @@ def build_atomic_units(
     return units
 
 
+def _summarize_removed(messages: List[Dict], remove_idx: set) -> str:
+    """Deterministic compact digest of the messages about to be dropped.
+
+    Replaces raw dropped turns with a tiny `[EARLIER CONTEXT SUMMARY]` so the model keeps the
+    semantic content (roles + tool names + truncated text) at a fraction of the token cost.
+    """
+    parts: List[str] = []
+    for i in sorted(remove_idx):
+        if len(parts) >= 40:
+            parts.append("- … (further earlier turns omitted)")
+            break
+        m = messages[i]
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role", "?")
+        content = m.get("content", "")
+        if isinstance(content, list):
+            content = " ".join(
+                p.get("text", "") for p in content
+                if isinstance(p, dict) and p.get("type") == "text"
+            )
+        content = " ".join(str(content).split())
+        tool_calls = m.get("tool_calls")
+        if tool_calls:
+            names = [
+                (tc.get("function") or {}).get("name", "?")
+                for tc in tool_calls if isinstance(tc, dict)
+            ]
+            content = "tool_calls: " + ", ".join(names) + (f" | {content}" if content else "")
+        content = content[:180]
+        parts.append(f"- [{role}] {content}")
+    return "[EARLIER CONTEXT SUMMARY]\n" + "\n".join(parts)
+
+
 def safe_trim_history(
     messages: List[Dict],
     max_tokens: int,
     protected_ids: Optional[List[int]] = None,
     loop_start: Optional[int] = None,
     allow_loop_trim: bool = False,
+    compact: bool = False,
 ) -> List[Dict]:
-    """Remove oldest atomic units until the message list fits in max_tokens."""
+    """Remove oldest atomic units until the message list fits in max_tokens.
+
+    When *compact* is True, the dropped units are replaced by a single small
+    `[EARLIER CONTEXT SUMMARY]` user message (right after the system prompt) instead of being
+    lost entirely - but only when that digest is strictly smaller than the removed material.
+    """
     if not messages:
         return messages
 
@@ -151,8 +191,18 @@ def safe_trim_history(
         removed_count += len(unit)
         removed_tokens += sum(estimate_message_tokens(messages[i]) for i in unit)
 
+    summary_text = ""
+    if compact and remove_idx:
+        summary_text = _summarize_removed(messages, remove_idx)
+
     if remove_idx:
         messages[:] = [m for i, m in enumerate(messages) if i not in remove_idx]
+        if summary_text:
+            _summary_msg = {"role": "user", "content": summary_text}
+            # Only inject when it is a NET reduction - never let the digest push us back
+            # over budget (a tiny emergency trim budget must not be undone by the summary).
+            if estimate_message_tokens(_summary_msg) < removed_tokens:
+                messages.insert(1, _summary_msg)
 
     if removed_count > 0:
         new_tokens = sum(estimate_message_tokens(m) for m in messages)

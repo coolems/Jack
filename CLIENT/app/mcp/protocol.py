@@ -129,7 +129,10 @@ class _Stream:
         except asyncio.TimeoutError:
             self._pending.pop(rid, None)
             raise JsonRpcError(
-                f"MCP server '{self.name}' did not answer '{method}' within {int(timeout)}s")
+                f"MCP server '{self.name}' did not answer '{method}' within {int(timeout)}s"
+                + (". Outcome unknown: the operation may still be running. Check its status or "
+                   "inspect the result before repeating it; do not resubmit blindly."
+                   if method == "tools/call" else ""))
         except asyncio.CancelledError:
             self._pending.pop(rid, None)
             raise

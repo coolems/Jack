@@ -718,6 +718,18 @@ AGENTIC_TOOL_OUTPUT_MAX_CHARS: int = 6000
 # 256K window; the truncation note tells the model how to fetch the rest more narrowly.
 AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS: int = 16000
 
+# (2026-11-21) PRE-FLIGHT TOOL-ARGUMENT BUDGET: reject a single tool call whose serialized
+# arguments exceed this many characters BEFORE it is executed, with a targeted notice asking
+# the model to split. ~12K chars (~3K tokens) catches the "one write_file carrying a 15KB
+# build script" pattern that truncated a single generation, while leaving every legitimate
+# multi-KB payload room. Deterministic and cheap: no provider call is needed.
+AGENTIC_MAX_TOOL_ARGS_CHARS: int = 12000
+
+# (2026-11-21) On a truncated generation (finish_reason == "length") the loop resumes the
+# model with thinking DISABLED so the continuation is emitted concisely instead of re-burning
+# the output budget on a huge reasoning block - the observed root cause of the truncation.
+AGENTIC_TRUNCATION_RESUME_THINKING: bool = False
+
 # --- Database ---
 # FIX (2026-08-17): anchor the DB file to the CLIENT start point (<CLIENT>/) instead of
 # CWD-relative "chat_history.db" - a process started from another folder would otherwise

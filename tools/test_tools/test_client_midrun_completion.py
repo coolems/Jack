@@ -24,7 +24,7 @@ def test_midrun_question_does_not_force_an_extra_provider_call(monkeypatch):
 
     answer = "Yes; the audit is finished.\n\nAgentic AI: TASK DONE"
 
-    async def provider(config, messages):
+    async def provider(config, messages, enable_thinking_override=None):
         calls.append([message.copy() for message in messages])
         return answer, None
 

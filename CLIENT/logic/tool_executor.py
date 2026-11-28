@@ -543,7 +543,7 @@ class ToolExecutor:
             tool_result = await _mcp_call(
                 tool_name, tool_args or {},
                 websocket=websocket, conversation_id=conversation_id,
-                session_timer=self.session_timer, role=role,
+                session_timer=self.session_timer, role=role if self.api_key else None,
             )
         elif self._is_async_orchestrator:
             # RemoteToolOrchestrator -- execute_tool is a coroutine (may fetch from SERVER)

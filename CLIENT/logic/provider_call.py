@@ -17,16 +17,27 @@ from app.providers.coolems_client.errors import BackendUnavailableError
 logger = logging.getLogger("COOLEMS.Logic.ProviderCall")
 
 
-async def call_provider_with_retry(config: Any, messages: List[Dict]) -> Tuple[Any, Any]:
+async def call_provider_with_retry(
+    config: Any,
+    messages: List[Dict],
+    enable_thinking_override: Any = None,
+) -> Tuple[Any, Any]:
     """Call provider with automatic restart on connection error.
 
     Args:
         config: AgenticModeConfig instance (provider, websocket, etc.).
         messages: Messages list to send to provider.
+        enable_thinking_override: When not None, override the turn's thinking setting for
+            THIS call only (used to force a concise, no-reasoning continuation after a
+            truncated generation). Flows through the existing enable_thinking field, so no
+            protocol change is required.
 
     Returns:
         Tuple of (result, stats) from provider.chat_stream()
     """
+    effective_thinking = (
+        config.enable_thinking if enable_thinking_override is None else enable_thinking_override
+    )
     vision_fallback_used = False
     for attempt in range(2):
         try:
@@ -37,7 +48,7 @@ async def call_provider_with_retry(config: Any, messages: List[Dict]) -> Tuple[A
                 messages,
                 config.websocket,
                 temperature=config.temperature,
-                enable_thinking=config.enable_thinking,
+                enable_thinking=effective_thinking,
                 conv_id=config.conversation_id,
                 tools=config.ollama_tools,
                 stop_event=config.stop_event,
