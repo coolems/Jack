@@ -331,17 +331,15 @@ const CycleShell = {
      */
     removeCard(requestId) {
         if (!requestId) return;
+        // The countdown belongs to the REQUEST (ApprovalDialog), so one call stops it whatever
+        // element the card lives in - including a hidden workspace's detached view.
+        if (typeof ApprovalDialog !== 'undefined') ApprovalDialog.forgetAutoApprove(requestId);
         const sel = '.exec-approval-card[data-request-id="' + CSS.escape(requestId) + '"]';
         for (const card of Array.from(document.querySelectorAll(sel))) {
             card.dataset.answered = '1';
             card.querySelectorAll('.exec-btn').forEach(b => { b.disabled = true; });
             const mount = card.closest('.cycle-card-mount');
             const target = mount || card.closest('.message') || card;
-            // Stop the auto-approve countdown (owned by the message wrapper inside the mount)
-            // so a backend decision never leaves a timer ticking on a removed card.
-            for (const el of [target, card, card.closest('.message')]) {
-                if (el && el._autoTimer) { clearInterval(el._autoTimer); el._autoTimer = null; }
-            }
             target.remove();
         }
         // A mount whose card is gone (answered before the frame, or an empty mount) must not

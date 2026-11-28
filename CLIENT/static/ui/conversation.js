@@ -352,8 +352,10 @@ async function loadConversation(id) {
     selectWorkspace(newConvId);
 
     // (2026-10-09 per-workspace views) Park the OUTGOING workspace's live DOM + streaming
-    // state BEFORE anything else: approval cards, in-flight bubbles and running countdowns
-    // stay attached to the detached node. currentConversation deliberately stays on the OLD
+    // state BEFORE anything else: approval cards and in-flight bubbles survive on the detached
+    // node (listeners + dataset intact). Their countdowns do NOT depend on the node at all —
+    // ApprovalDialog owns one per request id, armed from every workspace's socket, visible or
+    // hidden. currentConversation deliberately stays on the OLD
     // view until its container is swapped below — incoming-chat frames keep queueing instead
     // of rendering into the outgoing DOM (the old code had exactly that race during the DB fetch).
     if (oldConvId) WorkspaceViews.stash(oldConvId);

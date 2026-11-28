@@ -11,9 +11,12 @@
  *
  * This module fixes both halves:
  *   1. STASH — when you leave a workspace, its REAL #chatContainer DOM node is detached (not
- *      copied) and parked here with its streaming state. Detached nodes keep their listeners,
- *      dataset and running countdown timers intact, so an approval card keeps ticking while the
- *      workspace is hidden and comes back EXACTLY as it was — buttons still pushable.
+ *      copied) and parked here with its streaming state. Detached nodes keep their listeners and
+ *      dataset, so a parked approval card comes back EXACTLY as it was — buttons still pushable,
+ *      and its countdown label repaints on the next tick.
+ *      The countdown itself is NOT node state: there is one per request id
+ *      (ApprovalDialog.armAutoApprove, armed by ChatSocketPool the moment the frame ARRIVES), so
+ *      a hidden workspace keeps counting with no node to tick on — never bind a timer to a card.
  *   2. FRAME QUEUE — frames that arrive for a non-visible workspace (socket open, you are away)
  *      are queued here in order instead of being discarded. When you return they are flushed
  *      through the normal handleWebSocketMessage() path before any server replay can start.
@@ -81,7 +84,8 @@ const WorkspaceViews = {
         // restore, which is how one chat's buffer leaked into another.
         const _st = (typeof ChatStreamState !== 'undefined') ? ChatStreamState.get(convId) : null;
 
-        // Detach the REAL node — listeners, dataset and countdown intervals stay attached to it.
+        // Detach the REAL node — listeners and dataset stay attached to it. (The auto-approve
+        // countdown is not node state: it lives on the request, see ApprovalDialog.)
         const node = document.createElement('div');   // holder keeps the subtree out of layout
         while (container.firstChild) node.appendChild(container.firstChild);
 
@@ -132,7 +136,7 @@ const WorkspaceViews = {
         // ADOPT the stashed children directly into #chatContainer: its DIRECT children must be
         // the message nodes themselves — handleWebSocketMessage() streams via lastElementChild,
         // so wrapping them in a holder div would break every continuation. Moving nodes keeps
-        // their listeners, dataset and running countdown timers intact.
+        // their listeners and dataset intact.
         while (container.firstChild) container.removeChild(container.firstChild);
         while (v.node.firstChild) container.appendChild(v.node.firstChild);
         container.scrollTop = v.scrollPos || 0;
@@ -176,6 +180,23 @@ const WorkspaceViews = {
 
     /** True when a hidden workspace has queued frames awaiting restore. */
     hasQueuedFrames(convId) { return !!(this.queues[convId] && this.queues[convId].length); },
+
+    /**
+     * Drop one queued consent-card frame for a request that was ALREADY decided while the
+     * workspace was hidden (its auto-approve countdown fired, or the turn withdrew it).
+     * Without this the stale frame would paint an answerable dialog - on the next switch -
+     * for a request whose future no longer exists.
+     */
+    dropQueuedCard(convId, requestId) {
+        const q = this.queues[convId];
+        if (!q || !q.length || !requestId) return 0;
+        const kept = q.filter(m => !(m && (m.type === 'exec_approval_request' || m.type === 'cycle_consent_pending') &&
+                                     m.request_id === requestId));
+        const dropped = q.length - kept.length;
+        if (!kept.length) delete this.queues[convId];
+        else this.queues[convId] = kept;
+        return dropped;
+    },
 
     /** Flush queued frames in order through the normal message handler; returns count flushed. */
     flushFrames(convId) {

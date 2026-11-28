@@ -19,10 +19,13 @@
  * `for continue plan <plan_name> — just say continue`) and re-issues the tool call,
  * which renders a fresh card.
  *
- * Auto-approve: per-kind timers from COOLEMS.runtimeSettings.approvals[kind]
+ * Auto-approve: per-kind values from COOLEMS.runtimeSettings.approvals[kind]
  * ({mode:'manual'|'auto', seconds}) - fully detached per category (Settings > Runtime).
  * Manual = wait forever; auto = the countdown submits 'allow' itself at zero, exactly
- * like a manual click. Legacy frames without `kind` resolve via ApprovalDialog.resolveKind()
+ * like a manual click. The countdown belongs to the REQUEST (see "auto-approve countdown"
+ * below), never to the rendered card: ChatSocketPool arms it the moment the frame ARRIVES,
+ * so it keeps running while the card waits in a hidden or still-queued workspace.
+ * Legacy frames without `kind` resolve via ApprovalDialog.resolveKind()
  * (no kind + title => url, else python) so old recordings keep rendering.
  */
 
@@ -191,8 +194,10 @@ const ApprovalDialog = {
         card.appendChild(body);
         container.appendChild(card);
 
-        // Per-kind auto-approve countdown (manual mode = no timer at all).
-        void this.startAutoApproveCountdown(card, data).catch(e => console.error('[APPROVAL-DIALOG] auto-approve countdown failed:', e));
+        // Per-kind auto-approve countdown (manual mode = no timer at all). The timer belongs
+        // to the REQUEST and is already armed when the frame arrived; this only hands the
+        // painted card to it so it can show the remaining seconds.
+        this.attachCountdown(card, data);
 
         if (COOLEMS.autoScrollEnabled && !COOLEMS.userScrolledUp) scrollToBottom();
     },
@@ -455,19 +460,88 @@ const ApprovalDialog = {
             .catch(err => retry(err && err.message ? err.message : 'Could not deliver your answer'));
     },
 
-    /** Generic per-kind auto-approve timer - reads THAT kind's saved mode/seconds. */
-    async startAutoApproveCountdown(card, data) {
-        // A question card is never auto-answered - an invented answer is worse than a
-        // waiting card. Belt and braces with the backend's manual pin.
-        if (this.resolveKind(data) === 'question') return;
+    // ===== auto-approve countdown (per REQUEST, never per DOM node) ==================
+    // THE hidden-workspace fix: the countdown used to live on the rendered card and its
+    // tick bailed out on `!card.isConnected`, so a workspace that was merely switched away
+    // from (its DOM is DETACHED and parked by WorkspaceViews) killed the interval, and a
+    // card whose frame was still QUEUED for a background workspace never got one at all.
+    // Either way the parked turn hung until the user opened that workspace and clicked.
+    // The countdown now belongs to the request_id: ChatSocketPool arms it when the frame
+    // ARRIVES (any workspace), it survives a detached/queued card, and it delivers the
+    // decision over HTTP where no DOM exists. The card is only a VIEW that paints the
+    // remaining seconds while it happens to be on screen.
+    //
+    // INVARIANT (2026-11-28): the card AND its queued frame are dropped only by
+    // _autoAllowDone(), i.e. after the decision was confirmed or proven moot. Otherwise the
+    // auto-allow is delivery-independent of the UI but its failure is not: a permanently
+    // undelivered allow leaves a clickable card (with the reason on it) behind, because the
+    // backend waits for that decision with no timeout and a consent card lost to a reload is
+    // never rebuilt.
+
+    _autoApprovals: {},   // request_id -> { convId, kind, requestId, remaining, timer, card, armed }
+    _autoSettled: {},     // request_id -> true once decided, so a replayed frame cannot re-arm
+
+    /** The request id of a card wrapper OR of the .exec-approval-card body itself. */
+    _requestIdOf(el) {
+        if (!el || !el.dataset) return '';
+        if (el.dataset.requestId) return el.dataset.requestId;
+        const body = el.querySelector ? el.querySelector('.exec-approval-card[data-request-id]') : null;
+        return body ? (body.dataset.requestId || '') : '';
+    },
+
+    /** Did the user already touch this card? submitDecision() sets the flag on the
+     *  .exec-approval-card body while the countdown holds the .message wrapper - check both. */
+    _userDecidedOn(card) {
+        if (!card) return false;
+        if (card._userDecided) return true;
+        const body = card.querySelector ? card.querySelector('.exec-approval-card') : null;
+        return !!(body && body._userDecided);
+    },
+
+    /**
+     * Arm the countdown for one arriving card frame - ANY workspace, visible or queued.
+     * Idempotent per request id; returns the state (null for 'question', which is never
+     * auto-answered, and null once the request was already decided).
+     */
+    armAutoApprove(convId, data) {
+        const rid = String((data && data.request_id) || '');
+        if (!rid) return null;
+        if (this.resolveKind(data) === 'question') return null;
+        const known = this._autoApprovals[rid];
+        if (known) return known;
+        if (this._autoSettled[rid]) return null;              // already answered/fired
+        const st = {
+            convId: String(convId || (data && data.conv_id) || ''),
+            kind: this.resolveKind(data),
+            requestId: rid, remaining: 0, timer: null, card: null, armed: false,
+        };
+        this._autoApprovals[rid] = st;
+        void this._armFromSettings(st);
+        return st;
+    },
+
+    /** Hand a freshly painted card to its request's countdown. The arming normally already
+     *  happened from the socket frame (every workspace, visible or queued); this is only the
+     *  view side, and it arms as a safety net when a card is painted outside ChatSocketPool.
+     *  KNOWN LIMIT: /api/runtime restores pending QUESTIONS only, so a consent card that a page
+     *  reload destroyed is not rebuilt and does not restart its countdown - the turn then waits
+     *  until the user stops it. */
+    attachCountdown(card, data) {
+        const st = this.armAutoApprove((data && data.conv_id) || '', data);
+        if (!st) return;
+        st.card = card;
+        if (st.armed) this._paintCountdown(st);
+    },
+
+    /** Read THAT kind's saved mode/seconds. Returns the seconds for 'auto', null for 'manual'. */
+    async _autoApproveSeconds(kind) {
         // Saved settings first (one /api/settings sync per page session; instant afterwards).
         if (typeof ensureRuntimeSettingsLoaded === 'function') {
             try { await ensureRuntimeSettingsLoaded(); } catch (e) { /* keep current values */ }
         }
         const rt = (typeof COOLEMS !== 'undefined' && COOLEMS.runtimeSettings) ? COOLEMS.runtimeSettings : null;
-        const kind = this.resolveKind(data);
-        // approvals[kind] is the detached per-category setting (2026-07-18). Fall back to
-        // the legacy top-level mode/seconds for python so an unsynced client behaves as before.
+        // approvals[kind] is the detached per-category setting. Fall back to the legacy
+        // top-level mode/seconds for python so an unsynced client behaves as before.
         let mode = 'manual', seconds = 5;
         if (rt && rt.approvals && rt.approvals[kind]) {
             mode = rt.approvals[kind].mode;
@@ -476,45 +550,168 @@ const ApprovalDialog = {
             mode = kind === 'python' ? rt.mode : 'manual';   // legacy shape: python only
             seconds = rt.seconds;
         }
-        if (mode !== 'auto') return;                          // manual: wait forever
-
+        if (mode !== 'auto') return null;                    // manual: wait forever
         let s = parseInt(seconds, 10);
         if (!Number.isFinite(s)) s = 5;
-        s = Math.min(3600, Math.max(1, s));
+        return Math.min(3600, Math.max(1, s));
+    },
 
+    /** Resolve this request's auto-approve mode and start its 1 s countdown. */
+    async _armFromSettings(st) {
+        let seconds = null;
+        try { seconds = await this._autoApproveSeconds(st.kind); }
+        catch (e) { console.error('[APPROVAL-DIALOG] auto-approve settings read failed:', e); }
+        if (this._autoApprovals[st.requestId] !== st) return;   // decided while we were reading
+        if (seconds === null) { delete this._autoApprovals[st.requestId]; return; }
+        st.remaining = seconds;
+        st.armed = true;
+        this._paintCountdown(st);
+        st.timer = setInterval(() => this._tickAutoApprove(st), 1000);
+    },
+
+    /** Paint the remaining seconds - only when the card is actually on screen. */
+    _paintCountdown(st) {
+        const card = st.card;
+        if (!card || !card.isConnected || !card.querySelector) return;
+        if (this._userDecidedOn(card)) return;
+        const statusEl = card.querySelector('.exec-approval-status');
+        if (!statusEl) return;
+        statusEl.className = 'exec-approval-status pending';
+        statusEl.textContent = '\u23F3 Auto-approve in ' + st.remaining + 's - click a button to decide sooner.';
+    },
+
+    /** One countdown tick: no DOM liveness check - a hidden workspace still counts down. */
+    _tickAutoApprove(st) {
+        if (this._autoApprovals[st.requestId] !== st) {
+            if (st.timer) clearInterval(st.timer);
+            st.timer = null;
+            return;
+        }
+        // A manual click that FAILED to deliver re-enables the buttons so the user can retry.
+        // The countdown must never fire 'allow' over that intent.
+        if (this._userDecidedOn(st.card)) { this.forgetAutoApprove(st.requestId); return; }
+        st.remaining -= 1;
+        if (st.remaining > 0) { this._paintCountdown(st); return; }
+        this._fireAutoAllow(st);
+    },
+
+    /** The countdown reached zero: allow this ONE request, with or without a card on screen. */
+    _fireAutoAllow(st) {
+        const rid = st.requestId;
+        this.forgetAutoApprove(rid);           // stops this timer, marks the request settled
+        console.log('[APPROVAL-DIALOG] auto-approve fired for request ' + rid +
+                    ' (workspace ' + (st.convId || '?') + ')');
+        // The card is NOT taken away here. It (or its still-queued frame) is the only way back
+        // if this decision never reaches the backend - _autoAllowDone() removes it once the
+        // answer is confirmed, or proven moot.
+        this._markAutoPending(st);
+        void this._deliverAutoAllow(st, 1);
+    },
+
+    /** Show that the countdown fired and the decision is in flight - only on a visible card. */
+    _markAutoPending(st) {
+        const card = st.card;
+        if (!card || !card.isConnected || !card.querySelector) return;
+        if (this._userDecidedOn(card)) return;
+        const statusEl = card.querySelector('.exec-approval-status');
+        if (!statusEl) return;
+        statusEl.className = 'exec-approval-status pending';
+        statusEl.textContent = '\u23F3 Auto-approving\u2026';
+    },
+
+    /** Deliver the auto-allow over HTTP - the transport that needs no DOM and no socket. */
+    _deliverAutoAllow(st, attempt) {
+        const conv = st.convId;
+        const rid = st.requestId;
+        // Never guess the workspace: a decision posted to the WRONG conversation is answered
+        // with "No pending..." and the real request would hang behind a card already gone.
+        if (!conv || !rid) { this._autoAllowFailed(st, 'its workspace is unknown'); return; }
+        fetch('/api/exec-approval/' + encodeURIComponent(conv) + '/' + encodeURIComponent(rid), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ decision: 'allow' })
+        })
+            .then(r => r.json().catch(() => ({})).then(d => ({ ok: r.ok, d })))
+            .then(({ ok, d }) => {
+                if (ok) { this._autoAllowDone(st, 'allow'); return; }
+                const msg = String((d && d.message) || '');
+                // Its future is gone (turn ended, or it was already decided): there is nothing
+                // left to answer, so the card is unsettled but undeliverable - withdraw it.
+                if (/already answered|expired|No pending/i.test(msg)) {
+                    console.log('[APPROVAL-DIALOG] auto-allow skipped for ' + rid + ': ' + msg);
+                    this._autoAllowDone(st, 'withdrawn');
+                    return;
+                }
+                this._retryAutoAllow(st, attempt);
+            })
+            .catch(() => this._retryAutoAllow(st, attempt));
+    },
+
+    /** A lost auto-allow would hang the turn, so retry a few times before giving up VISIBLY. */
+    _retryAutoAllow(st, attempt) {
+        if (attempt >= 5) {
+            console.error('[APPROVAL-DIALOG] auto-allow could not be delivered for ' + st.requestId);
+            this._autoAllowFailed(st, 'the app did not answer');
+            return;
+        }
+        setTimeout(() => this._deliverAutoAllow(st, attempt + 1), 2000);
+    },
+
+    /** The decision is delivered (or its request no longer exists): NOW the card may go. A card
+     *  still QUEUED for a hidden workspace must never paint afterwards as an answerable dialog. */
+    _autoAllowDone(st, decision) {
+        if (typeof WorkspaceViews !== 'undefined' && typeof WorkspaceViews.dropQueuedCard === 'function') {
+            WorkspaceViews.dropQueuedCard(st.convId, st.requestId);
+        }
+        if (st.card) this.dismissCard(st.card, decision);
+    },
+
+    /**
+     * The auto-allow never reached the backend. The turn is still waiting on it (the backend
+     * waits with NO timeout) and a consent card is never rebuilt, so the card must stay
+     * clickable with the reason on it - otherwise the turn is unrecoverable without a reload
+     * that cannot help. A card that was never painted needs nothing: its frame is still
+     * queued, so it renders answerable whenever the user opens that workspace.
+     */
+    _autoAllowFailed(st, why) {
+        const card = st.card;
+        if (!card || !card.querySelector || card.dataset.answered === '1') return;
+        card.querySelectorAll('.exec-btn').forEach(b => { b.disabled = false; });
         const statusEl = card.querySelector('.exec-approval-status');
         if (statusEl) {
-            statusEl.className = 'exec-approval-status pending';
-            statusEl.textContent = '\u23F3 Auto-approve in ' + s + 's - click a button to decide sooner.';
+            statusEl.className = 'exec-approval-status done-error';
+            statusEl.textContent = '\u26A0 Auto-approve could not reach the app (' + why + ') - click a button.';
         }
+    },
 
-        let remaining = s;
-        const tickTimer = setInterval(() => {
-            // The card is gone (answered, auto-approved, or the block was cleared) - stop touching it.
-            if (card.dataset.answered === '1' || !card.isConnected) { clearInterval(tickTimer); return; }
-            // (2026-11-15) A manual click that FAILED to deliver re-enables the buttons so the
-            // user can retry. The countdown must never fire 'allow' over that intent.
-            if (card._userDecided) { clearInterval(tickTimer); return; }
-            const allowBtn = card.querySelector('.exec-btn[data-decision="allow"]');
-            // Any button click disables all buttons immediately - once that happens the user
-            // has decided and the countdown must stop touching the dialog (no status overwrite).
-            if (!allowBtn || allowBtn.disabled) { clearInterval(tickTimer); return; }
-            remaining -= 1;
-            if (remaining > 0) {
-                if (statusEl) statusEl.textContent = '\u23F3 Auto-approve in ' + remaining + 's - click a button to decide sooner.';
-            } else {
-                clearInterval(tickTimer);
-                this.submitDecision(data, allowBtn);   // identical to the user clicking Allow
-            }
-        }, 1000);
-        // A card removed some other way (backend decision frame, turn settle, workspace clear)
-        // must not leave a ticking timer behind - it would fire submitDecision on a dead node.
-        card._autoTimer = tickTimer;
+    /** One request is decided/withdrawn: stop and forget its countdown (idempotent). */
+    forgetAutoApprove(requestId) {
+        const rid = String(requestId || '');
+        if (!rid) return;
+        const st = this._autoApprovals[rid];
+        if (st) {
+            if (st.timer) clearInterval(st.timer);
+            st.timer = null;
+            delete this._autoApprovals[rid];
+        }
+        // Bounded: the marker only prevents a replayed frame from re-arming a dead request.
+        const keys = Object.keys(this._autoSettled);
+        if (keys.length > 200) for (const k of keys.slice(0, 100)) delete this._autoSettled[k];
+        this._autoSettled[rid] = true;
+    },
+
+    /** Every countdown of one conversation (its turn ended): nothing there can be answered. */
+    forgetAutoApproveConv(convId) {
+        if (!convId) return;
+        for (const rid of Object.keys(this._autoApprovals)) {
+            if (this._autoApprovals[rid].convId === convId) this.forgetAutoApprove(rid);
+        }
     },
 
     /**
      * Remove one answered card from the DOM (user rule 2026-11-08): a consent dialog must
-     * DISAPPEAR after ANY button click AND after the auto-approve timer fires. The card is
+     * DISAPPEAR after ANY button click AND once the auto-approve decision is DELIVERED
+     * (approval-dialog.js _autoAllowDone - not merely counted down). The card is
      * transient by design - the decision survives as a row of the turn block (cycle_consent),
      * so nothing is lost when the card goes away.
      *
@@ -528,16 +725,15 @@ const ApprovalDialog = {
         if (!card) return;
         card.dataset.answered = '1';
         card.dataset.decision = decision || 'answered';
-        // A late ack for a card that is already gone must not touch it again.
-        if (card.dataset.requestId) delete ApprovalDialog._acks[card.dataset.requestId];
+        // This request's countdown (and any ack still waiting for it) is over.
+        const rid = this._requestIdOf(card);
+        if (rid) {
+            delete ApprovalDialog._acks[rid];
+            this.forgetAutoApprove(rid);
+        }
         card.querySelectorAll('.exec-btn').forEach(b => { b.disabled = true; });
         const mount = card.closest('.cycle-card-mount');
         const target = mount || card.closest('.message') || card;
-        // The countdown is owned by the message WRAPPER (startAutoApproveCountdown receives it),
-        // so clear it on every element involved - wrapper, card and mount.
-        for (const el of [target, card, card.closest('.message')]) {
-            if (el && el._autoTimer) { clearInterval(el._autoTimer); el._autoTimer = null; }
-        }
         target.remove();
     },
 
@@ -649,6 +845,7 @@ const ApprovalDialog = {
     handleAck(data) {
         const rid = data && data.request_id;
         if (!rid) return false;
+        this.forgetAutoApprove(rid);   // a decision already left this client - stop the countdown
         const cb = ApprovalDialog._acks[rid];
         if (!cb) return false;
         delete ApprovalDialog._acks[rid];
@@ -664,6 +861,7 @@ const ApprovalDialog = {
     cancelCard(requestId) {
         if (!requestId) return;
         delete ApprovalDialog._acks[requestId];
+        this.forgetAutoApprove(requestId);   // the request is closed - its countdown must stop
         const sel = '.exec-approval-card[data-request-id="' + (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(requestId) : requestId) + '"]';
         for (const card of Array.from(document.querySelectorAll(sel))) {
             card.dataset.answered = '1';
@@ -671,9 +869,6 @@ const ApprovalDialog = {
             card.querySelectorAll('.exec-btn').forEach(b => { b.disabled = true; });
             const mount = card.closest('.cycle-card-mount');
             const target = mount || card.closest('.message') || card;
-            for (const el of [target, card, card.closest('.message')]) {
-                if (el && el._autoTimer) { clearInterval(el._autoTimer); el._autoTimer = null; }
-            }
             const statusEl = card.querySelector('.exec-approval-status');
             if (statusEl) {
                 statusEl.className = 'exec-approval-status done-error';

@@ -320,13 +320,22 @@ const ChatSocketPool = {
         // here too (they are queued for render, never skipped).
         if (t === 'exec_approval_request' || t === 'cycle_consent_pending') {
             this._addPendingCard(convId, msg.request_id);
+            // A consent card's auto-approve countdown must run from the moment the REQUEST
+            // arrives, not from the moment it is painted. A background workspace only QUEUES
+            // this frame for render and a parked workspace's DOM is detached, so a
+            // paint-bound countdown either never started or died at the first tick - the
+            // parked turn then hung until the user opened that workspace and clicked by hand.
+            // One arming call for EVERY chat, visible or not; ApprovalDialog owns the timer.
+            if (typeof ApprovalDialog !== 'undefined') ApprovalDialog.armAutoApprove(convId, msg);
         } else if (t === 'cycle_consent' || t === 'consent_cancelled' ||
                    (t === 'cycle_question' && msg.pending === false)) {
             this._removePendingCard(convId, msg.request_id);
+            if (typeof ApprovalDialog !== 'undefined') ApprovalDialog.forgetAutoApprove(msg.request_id);
         } else if (t === 'done' || t === 'error' || t === 'cancelled' ||
                    t === 'provider_error' || t === 'execution_fail' || t === 'cycle_end') {
             // The turn is over: no card of it can be answered any more.
             delete this.pendingCards[convId];
+            if (typeof ApprovalDialog !== 'undefined') ApprovalDialog.forgetAutoApproveConv(convId);
         }
 
         // (2026-10-09 attention markers) A BACKGROUND workspace needs the user's eye:

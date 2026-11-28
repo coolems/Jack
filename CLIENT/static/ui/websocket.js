@@ -883,13 +883,11 @@ function handleWebSocketMessage(data, ownerConvId) {
 
 // ===== CONSENT CARDS (2026-07-18 unified dialog, 2026-11-08 block-mounted) ==========
 // ApprovalDialog (static/ui/approval-dialog.js) renders every card kind from one config
-// table. websocket.js now passes the owning block's live strip as the mount, so a card
-// lives inside its turn instead of the chat stream. These shims keep external callers
-// (index.html inline handlers) working.
-
-function appendExecApprovalCard(data, mount) { ApprovalDialog.appendCard(data, mount); }
-function submitExecApproval(data, btn) { ApprovalDialog.submitDecision(data, btn); }
-async function startExecAutoApproveCountdown(card, data) { return ApprovalDialog.startAutoApproveCountdown(card, data); }
+// table, mounted into the owning turn block's live strip, so a card lives inside its turn
+// instead of the chat stream. That object is the only entry point: this file used to
+// forward it through page-global shims (appendExecApprovalCard / submitExecApproval /
+// startExecAutoApproveCountdown), which never had a caller in any revision of index.html
+// or anywhere else - they were removed 2026-11-28. Call ApprovalDialog.<method> directly.
 
 function triggerWebSearch(query) {
     // (2026-11-08) the last AI text is either the newest block's answer strip or the last
