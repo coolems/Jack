@@ -409,3 +409,26 @@
    its status settles from the steer_received / steer_applied / steer_rejected frames.
    The old chat-level bubble (.message.user.steering with its own label + status line) is
    REMOVED: it made steering look like the user had sent a new prompt. */
+
+/* ===== MARKDOWN TABLES IN ANSWERS (2026-11-28) =====
+   parseMarkdown() emitted no <table> before this, so an answer containing a GFM table showed
+   the raw source: pipes on separate <br> lines. HTML comes from static/ui/markdown-table.js.
+   The wrapper owns the horizontal overflow, so a wide table scrolls inside the bubble instead
+   of stretching it; every colour is a theme var, so the bubble and the cycle-block answer
+   strip render the same table. */
+.md-table-wrap { margin: 0 0 10px 0; max-width: 100%; overflow-x: auto; }
+.md-table-wrap:last-child { margin-bottom: 0; }
+.md-table { border-collapse: collapse; font-size: 13px; line-height: 1.45; }
+.md-table th, .md-table td {
+    border: 1px solid var(--border); padding: 6px 10px;
+    text-align: left; vertical-align: top; word-break: break-word;
+}
+.md-table thead th {
+    background: var(--bg-tertiary); color: var(--text-primary);
+    font-weight: 600; white-space: nowrap;
+}
+/* Zebra rows keep a 6-row table readable; on the accent-tinted user bubble it is invisible
+   because both tints sit on the same surface. */
+.md-table tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.03); }
+.md-table th.md-center, .md-table td.md-center { text-align: center; }
+.md-table th.md-right, .md-table td.md-right { text-align: right; }

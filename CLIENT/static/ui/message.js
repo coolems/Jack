@@ -150,10 +150,26 @@ function parseMarkdown(text, isStreaming = false) {
         return '<a href="' + cleanUrl + '" target="_blank" rel="noopener noreferrer" class="chat-link">' + cleanUrl + '</a>' + trailing;
     });
 
+    // GFM tables (2026-11-28, markdown-table.js): this is the one correct moment for the
+    // table pass - the document is escaped and the inline rules are done, so a cell already
+    // carries its <strong>/<em>/<a>, and a code span inside a cell is still a \x00N\x00
+    // placeholder (restored below), so a `|` in a snippet cannot split a row. Each table
+    // leaves a \x02N\x02 sentinel that the <p>/<br> pass must not wrap.
+    let tables = [];
+    if (typeof mdExtractTables === 'function') {
+        const found = mdExtractTables(html);
+        if (found) { html = found.text; tables = found.tables; }
+    }
+
     html = html.split(/\n\n+/).map(function(p) {
-        if (p.trim() === '' || p.indexOf('<pre>') !== -1) return p;
+        if (p.trim() === '' || p.indexOf('<pre>') !== -1 || p.indexOf('\x02') !== -1) return p;
         return '<p>' + p.replace(/\n/g, '<br>') + '</p>';
     }).join('');
+
+    // Tables first: their cells may still hold \x00 code placeholders.
+    for (let i = 0; i < tables.length; i++) {
+        html = html.split('\x02' + i + '\x02').join(tables[i]);
+    }
 
     for (let i = 0; i < placeholders.length; i++) {
         html = html.split('\x00' + i + '\x00').join(placeholders[i]);
