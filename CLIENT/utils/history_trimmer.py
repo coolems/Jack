@@ -15,6 +15,10 @@ from utils.history_manager import estimate_message_tokens
 
 logger = logging.getLogger("COOLEMS.HistoryTrimmer")
 
+# Prefix shared by every injected digest; used to find (and replace) an existing summary
+# instead of stacking a second one on the next trim.
+_SUMMARY_MARKER = "[EARLIER CONTEXT SUMMARY]"
+
 
 def _is_protected(msg: Dict) -> bool:
     """A message is protected if it carries the `_protect` tag (current user prompt)."""
@@ -133,7 +137,24 @@ def _summarize_removed(messages: List[Dict], remove_idx: set) -> str:
             content = "tool_calls: " + ", ".join(names) + (f" | {content}" if content else "")
         content = content[:180]
         parts.append(f"- [{role}] {content}")
-    return "[EARLIER CONTEXT SUMMARY]\n" + "\n".join(parts)
+    return _SUMMARY_MARKER + "\n" + "\n".join(parts)
+
+
+def _insert_or_replace_summary(messages: List[Dict], summary_msg: Dict) -> None:
+    """Insert the digest after the system prompt, or replace an existing one in place.
+
+    Each trim must NOT stack a second summary user message: the next trim would re-digest
+    the previous summary as if it were real history (and the model keeps reading a stale
+    "user" instruction). A single summary slot is maintained by replacing the first
+    user-role message that already carries the marker.
+    """
+    for i, m in enumerate(messages):
+        if (isinstance(m, dict) and m.get("role") == "user"
+                and isinstance(m.get("content"), str)
+                and m["content"].startswith(_SUMMARY_MARKER)):
+            messages[i] = summary_msg
+            return
+    messages.insert(1, summary_msg)
 
 
 def safe_trim_history(
@@ -202,7 +223,7 @@ def safe_trim_history(
             # Only inject when it is a NET reduction - never let the digest push us back
             # over budget (a tiny emergency trim budget must not be undone by the summary).
             if estimate_message_tokens(_summary_msg) < removed_tokens:
-                messages.insert(1, _summary_msg)
+                _insert_or_replace_summary(messages, _summary_msg)
 
     if removed_count > 0:
         new_tokens = sum(estimate_message_tokens(m) for m in messages)

@@ -7,7 +7,7 @@
     <!-- Cache-bust contract: this ?v= must be bumped whenever ANY module imported by
          styles.css changes - the browser caches this URL, so a bumped @import inside
          styles.css is never fetched while this query string stays the same. -->
-    <link rel="stylesheet" href="/static/ui/styles.css?v=20261201g">
+    <link rel="stylesheet" href="/static/ui/styles.css?v=20261201h">
     <!-- jsdiff library for proper diff calculations -->
     <script src="https://cdn.jsdelivr.net/npm/diff@5.1.0/dist/diff.min.js"></script>
 </head>
@@ -164,6 +164,11 @@
                     </button>
                     <button class="files-toggle-btn" id="filesToggleBtn" onclick="toggleFilesPanel()" title="Files">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                    </button>
+                    <!-- (2026-11-28 training panel) server-side model fine-tuning. Opens the
+                         training rail (sibling of Files; only one is open at a time). -->
+                    <button class="files-toggle-btn" id="trainingToggleBtn" onclick="toggleTrainingPanel()" title="Training">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20V10"></path><path d="M18 20V4"></path><path d="M6 20v-4"></path></svg>
                     </button>
 
                     <!-- Working folder chip: always visible next to the prompt frame (moved out
@@ -324,6 +329,25 @@
                 <p style="font-size: 11px; margin-top: 8px;">Generated files will appear here</p>
             </div>
         </div>
+    </aside>
+
+    <!-- Training panel (2026-11-28): server-side model fine-tuning. A right-side rail
+         sibling of the Files panel; only one of them is open at a time because they share
+         the #headerActions group. The body is rendered by static/ui/training-panel.js. -->
+    <aside class="training-panel collapsed" id="trainingPanel">
+        <div class="panel-resize-handle" id="trainingResizeHandle"></div>
+        <div class="training-panel-tools" id="trainingPanelTools"></div>
+        <div class="training-panel-header">
+            <span class="training-panel-title">Training</span>
+            <div class="training-panel-actions">
+                <button class="training-panel-btn" onclick="TrainingPanel.expand(this)" aria-label="Toggle full-page training" aria-pressed="false" title="Toggle full page">⛶</button>
+                <button class="training-panel-btn" onclick="TrainingPanel.close()" aria-label="Close training" title="Close">×</button>
+                <button class="training-panel-btn" onclick="TrainingPanel.refresh()" title="Refresh">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"></path></svg>
+                </button>
+            </div>
+        </div>
+        <div class="training-body" id="trainingBody"></div>
     </aside>
 
         <div class="modal" id="settingsModal">
@@ -1121,6 +1145,7 @@
          files-panel.js, after tree-view.js. -->
     <script src="/static/ui/files/file-tools-sync.js?v=20270129a"></script>
     <script src="/static/ui/files/files-panel.js?v=20261201b"></script>
+    <script src="/static/ui/training-panel.js?v=20261201a"></script>
     <script src="/static/ui/search-engine-settings.js?v=20260827e">
     </script>
     <script src="/static/ui/runtime-settings.js?v=20261115q"></script>

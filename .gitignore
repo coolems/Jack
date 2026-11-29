@@ -79,6 +79,17 @@ CLIENT/tools/runtimes/
 # never committed (same rule as CLIENT/tools/runtimes/).
 tools/search_tool/
 
+# Server-side training runtime (auto-built by utils/training/runtime.py): dedicated venv
+# with torch/unsloth/trl - several GB, machine-specific, never committed.
+tools/train_tool/
+
+# Server-side training artefacts (utils/training writes jobs/, uploads/, datasets/ under
+# the package dir by default): multi-GB runtime data (adapters, checkpoints, uploads),
+# never committed.
+utils/training/jobs/
+utils/training/uploads/
+utils/training/datasets/
+
 # OS files
 .DS_Store
 Thumbs.db

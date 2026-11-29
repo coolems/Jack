@@ -45,6 +45,9 @@ from .relay_handlers import (  # noqa: E402
 from .ocr_relay_handlers import (  # noqa: E402
     _handle_relay_ocr_provision_request,
 )
+from .training_relay_handler import (  # noqa: E402
+    _relay_training, close_uploads,
+)
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsServer")
 
@@ -189,6 +192,7 @@ async def connect_to_web_relay(server_provider):
         # OCR provisioning holds the shared brain socket for minutes (file streams); frames
         # from OTHER relayed clients that arrive meanwhile are parked here and replayed.
         _ocr_requeue: list = []
+        training_uploads = {}
 
 
         try:
@@ -421,20 +425,8 @@ async def connect_to_web_relay(server_provider):
 
                 try:
 
-                    async for raw_msg in ws:
-
-                        if not server_provider._running:
-
-                            break
-
-                        # OCR provisioning holds the socket for minutes; frames from other
-                        # clients that arrived meanwhile were parked. Process them first
-                        # (FIFO) and save the newly received frame so it is not lost.
-                        if _ocr_requeue:
-
-                            _ocr_requeue.append(raw_msg)
-
-                            raw_msg = _ocr_requeue.pop(0)
+                    while server_provider._running:
+                        raw_msg = _ocr_requeue.pop(0) if _ocr_requeue else await ws.recv()
 
                         msg = json.loads(raw_msg)
 
@@ -612,6 +604,7 @@ async def connect_to_web_relay(server_provider):
                             # 'do NOT rebind client_convs' contract so finally-block references stay stable.
                             for _k in [k for k in client_relay_convs if k[0] == _gone_client]:
                                 client_relay_convs.discard(_k)
+                            close_uploads(training_uploads, _gone_client)
                             _relay_client_keys.pop(_gone_client, None)          # (2026-09-23 v4) drop key registry entry
                             _relay_client_roles_advisory.pop(_gone_client, None)  # advisory log-only names too
 
@@ -632,7 +625,12 @@ async def connect_to_web_relay(server_provider):
                         elif msg_type == "ocr_provision_request":
                             logger.info(f"[SERVER<-RELAY] OCR provision request via relay (client={msg.get('_relay_from', '?')})")
                             await _handle_relay_ocr_provision_request(ws, msg, server_provider, _ocr_requeue)
+
+                        elif msg_type in ("training_request", "training_download", "training_upload_begin",
+                                         "training_chunk", "training_upload_end"):
+                            await _relay_training(ws, msg, server_provider, training_uploads)
                 finally:
+                    close_uploads(training_uploads)
 
                     # (2026-08-20) relay link gone -> abort any generation still in flight
 

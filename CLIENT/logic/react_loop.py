@@ -130,6 +130,22 @@ def _oversized_tool_calls(tool_calls: List[Dict], limit: int) -> List[Dict]:
     return [tc for tc in tool_calls if _tool_call_args_chars(tc) > limit]
 
 
+def _schema_by_name(config: Any) -> Dict[str, Dict]:
+    """Map tool name -> function def, built ONCE per batch (not once per tool call).
+
+    Hoisted out of the per-tool-call loop: the previous code rebuilt this whole dict for
+    every tool in a multi-tool batch (O(tools x calls)). ``request_tools`` can grow
+    ``config.ollama_tools`` mid-batch, so callers re-invoke this helper right after that
+    intercept to keep later calls in the same batch seeing the grown schema.
+    """
+    schema: Dict[str, Dict] = {}
+    for _d in getattr(config, "ollama_tools", None) or []:
+        _func = _d.get("function") if isinstance(_d, dict) else None
+        if isinstance(_func, dict) and _func.get("name"):
+            schema[_func["name"]] = _func
+    return schema
+
+
 def _loop_boundary(messages: List[Dict]) -> int:
     """Index where the CURRENT loop begins: one past the protected user prompt.
 
@@ -1081,6 +1097,7 @@ async def run_react_loop(
                 # Execute each tool call of this batch. Re-check the stop event between
                 # individual tools of a multi-tool batch so a cancel mid-batch stops the
                 # remaining ones too.
+                schema = _schema_by_name(config)
                 for tc_idx, tc in enumerate(tool_calls):
                     if check_stop_event(config) is not None:
                         logger.warning("[AGENTIC.DEBUG] react_loop - STOP EVENT set mid-batch; skipping %d remaining tool call(s)", len(tool_calls) - tc_idx)
@@ -1108,11 +1125,6 @@ async def run_react_loop(
                     # ToolExecutor (no SERVER source to compile). Grow the schema and
                     # re-count its cost so the budget chain matches what is actually sent.
                     _fn = (tc.get("function") or {}).get("name", "") if isinstance(tc, dict) else ""
-                    schema = {}
-                    for _d in getattr(config, "ollama_tools", None) or []:
-                        _func = _d.get("function") if isinstance(_d, dict) else None
-                        if isinstance(_func, dict) and _func.get("name"):
-                            schema[_func["name"]] = _func
                     if _fn not in schema:
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                                          "content": "Not executed: request the exact tool schema first."})
@@ -1131,6 +1143,9 @@ async def run_react_loop(
                         if _new_schema is not None:
                             _tools_for_est = _new_schema
                             est_tools_tokens = await _schema_token_cost(config, _new_schema)
+                            # The schema grew mid-batch; refresh the gate map so a later
+                            # tool call in THIS batch sees the newly-added names.
+                            schema = _schema_by_name(config)
                         continue
 
                     await _execute_single_tool_call(

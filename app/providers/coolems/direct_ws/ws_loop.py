@@ -20,6 +20,11 @@ from .ocr_files_handler import _handle_ocr_provision_request
 from .tokenize_handler import _handle_tokenize_request
 from .tool_code_handler import _handle_tool_code_request
 from .tools_request_handler import _handle_tools_request
+from .training_handler import (
+    _handle_training_request,
+    _handle_training_download,
+    _handle_training_upload,
+)
 
 async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authenticated_api_key, client_convs):
     """Message loop for one authenticated direct WS client.
@@ -285,6 +290,18 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
 
             elif t == "tokenize_request":
                 await _handle_tokenize_request(ws, msg, server_provider)
+
+            elif t == "training_request":
+                logger.info(f"[SERVER<-CLIENT] Training request via Direct WS from {peer}: action={msg.get('action', '?')}")
+                await _handle_training_request(ws, msg, user_info)
+
+            elif t == "training_download":
+                logger.info(f"[SERVER<-CLIENT] Training download via Direct WS from {peer}: {msg.get('filename', '?')}")
+                await _handle_training_download(ws, msg, user_info)
+
+            elif t == "training_upload_begin":
+                logger.info(f"[SERVER<-CLIENT] Training upload via Direct WS from {peer}: {msg.get('filename', '?')}")
+                await _handle_training_upload(ws, msg, user_info)
 
     except websockets.exceptions.ConnectionClosed as e:
         logger.info(f"[SERVER] Direct WS client {peer} connection closed: {e}")

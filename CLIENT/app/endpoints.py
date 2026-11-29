@@ -87,6 +87,7 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     from app.routers.security import create_security_router
     from app.routers.agent import create_agent_router
     from app.routers.downloads import create_downloads_router
+    from app.routers.training import create_training_router
     from app.websocket import create_websocket_handler
 
     # ===== Initialize database manager (WAL mode, safe defaults) =====
@@ -422,6 +423,7 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     app.include_router(create_files_router())
     app.include_router(create_security_router())  # /api/security/events (admin review)
     app.include_router(create_downloads_router())  # /api/setup/status (2026-09-21)
+    app.include_router(create_training_router(provider=provider))  # /api/training/* -> SERVER training over the existing WS
     app.include_router(create_agent_router(
         provider=provider,
         model_name=model_name,
