@@ -160,6 +160,11 @@
             '</div>' +
 
             '<div class="training-section">' +
+            '  <div class="training-section-title">Romanian full-duplex speech (Haru)</div>' +
+            '  <label>Uploaded window ZIP filename <input id="tHaruZip" placeholder="romanian-windows.zip"></label>' +
+            '  <label>Speech epochs <input type="number" min="1" max="100" value="1" id="tHaruEpochs"></label>' +
+            '  <button class="training-btn" id="tHaruStart">Train speech on server</button>' +
+            '</div><div class="training-section">' +
             '  <div class="training-section-title">Teacher (generate dataset)</div>' +
             '  <div class="training-field"><label>Endpoint</label>' +
             '    <input type="text" id="tTeacherEndpoint" placeholder="http://127.0.0.1:8123/v1"></div>' +
@@ -863,6 +868,14 @@
         if (start) start.onclick = _startJob;
         var exp = document.getElementById('tExportBtn');
         if (exp) exp.onclick = _exportJob;
+        document.getElementById('tHaruStart').onclick = async function () {
+            this.disabled = true;
+            try {
+                const result = await _json('/jobs', {method: 'POST', headers: {'Content-Type':'application/json'},
+                    body: JSON.stringify({kind:'haru', config:{dataset:_val('tHaruZip'), epochs:Number(_val('tHaruEpochs'))}})});
+                _notify('Speech training job: ' + result.job_id, 'success'); _pollJobs();
+            } catch (e) { _notify(e.message, 'error'); } finally { this.disabled = false; }
+        };
         var gen = document.getElementById('tGenerateBtn');
         if (gen) gen.onclick = _startGenerate;
         var cmp = document.getElementById('tCompareBtn');

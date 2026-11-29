@@ -25,6 +25,7 @@ from . import jobs, runtime
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _WORKER_MODULES = {
+    "haru": "utils.training.workers.haru_worker",
     "train": "utils.training.workers.train_worker",
     "export": "utils.training.workers.export_worker",
     "generate": "utils.training.workers.generate_worker",
@@ -65,7 +66,8 @@ class TrainingManager:
         env = os.environ.copy()
         env["PYTHONPATH"] = _REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
         # Re-read every spawn: a runtime built while the server runs is used immediately.
-        cmd = [get_training_python(), "-m", self._worker_module(kind), "--job-dir", job_dir]
+        python = os.environ["COOLEMS_HARU_PYTHON"] if kind == "haru" else get_training_python()
+        cmd = [python, "-m", self._worker_module(kind), "--job-dir", job_dir]
         with open(os.path.join(job_dir, "logs", "worker.log"), "a", encoding="utf-8") as log_file:
             return subprocess.Popen(cmd, cwd=_REPO_ROOT, env=env, stdout=log_file, stderr=subprocess.STDOUT)
 
@@ -76,6 +78,9 @@ class TrainingManager:
             raise ValueError(f"Unknown job kind '{kind}' (expected train|export|generate|compare)")
 
         self._reap()
+        if kind == "haru":
+            if not os.path.isfile(os.environ.get("COOLEMS_HARU_PYTHON", "")) or not os.path.isfile(os.path.join(os.environ.get("COOLEMS_HARU_BASE", ""), "model.safetensors")):
+                raise ValueError("Set COOLEMS_HARU_PYTHON and COOLEMS_HARU_BASE on the server; see v_006_ro/to_do.md")
         if kind == "train" and config.get("method", "qlora") not in ("qlora", "lora", "fft"):
             raise ValueError("Unknown training method (expected qlora, lora or fft)")
         # Runtime gate: heavy jobs need the training venv. If it is missing, kick the
