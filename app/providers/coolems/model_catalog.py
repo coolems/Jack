@@ -9,6 +9,7 @@ filename (see auth_gateway).
 """
 
 import logging
+import time
 from typing import List
 
 from app.providers.llama.backend_registry import get_registry
@@ -18,8 +19,36 @@ from app.providers.llama.thinking import ThinkingPolicy
 logger = logging.getLogger("COOLEMS.Provider.ModelCatalog")
 
 
-async def build_model_catalog(server_provider, user_info=None) -> List[dict]:
-    """Return the model list for *user_info* (None = unfiltered, for internal checks)."""
+# TTL cache for the UNFILTERED catalog: build_model_catalog runs on every auth handshake
+# and health/models frame, and rebuilding it re-probes llama.cpp /v1/models (a refused
+# connect costs ~2 s on this machine) plus re-scans the model dirs - pure churn when many
+# connections open per turn. The profile filter is applied per-call on top of the cached
+# list (in-memory, no I/O). The cache remembers WHICH server_provider built it, so a
+# catalog built without one can never be served to a caller that has one.
+_CATALOG_TTL_SEC = 5.0
+_catalog_cache: dict = {"ts": 0.0, "provider": None, "catalog": None}
+
+
+async def _build_unfiltered_catalog(server_provider) -> List[dict]:
+    """Unfiltered model list for *server_provider*, cached for _CATALOG_TTL_SEC.
+
+    Entries are copied on the way out: callers must never be able to mutate what the next
+    caller sees (the list used to be rebuilt per call, so aliasing would be a new hazard).
+    """
+    now = time.monotonic()
+    cached = _catalog_cache["catalog"]
+    if (cached is not None and _catalog_cache["provider"] is server_provider
+            and (now - _catalog_cache["ts"]) < _CATALOG_TTL_SEC):
+        return [dict(e) for e in cached]
+    catalog = await _build_unfiltered_catalog_now(server_provider)
+    _catalog_cache["ts"] = time.monotonic()
+    _catalog_cache["provider"] = server_provider
+    _catalog_cache["catalog"] = catalog
+    return [dict(e) for e in catalog]
+
+
+async def _build_unfiltered_catalog_now(server_provider) -> List[dict]:
+    """Rebuild the unfiltered catalog from disk + the backend registry (uncached)."""
     disk_models = []
     if server_provider is not None:
         try:
@@ -116,7 +145,12 @@ async def build_model_catalog(server_provider, user_info=None) -> List[dict]:
 
     # Served models first, then alphabetical - stable picker order.
     catalog.sort(key=lambda e: (not e.get("served"), str(e.get("name", "")).lower()))
+    return catalog
 
+
+async def build_model_catalog(server_provider, user_info=None) -> List[dict]:
+    """Return the model list for *user_info* (None = unfiltered, for internal checks)."""
+    catalog = await _build_unfiltered_catalog(server_provider)
     if user_info is not None and server_provider is not None:
         try:
             catalog = server_provider._auth_gateway.get_allowed_models(user_info, catalog)

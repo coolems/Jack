@@ -9,6 +9,7 @@ this class and the connection-mode helpers.
 """
 
 import asyncio
+import time
 from typing import List, Dict, Any, Tuple, Optional
 
 # Module-level config imports
@@ -50,6 +51,14 @@ import logging
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsClient")
 
+# A model whose tokenizer answered null is re-probed after this long, so a temporarily
+# down llama node can recover exact counts without paying a fresh null round-trip per call.
+_TOKENIZE_NULL_TTL_SEC = 30.0
+# A FAILED round-trip (no control channel / SERVER unreachable) is remembered briefly for
+# the same reason: without it every ReAct iteration would re-attempt the connect, and each
+# attempt costs the connect timeout.
+_TOKENIZE_OFFLINE_TTL_SEC = 5.0
+
 class CoolemsClientProvider(BaseProvider):
 
     """WebSocket client provider - the only transport to a remote COOLEMS SERVER.
@@ -77,6 +86,11 @@ class CoolemsClientProvider(BaseProvider):
         self.ping_timeout = WEB_RELAY_HEARTBEAT_TIMEOUT
 
         self.handshake_timeout = WS_HANDSHAKE_TIMEOUT
+
+        # Tokenizer availability memo (per model): (monotonic timestamp, ttl seconds).
+        # A null answer and a failed transport are remembered separately, so a dead SERVER
+        # is not re-dialled on every budget pass while a down tokenizer still recovers.
+        self._tokenize_unavailable: Dict[str, tuple] = {}
 
 
 
@@ -683,21 +697,35 @@ class CoolemsClientProvider(BaseProvider):
                 logger.warning("[CLIENT OCR] post-use shutdown failed: %s", e)
         return text
 
-    async def tokenize(self, text: str) -> Optional[int]:
-        """Exact token count of *text* via the SERVER (llama.cpp /tokenize).
+    async def tokenize(self, text: str, model: str | None = None) -> Optional[int]:
+        """Exact token count of *text* via the SERVER (model-aware /tokenize).
 
         The CLIENT has no tokenizer of its own, so it asks the SERVER to count the
         string exactly. Returns the token count, or None when the tokenizer is
-        unavailable (deepseek backend / llama down); callers fall back to chars/4 only
-        on None. Used for the tool-schema cost so trim budgets reserve the real number.
+        unavailable (hosted backend / llama down / SERVER unreachable); callers fall back
+        to chars/4 only on None. Runs over the persistent control channel (no per-call
+        auth handshake) and memoizes both a null answer and a failed round-trip per model.
         """
         if not text:
             return 0
-        resp = await self.send_tool_request("tokenize_request", content=text, recv_timeout=15.0)
+        model = model or ""
+        now = time.monotonic()
+        memo = self._tokenize_unavailable.get(model)
+        if memo is not None and (now - memo[0]) < memo[1]:
+            return None
+
+        from ..control_channel import get_control_channel
+        resp = await get_control_channel(self).request(
+            "tokenize_request", timeout=15.0, content=text, model=model)
         if not resp or resp.get("type") != "tokenize_response":
+            self._tokenize_unavailable[model] = (now, _TOKENIZE_OFFLINE_TTL_SEC)
             return None
         t = resp.get("tokens")
-        return int(t) if isinstance(t, int) else None
+        if isinstance(t, int) and t >= 0:
+            self._tokenize_unavailable.pop(model, None)
+            return int(t)
+        self._tokenize_unavailable[model] = (now, _TOKENIZE_NULL_TTL_SEC)
+        return None
 
     def start_server(self) -> bool:
 

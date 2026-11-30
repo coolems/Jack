@@ -89,7 +89,20 @@ def apply_auth_info(auth_response: dict, context: str = "") -> None:
         import app.keys as _keys_mod
         role = auth_response.get("role")
         if isinstance(role, str) and role.strip():
+            _previous_role = getattr(_keys_mod, "_server_role", None)
             _keys_mod._server_role = role.strip()
+            # A role change re-scopes the tool schema the SERVER delivers (allowed_tools
+            # comes from the profile), so the warm CLIENT tool cache must be dropped -
+            # otherwise the previous role's tools stay in the schema until a restart.
+            if _previous_role and _previous_role != _keys_mod._server_role:
+                try:
+                    _orch = _keys_mod._get_tool_orchestrator()
+                    if _orch is not None:
+                        _orch.clear_tools()
+                        logger.info("[CLIENT] Role changed (%s -> %s): tool cache dropped",
+                                    _previous_role, _keys_mod._server_role)
+                except Exception as e:  # pragma: no cover - never break the auth path
+                    logger.debug("[CLIENT] Could not drop tool cache after role change: %s", e)
         email = auth_response.get("email")
         if isinstance(email, str) and email.strip():
             _keys_mod._server_email = email.strip()

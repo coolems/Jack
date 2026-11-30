@@ -155,13 +155,12 @@ async def _handle_relay_tokenize_request(ws, msg: dict, server_provider):
     """
     client_id = msg.get("_relay_from") or "unknown"
     content = msg.get("content", "") or ""
+    model = msg.get("model", "") or ""
 
     tokens = None
     try:
-        local = server_provider._get_local_provider()
-        tok = getattr(local, "tokenize", None)
-        if callable(tok):
-            tokens = await tok(content)
+        from ..direct_ws.tokenize_handler import _tokenize_for_model
+        tokens = await _tokenize_for_model(server_provider, model, content)
     except Exception as e:
         logger.warning(f"[SERVER] relay tokenize_request failed: {e}")
 

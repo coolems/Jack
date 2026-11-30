@@ -839,7 +839,10 @@ class RemoteToolOrchestrator:
         return self._chat_prompt
 
     def clear_tools(self):
-        """Clear all cached tools (called on disconnect).
+        """Clear all cached tools (manual reset / tests only — no longer auto-called).
+
+        The warm tool cache is kept across prompts for speed; call this explicitly to force a
+        fresh tools_response fetch (e.g. after a role change or a SERVER redeploy).
 
         The working root needs no clearing - it is never stored here; each turn's value comes
         from the conversation's DB row via agentic_mode()."""

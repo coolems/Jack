@@ -1,11 +1,12 @@
 """Exact token counting for the agentic context budget.
 
 The CLIENT has no local tokenizer, but the SERVER exposes the loaded model's real one
-through ``provider.tokenize()`` (llama.cpp ``/tokenize`` over the WS relay). This module
-turns that into per-message cached exact counts so the budget chain never has to guess
-with the ``chars/4`` prose heuristic - which under-counts dense tool output (logs, code,
-grep/diff results) by ~2x and is what let a single 477K-char ``read_file`` result pass the
-trim/guardian gate and reach llama.cpp as a 321K-token prompt (HTTP 400).
+through ``provider.tokenize()`` (llama.cpp ``/tokenize``, relayed over the persistent
+control channel). This module turns that into per-message cached exact counts so the
+budget chain never has to guess with the ``chars/4`` prose heuristic - which under-counts
+dense tool output (logs, code, grep/diff results) by ~2x and is what let a single
+477K-char ``read_file`` result pass the trim/guardian gate and reach llama.cpp as a
+321K-token prompt (HTTP 400).
 
 Cache contract:
   - ``msg["_exact_tokens"]`` = exact count from the server tokenizer (authoritative).
@@ -15,7 +16,7 @@ Cache contract:
 
 Only messages at or above ``EXACT_COUNT_MIN_CHARS`` are exact-counted: a smaller message's
 ``chars/4`` absolute error is a few hundred tokens at most against a ~235K budget, while
-every exact count costs a short-lived WebSocket round-trip.
+every exact count costs a control-channel round-trip (no handshake once the channel is up).
 """
 
 import json
@@ -88,7 +89,7 @@ def _needs_exact_count(msg: dict) -> bool:
     return _approx_chars(msg) >= EXACT_COUNT_MIN_CHARS
 
 
-async def _tokenize_or_none(provider, text: str):
+async def _tokenize_or_none(provider, text: str, model: str | None = None):
     """Exact token count of *text* via the server, or None when it is unavailable.
 
     Never raises: a dead tokenizer must degrade to the chars/4 fallback, not break the
@@ -98,14 +99,26 @@ async def _tokenize_or_none(provider, text: str):
     if not callable(tok):
         return None
     try:
-        n = await tok(text)
+        n = await tok(text, model=model)
+    except TypeError as e:
+        # Only a signature mismatch ("unexpected keyword argument 'model'") justifies the
+        # older-provider retry. Any OTHER TypeError came from inside the tokenizer, so
+        # re-asking would just pay a second round-trip for the same failure.
+        if "unexpected keyword argument" not in str(e):
+            logger.debug(f"[TOKEN-COUNTER] exact tokenize raised ({e}); chars/4 fallback")
+            return None
+        try:
+            n = await tok(text)
+        except Exception as e2:  # pragma: no cover - defensive
+            logger.debug(f"[TOKEN-COUNTER] exact tokenize raised ({e2}); chars/4 fallback")
+            return None
     except Exception as e:  # pragma: no cover - defensive
         logger.debug(f"[TOKEN-COUNTER] exact tokenize raised ({e}); chars/4 fallback")
         return None
     return n if isinstance(n, int) and n >= 0 else None
 
 
-async def exact_message_tokens(provider, msg: dict):
+async def exact_message_tokens(provider, msg: dict, model: str | None = None):
     """Exact token count of one message (cached on ``msg["_exact_tokens"]``), or None.
 
     Returns None when the tokenizer is unavailable so the caller can short-circuit the
@@ -118,7 +131,7 @@ async def exact_message_tokens(provider, msg: dict):
             return cached
 
     text = _message_text(msg) if isinstance(msg, dict) else str(msg)
-    n = await _tokenize_or_none(provider, text)
+    n = await _tokenize_or_none(provider, text, model=model)
     if n is None:
         return None
 
@@ -130,7 +143,7 @@ async def exact_message_tokens(provider, msg: dict):
     return n
 
 
-async def refresh_exact_token_cache(provider, messages) -> int:
+async def refresh_exact_token_cache(provider, messages, model: str | None = None) -> int:
     """Exact-count messages lacking ``_exact_tokens``; return the (now exact) total.
 
     Sequential with early-out: the first unavailable tokenizer aborts the pass so a down
@@ -139,7 +152,7 @@ async def refresh_exact_token_cache(provider, messages) -> int:
     """
     pending = [m for m in messages if _needs_exact_count(m)]
     for m in pending:
-        if await exact_message_tokens(provider, m) is None:
+        if await exact_message_tokens(provider, m, model=model) is None:
             break
 
     # estimate_message_tokens now prefers _exact_tokens, so this sum is exact where set.

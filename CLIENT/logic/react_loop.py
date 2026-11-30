@@ -560,7 +560,10 @@ async def run_react_loop(
             # messages appended since the last pass (lacking `_exact_tokens`) are re-counted,
             # so a dense tool result cannot slip past the trim/guardian gate under a chars/4
             # under-count (the HTTP 400 "prompt too long" root cause).
-            await refresh_exact_token_cache(getattr(config, "provider", None), messages)
+            await refresh_exact_token_cache(
+                getattr(config, "provider", None), messages,
+                model=getattr(config, "model", None),
+            )
 
             # WINDOW REFRESH (every iteration): the auth handshake can only report a
             # fleet-wide window, while the stats frame of the PREVIOUS call carries the real
@@ -1400,7 +1403,7 @@ async def _schema_token_cost(config: Any, tools: List[Dict]) -> int:
     tok = getattr(provider, "tokenize", None)
     if callable(tok):
         try:
-            exact = await tok(json.dumps(tools))
+            exact = await tok(json.dumps(tools), model=getattr(config, "model", None))
             if isinstance(exact, int) and exact >= 0:
                 return exact
         except Exception as e:  # pragma: no cover - fallback keeps the budget chain alive

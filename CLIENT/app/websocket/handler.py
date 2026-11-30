@@ -234,7 +234,7 @@ def create_websocket_handler(
         user_msg = payload.message
         # (2026-12-04 per-workspace model) precedence: explicit per-request model >
         # the model stored on THIS workspace's row > the global default.
-        model = payload.model or _conversation_model(cid) or model_name
+        model = payload.model or await asyncio.to_thread(_conversation_model, cid) or model_name
         # The SERVER delivers the finished prompt (identity + tool contract); a
         # per-request override from the client wins if one is actually sent.
         system_prompt = payload.system_prompt or get_system_prompt()
@@ -292,7 +292,8 @@ def create_websocket_handler(
         requires_tools, _tool_types = detect_tool_requirement(user_msg)
         # --- Save user message ---
         changed_titles = []
-        save_user_message(
+        await asyncio.to_thread(
+            save_user_message,
             db_path, cid, user_msg,
             media_urls=media_files,
             file_contents=file_contents,
@@ -310,7 +311,7 @@ def create_websocket_handler(
                     logger.debug("Could not deliver workspace title notification")
 
         # --- Reload and trim history ---
-        ctx["history"] = load_history_from_db(cid)
+        ctx["history"] = await asyncio.to_thread(load_history_from_db, cid)
         ctx["history"] = trim_history_to_token_limit(
             ctx["history"],
             max_tokens=max_history_tokens(),
@@ -377,7 +378,7 @@ def create_websocket_handler(
                 # sync per-connection state from the shared context each iteration
                 last_message_count = ctx["last_message_count"]
 
-                current_count = count_messages_for_conv(conv_id)
+                current_count = await asyncio.to_thread(count_messages_for_conv, conv_id)
 
                 if current_count != last_message_count:
                     logger.info(
@@ -524,16 +525,12 @@ def create_websocket_handler(
                 logger.debug("Send operation failed silently at CLIENT/app/websocket/handler.py")
 
         finally:
-            # DISCARD TOOLS AFTER USE (2026-09-08 multi-chat): the shared tool cache is
-            # cleared only when NO chat session is live anymore. Clearing it on every UI
-            # socket close would wipe tools out from under OTHER chats still generating.
-            if bus is not None and tool_orchestrator is not None:
-                _live = any(ch.task is not None and not ch.task.done() for ch in bus.channels.values())
-                if not _live:
-                    try:
-                        tool_orchestrator.clear_tools()
-                    except Exception as e:
-                        logger.warning(f"Failed to clear tools on quiet-down: {e}")
+            # (2026-11-30 perf) The shared tool cache is NOT cleared here any more. The old
+            # quiet-down wipe reset ``_initialized`` and dropped every definition/source/compiled
+            # tool, so the very next prompt re-fetched the full tools_response (~48 definitions +
+            # shared modules) from the SERVER (~2.6 s of pure churn). Tools are lazy-loaded and
+            # role-filtered per request, so keeping the warm cache is both faster and safe; the
+            # definitions are refreshed when the SERVER/CLIENT is restarted.
 
             # Release the session slot so the key can be used again
             # (2026-08-23 fix, DEFECT A): drop this connection from the broadcast registry.
