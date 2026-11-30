@@ -576,9 +576,41 @@ def is_text_file(filepath: str) -> bool:
 
 
 def is_image_file(filepath: str) -> bool:
-    """Check if a file has an image extension."""
+    """Return True when *filepath* looks like an image.
+
+    Extension is the fast, primary signal; when the extension is unknown (e.g. a
+    '.bin' blob whose mime was not mapped) the first bytes are sniffed so a file
+    that is actually PNG/JPEG/GIF/BMP still counts as an image.
+    """
     ext = os.path.splitext(filepath)[1].lower()
-    return ext in IMAGE_EXTENSIONS
+    if ext in IMAGE_EXTENSIONS:
+        return True
+    return _sniff_image_magic(filepath)
+
+
+#: Magic-number signatures checked only when a file's extension is unknown (a blob
+#: saved as '.bin'). Kept in a tuple so the sniff stays dependency-free.
+_IMAGE_MAGIC_BYTES = (
+    (b"\x89PNG\r\n\x1a\n",),
+    (b"\xff\xd8\xff",),
+    (b"GIF87a",),
+    (b"GIF89a",),
+    (b"BM",),
+)
+
+
+def _sniff_image_magic(filepath: str) -> bool:
+    """Best-effort magic-byte sniff for images without a known extension."""
+    try:
+        if not os.path.isfile(filepath):
+            return False
+        with open(filepath, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return False
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return True
+    return any(head.startswith(sig) for (sig,) in _IMAGE_MAGIC_BYTES)
 
 
 # ---------------------------------------------------------------------------

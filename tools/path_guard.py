@@ -284,18 +284,26 @@ def secure_find_file(
         )
 
     # --- Layer 2: Reject paths that are still absolute after stripping ------
-    # Catches bare Windows drive-letter paths like "C:\Users\evil\file.txt"
+    # Catches bare Windows drive-letter paths like "C:\Users\evil\file.txt".
+    allowed_roots = [working_root]
+    if project_root and os.path.isdir(project_root):
+        allowed_roots.append(project_root)
+
+    # A drive-letter / absolute path used to be rejected outright. That turned a valid
+    # in-root absolute locator (the MCP client reports a blob's FULL path, e.g.
+    # C:\...\working_root\CLIENT\.temp\mcp\shot.png) into "Image file not found" when the
+    # model handed that same path to view_image(). Accept it ONLY when it already
+    # resolves inside an allowed root; every other absolute path is still rejected.
     if _has_leading_drive_letter(cleaned) or os.path.isabs(cleaned):
+        real = _strip_extended_length_prefix(os.path.realpath(filename))
+        if os.path.exists(real) and _is_path_inside_allowed(real, allowed_roots):
+            return real
         raise ValueError(
             f"Absolute / cross-drive paths are not allowed in find_file(): "
             f"{filename!r}. Use a relative path or plain filename instead."
         )
 
     # --- Build candidate list and validate each before returning ------------
-    allowed_roots = [working_root]
-    if project_root and os.path.isdir(project_root):
-        allowed_roots.append(project_root)
-
     candidates = [
         os.path.join(working_root, cleaned),
         os.path.join(working_root, os.path.basename(cleaned)),

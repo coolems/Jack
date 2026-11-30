@@ -109,6 +109,35 @@ def _preview(text: str, spill_path: str) -> str:
     return text[:half] + note + "\n" + text[-half:]
 
 
+#: MIME type -> file extension for saved blobs. The extension drives downstream type
+#: detection (is_image_file is extension-first), so an image/png blob must not land as
+#: '.bin' - view_image would reject it as "not an image". Unknown types keep '.bin'.
+_MIME_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/bmp": ".bmp",
+    "image/svg+xml": ".svg",
+    "image/tiff": ".tiff",
+    "application/pdf": ".pdf",
+    "application/json": ".json",
+    "text/plain": ".txt",
+    "text/html": ".html",
+    "text/markdown": ".md",
+}
+
+
+def _blob_extension(mime: str) -> str:
+    """File extension for a saved blob's mime type, else '.bin'."""
+    if isinstance(mime, str):
+        # Strip any parameters, e.g. 'image/png; charset=binary'.
+        base = mime.split(";", 1)[0].strip().lower()
+        if base in _MIME_TO_EXT:
+            return _MIME_TO_EXT[base]
+    return ".bin"
+
+
 class McpClient:
     """One server connection. Never raises from connect()/call() - state is reported."""
 
@@ -312,8 +341,10 @@ class McpClient:
                 saved = self._save_blob(blob, mime, tool)
                 if saved:
                     files.append(saved)
+                hint = ("view it with view_image" if (mime or "").startswith("image/")
+                        else "read/transcribe it if needed")
                 blobs.append(f"[binary payload ({mime}, {len(blob)} base64 bytes)"
-                             + (f" saved to {saved} - read/transcribe it if needed]" if saved
+                             + (f" saved to {saved} - {hint}]" if saved
                                 else " - not shown; it cannot go into the transcript]"))
             elif kind == "resource" and isinstance(part.get("resource"), dict):
                 texts.append(str(part["resource"].get("text") or ""))
@@ -333,7 +364,12 @@ class McpClient:
         return McpToolResult(text, is_error=bool(result.get("isError")), spill_path=spill)
 
     def _save_blob(self, blob: str, mime: str, label: str) -> str:
-        """Decode a base64 payload to a file in the scratch dir. '' when impossible."""
+        """Decode a base64 payload to a file in the scratch dir. '' when impossible.
+
+        The file extension follows *mime* (see _blob_extension) so an image blob is
+        saved as .png/.jpg rather than .bin - downstream type detection keys off the
+        extension, and a .bin full of PNG bytes was rejected as "not an image".
+        """
         if not blob or not self.spill_dir:
             return ""
         # A server must not be able to fill the disk (or this process's memory) with one
@@ -346,7 +382,8 @@ class McpClient:
             import base64
             os.makedirs(self.spill_dir, exist_ok=True)
             path = os.path.join(self.spill_dir,
-                                f"{_slug(self.cfg.name)}-{_slug(label)}-{uuid.uuid4().hex[:8]}.bin")
+                                f"{_slug(self.cfg.name)}-{_slug(label)}-{uuid.uuid4().hex[:8]}"
+                                f"{_blob_extension(mime)}")
             with open(path, "wb") as f:
                 f.write(base64.b64decode(blob))
             return path

@@ -290,6 +290,11 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
             _mcp_spill = os.path.normpath(os.path.join(_CLIENT_ROOT, ".temp", "mcp"))
             prune_spill_dir(_mcp_spill, keep=MCP_SPILL_KEEP_FILES, suffix=".txt")
             prune_spill_dir(_mcp_spill, keep=MCP_SPILL_KEEP_FILES, suffix=".bin")
+            # Blobs are saved with a mime-mapped extension (app.mcp.client._save_blob);
+            # prune those too so image/other payloads don't accumulate unbounded.
+            for _suffix in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+                            ".svg", ".tiff", ".pdf", ".json"):
+                prune_spill_dir(_mcp_spill, keep=MCP_SPILL_KEEP_FILES, suffix=_suffix)
         except Exception as e:  # pragma: no cover - cleanup must never block startup
             logger.debug(f"[SPILL] startup prune skipped: {e}")
 
