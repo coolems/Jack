@@ -145,25 +145,40 @@ class CoolemsServerProvider(BaseProvider):
             raise RuntimeError("Cannot start coolems_server: TLS/SSL certificate generation failed. "
                              "Ensure 'cryptography' package is installed and config directory is writable.") from e
 
-        try:
-            async with websockets.serve(
-                self._handle_direct_ws_client,
-                host, port,
-                ssl=ssl_context,
-                max_size=WEB_RELAY_MAX_MESSAGE_SIZE,
-                ping_interval=WEB_RELAY_HEARTBEAT_INTERVAL,
-                ping_timeout=WEB_RELAY_HEARTBEAT_TIMEOUT,
-            ) as server:  # noqa: F841 - binding keeps the serving context alive for the loop below
-                scheme = "wss" if ssl_context else "ws"
-                logger.info(f"[SERVER] Direct WS server NOW LISTENING on {scheme}://{host}:{port}")
+        # (2026-12-01 port rescue) WinError 10048 / EADDRINUSE used to kill startup with a
+        # raw traceback. Now: on bind conflict, port_rescue reports everything readable about
+        # the app holding the port and the OPERATOR chooses - [K]ill it and retry, or exit.
+        # Other exceptions keep the old behavior (log + return -> fail-fast in start_all_servers).
+        from .port_rescue import is_port_bind_conflict, resolve_port_conflict
 
-                # Run until shutdown flag is set
-                while self._running:
-                    await asyncio.sleep(1)
+        max_bind_attempts = 3
+        for attempt in range(1, max_bind_attempts + 1):
+            try:
+                async with websockets.serve(
+                    self._handle_direct_ws_client,
+                    host, port,
+                    ssl=ssl_context,
+                    max_size=WEB_RELAY_MAX_MESSAGE_SIZE,
+                    ping_interval=WEB_RELAY_HEARTBEAT_INTERVAL,
+                    ping_timeout=WEB_RELAY_HEARTBEAT_TIMEOUT,
+                ) as server:  # noqa: F841 - binding keeps the serving context alive for the loop below
+                    scheme = "wss" if ssl_context else "ws"
+                    logger.info(f"[SERVER] Direct WS server NOW LISTENING on {scheme}://{host}:{port}")
 
-        except Exception as e:
-            if not isinstance(e, asyncio.CancelledError):
+                    # Run until shutdown flag is set
+                    while self._running:
+                        await asyncio.sleep(1)
+                return  # _running cleared -> normal shutdown
+
+            except asyncio.CancelledError:
+                raise  # shutdown path: never swallow
+            except Exception as e:
+                if is_port_bind_conflict(e) and attempt < max_bind_attempts:
+                    logger.warning(f"[SERVER] Port {port} busy (attempt {attempt}/{max_bind_attempts})")
+                    if await resolve_port_conflict(port, attempt):
+                        continue  # operator freed the port - retry the bind
                 logger.error(f"[SERVER] Direct WS server error: {e}", exc_info=True)
+                return
 
     async def _handle_direct_ws_client(self, ws):
         """Delegate to ws_client_handler module."""
