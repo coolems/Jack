@@ -1,0 +1,129 @@
+                <!-- Settings tabs: each pane shows only its own info. Add new tabs by adding a
+                     .settings-tab button + matching .settings-pane div (data-pane must match). -->
+                <div class="settings-tabs" role="tablist">
+                    <button type="button" class="settings-tab active" data-pane="auth" onclick="switchSettingsTab('auth')">Authentication</button>
+                    <button type="button" class="settings-tab" data-pane="agent" onclick="switchSettingsTab('agent')">Agent / Search</button>
+                    <button type="button" class="settings-tab" data-pane="runtime"
+                            onclick="switchSettingsTab('runtime')">Runtime</button>
+                    <button type="button" class="settings-tab" data-pane="mcp"
+                            onclick="switchSettingsTab('mcp')">MCP</button>
+                    <button type="button" class="settings-tab" data-pane="addons"
+                            onclick="switchSettingsTab('addons')">Addons</button>
+                </div>
+
+                <!-- Tab: Authentication (server address + email + API key).
+                     SETUP MODE (2026-09-01): while no API key is stored, #settingsModal gets
+                     class "setup-mode" and CSS hides everything except the API key field +
+                     "Set API Key" button - nothing else is possible until a key exists. -->
+                <div id="settingsPaneAuth" class="settings-pane active" data-pane="auth">
+                <!-- (2026-09-23) CONNECTION MODE menu: how the CLIENT talks to the SERVER.
+                         Default is DIRECT (LAN, encrypted). Internet Web Relay routes through the
+                         public relay host; it needs a relay IP/domain + port and trusted TLS on the
+                         relay side. Saved via POST /api/settings -> settings.json, applied live by
+                         the next connection (no restart needed for the mode itself). -->
+                    <div class="form-group" id="connectionModeGroup">
+                        <label>Connection Mode</label>
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                            Choose how this CLIENT communicates with the SERVER.
+                            <strong>Direct</strong> (default) connects straight to your SERVER over the LAN (encrypted).
+                            <strong>Internet Web Relay</strong> routes through the public relay server -
+                            use it when you are away from home and reach the SERVER via the internet.
+                        </p>
+                        <div style="display: flex; gap: 16px; margin-bottom: 10px;">
+                            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                <input type="radio" name="connectionMode" id="connModeDirect" value="direct" checked onchange="saveConnectionMode()">
+                                Direct (default)
+                            </label>
+                            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                <input type="radio" name="connectionMode" id="connModeRelay" value="web_relay" onchange="saveConnectionMode()">
+                                Internet Web Relay
+                            </label>
+                        </div>
+                        <div id="relayFieldsGroup" style="display:none; margin-top: 8px;">
+                            <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 8px;">
+                                Enter the web relay address - that is ALL the CLIENT needs. Your home SERVER is not
+                                involved here: it connects to this relay itself (SERVER config). Leave the port empty
+                                to use the default. The relay must serve a trusted TLS certificate (Let's Encrypt) or
+                                have its cert pin configured on this CLIENT.
+                            </p>
+                            <div style="display: flex; gap: 8px;">
+                                <input type="text" id="relayHostInput" placeholder="e.g. your-relay.example.com" autocomplete="off"
+                                       style="flex:1; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px;
+                                              background: var(--bg-tertiary); color: var(--text-primary); font-family: monospace;"
+                                       onchange="saveConnectionMode()">
+                                <input type="text" id="relayPortInput" placeholder="port (default)" autocomplete="off" inputmode="numeric"
+                                       style="width: 130px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px;
+                                              background: var(--bg-tertiary); color: var(--text-primary); font-family: monospace;"
+                                       onchange="saveConnectionMode()">
+                            </div>
+                        </div>
+                        <div id="connectionModeStatus" style="margin-top: 4px; font-size: 12px;"></div>
+                    </div>
+
+                    <div class="form-group" id="serverAddressGroup">
+                        <label>Server Address (Direct mode only)</label>
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                            Your SERVER machine&apos;s IP address and port. Format: <code style="background:var(--bg-tertiary);padding:2px 6px;border-radius:3px;font-family:monospace;">IP:port</code>. Requires CLIENT restart to apply.
+                        </p>
+                        <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+                            <input type="text" id="serverAddressInput" placeholder="e.g. 192.168.1.100:55679" autocomplete="off" 
+                                   style="flex:1; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px; 
+                                          background: var(--bg-tertiary); color: var(--text-primary); font-family: monospace;"
+                                   onchange="saveServerAddress()">
+                            <button onclick="resetServerAddress()" style="padding: 6px 12px; 
+                                    background: var(--bg-tertiary); color: var(--text-secondary); border: 1px solid var(--border-color); 
+                                    border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap;" title="Reset to auto-detected LAN IP">
+                                Reset
+                            </button>
+                        </div>
+                        <div id="serverAddressStatus" style="margin-top: 4px; font-size: 12px;"></div>
+                    </div>
+
+                    <div class="form-group" id="emailGroup" style="border-top: 1px solid var(--border); padding-top: 16px; margin-top: 8px;">
+                        <label>Email Address</label>
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                            Please enter your validation e-mail.
+                        </p>
+                        <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+                            <input type="text" id="emailInput" placeholder="your@email.com" autocomplete="off" 
+                                   style="flex:1; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; 
+                                          background: var(--bg-tertiary); color: var(--text-primary); font-family: inherit;"
+                                   oninput="saveEmail()" onchange="maybeAutoConnect()">
+                        </div>
+                    </div>
+
+                    <div class="form-group" id="apiKeyGroup" style="border-top: 1px solid var(--border); padding-top: 16px; margin-top: 8px;">
+                        <label>API Key</label>
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                            Enter your API key and click "Set API Key" - that saves the key, validates your credentials
+                            and refreshes the app automatically. The key is kept in this browser only - it is never written to
+                            disk on this machine (the CLIENT stores just your e-mail + date here; the real key lives in the SERVER file).
+                        </p>
+                        <div style="display: flex; gap: 8px;">
+                            <input type="text" id="apiKeyInput" class="password-masked" placeholder="Paste your API key here..." 
+                                   style="flex:1; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; 
+                                          background: var(--bg-tertiary); color: var(--text-primary); font-family: monospace;"
+                                   oninput="saveApiKey()" autocomplete="off">
+                            <button class="icon-btn" id="apiKeyToggle" onclick="toggleApiKeyVisibility()" title="Show/Hide key"
+                                    style="background: var(--bg-tertiary); border: 1px solid var(--border); border-radius: 6px;">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                    <circle cx="12" cy="12" r="3"></circle>
+                                </svg>
+                            </button>
+                        </div>
+                        <div id="apiKeyStatus" style="margin-top: 8px; font-size: 12px;"></div>
+                        <!-- SETUP MODE (2026-09-01): "Set API Key" is the ONLY button visible before a key
+                             exists - it stores the key locally AND writes it to the CLIENT backend via
+                             POST /api/auth/set-key, which is the one endpoint that works in setup mode. -->
+                        <button onclick="setApiKeyToBackend()" style="margin-top: 8px; padding: 6px 16px; background: var(--accent); color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 13px;">
+                            Set API Key
+                        </button>
+                        <button id="clearKeyBtn" onclick="clearApiKey()" style="margin-top: 8px; margin-left: 8px; padding: 6px 16px; 
+                                background: var(--bg-tertiary); color: var(--text-secondary); border: 1px solid var(--border); 
+                                border-radius: 6px; cursor: pointer; font-size: 13px;">
+                            Clear Key
+                        </button>
+                    </div>
+                </div>
+

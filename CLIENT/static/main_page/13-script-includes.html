@@ -1,0 +1,115 @@
+    <script src="/static/ui/api-key.js?v=20261124a">
+    </script>
+    <script src="/static/ui/app.js?v=20261201a">
+    </script>
+    <script src="/static/ui/license-badge.js?v=20261126a">
+    </script>
+    <script src="/static/ui/scroll.js?v=20261126a">
+    </script>
+    <!-- Loop-history UI (2026-11-08): rows -> shell -> block, loaded before the
+         modules that call into them (conversation.js / websocket.js / message.js). -->
+    <script src="/static/ui/cycle-rows.js?v=20261115q"></script>
+    <script src="/static/ui/cycle-shell.js?v=20261128a"></script>
+    <script src="/static/ui/cycle-block.js?v=20261115q"></script>
+    <script src="/static/ui/workspace-sidebar-controls.js?v=workspace-tree"></script>
+    <!-- (2026-11-27) workspace info note editor - the sidebar row menu calls into it. -->
+    <script src="/static/ui/workspace-note.js?v=20261201b"></script>
+    <script src="/static/ui/conversation-manager.js?v=workspace-note">
+    </script>
+    <script src="/static/ui/conversation.js?v=workspace-end-scroll">
+    </script>
+    <script src="/static/ui/workspace-view.js?v=20261128a"></script>
+    <script src="/static/ui/chat-socket-pool.js?v=20261128a"></script>
+    <script src="/static/ui/workspace-activity-bar.js?v=20261128b"></script>
+    <script src="/static/ui/websocket.js?v=20261201a">
+    </script>
+    <script src="/static/ui/markdown-table.js?v=20261128a"></script>
+    <script src="/static/ui/message.js?v=20261128a">
+    
+    </script>
+    <script src="/static/ui/setup-progress.js?v=20261116a"></script>
+    
+    <!-- Syntax Highlighting Modules (load in order) -->
+    <script src="/static/ui/syntax/base.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/schema_manager.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/text.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/python.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/java.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/cpp.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/html.js?v=20260830a">
+    </script>
+    <script src="/static/ui/syntax/index.js?v=20260830a">
+    
+    </script>
+    
+    <!-- Diff Modules (load in order) -->
+    <script src="/static/ui/diff/diff_core.js?v=20260830a">
+    </script>
+    <script src="/static/ui/diff/diff_engine.js?v=20260830a">
+    </script>
+    <script src="/static/ui/diff/sync_scroll.js?v=20260830a">
+    </script>
+    <script src="/static/ui/diff/diff_view.js?v=20261116a">
+    </script>
+    <script src="/static/ui/diff/diff_ui.js?v=20260827a">
+
+    </script>
+    
+    <!-- Preview Manager (split into ES modules on 2026-09-18; depends on syntax and diff). -->
+    <!-- Module entry point: imports the whole preview/ group itself. Must stay BEFORE the files/* classic scripts below. -->
+    <script type="module" src="/static/ui/preview/preview-manager.js?v=20261116a"></script>
+    
+    <!-- File handler and UI controls -->
+    <!-- Compare-select mode (in-place second-file picker, replaces old popup) - 2026-08-25 -->
+    <script src="/static/ui/compare-select-mode.js?v=20260825a">
+    </script>
+    <!-- File handler modules (split from file-handler.js on 2026-09-18). -->
+    <!-- Load order matters: files-state first; files-panel LAST (its initPanelResize IIFE -->
+    <!-- wraps window.toggleFilesPanel and window.previewFile, which must already exist). -->
+    <script src="/static/ui/files/files-state.js?v=20260918a"></script>
+    <script src="/static/ui/files/file-upload.js?v=20260918a"></script>
+    <script src="/static/ui/files/tree-view.js?v=20270129a"></script>
+    <script src="/static/ui/files/tree-render-items.js?v=20270131a"></script>
+    <script src="/static/ui/files/tree-render-children.js?v=20270131a"></script>
+    <script src="/static/ui/files/tree-actions.js?v=20261129a"></script>
+    <script src="/static/ui/files/preview-core.js?v=20261116a"></script>
+    <script src="/static/ui/files/preview-edit.js?v=20260918a"></script>
+    <script src="/static/ui/files/file-chips.js?v=20261116a"></script>
+    <!-- Move / Rename (2026-11-29): drag a row onto a folder (or the empty list = root) to
+         move it, "Rename" / "Move to folder..." in the row menu, double click the name to
+         rename. Loaded BEFORE drop-to-folder.js and file-context-menu.js - both call into
+         it - and after tree-view.js (fileTreeRow). -->
+    <script src="/static/ui/files/file-actions.js?v=20270131a"></script>
+    <script src="/static/ui/files/drop-to-folder.js?v=20270131a"></script>
+    <script src="/static/ui/files/run-python.js?v=20260918a"></script>
+    <script src="/static/ui/files/working-root-chip.js?v=20260918a"></script>
+    <!-- Row context menu (2026-11-28, extended 2026-11-29): right click on ANY Files panel
+         row -> Rename / Move to folder... / Copy name / Copy full path / Show in explorer.
+         Delegated on #filesList, so re-renders and expanded folders are covered. After
+         working-root-chip.js (full path needs currentWorkingRoot) and file-actions.js,
+         before files-panel.js. -->
+    <script src="/static/ui/files/file-context-menu.js?v=20261129a"></script>
+    <!-- File tools sync: reveals the file the running tool works on (without changing the
+         folder shown) + refreshes the panel after a write/delete/move/rename. Before
+         files-panel.js, after tree-view.js. -->
+    <script src="/static/ui/files/file-tools-sync.js?v=20270129a"></script>
+    <script src="/static/ui/files/files-panel.js?v=20261201b"></script>
+    <script src="/static/ui/training-panel.js?v=20261201a"></script>
+    <script src="/static/ui/search-engine-settings.js?v=20260827e">
+    </script>
+    <script src="/static/ui/runtime-settings.js?v=20261115q"></script>
+    <script src="/static/ui/mcp-settings.js?v=20261117c"></script>
+    <script src="/static/ui/addons-settings.js?v=20261126l"></script>
+    <script src="/static/ui/voice-ui.js?v=20261126g"></script>
+    <script src="/static/ui/approval-dialog.js?v=20261128b"></script>
+    <script src="/static/ui/ui-controls.js?v=20261201a">
+    
+    </script>
+    
+    <!-- DIFF AND PREVIEW INITIALIZATION -->

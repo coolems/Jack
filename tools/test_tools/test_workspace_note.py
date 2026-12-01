@@ -298,7 +298,10 @@ def test_static_contracts():
     assert "JSON.stringify({ note })" in note    # the saved payload
     assert "WORKSPACE_NOTE_MAX = 20000" in note  # mirrors NOTE_MAX_CHARS
 
-    page = (_REPO_ROOT / "CLIENT/index.html").read_text(encoding="utf-8")
+    # (2026-01-31 main-page split) page parts live in static/main_page/; sorted concat
+    # rebuilds the served page.
+    page = "".join(p.read_text(encoding="utf-8")
+                   for p in sorted((_REPO_ROOT / "CLIENT/static/main_page").glob("[0-9]*.html")))
     assert 'id="workspaceNoteModal"' in page
     assert 'id="workspaceNoteInput"' in page
     assert 'id="workspaceNoteTarget"' in page    # names the workspace being edited

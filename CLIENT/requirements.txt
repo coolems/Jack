@@ -21,6 +21,12 @@ beautifulsoup4==4.12.2
 ddgs==9.16.0
 fastapi==0.115.14
 httpx==0.27.0
+
+# jinja2: serves the split main page (GET / renders static/main_page/index.html via
+# Jinja2Templates in app/endpoints.py, 2026-01-31 split). starlette's Jinja2Templates
+# hard-requires it - without it the CLIENT cannot boot. MarkupSafe is its only dep.
+jinja2==3.1.6
+markupsafe==3.0.3
 playwright==1.63.0
 
 # pyautogui: UNMAINTAINED (last release 0.9.54, May 2023; no declared Python

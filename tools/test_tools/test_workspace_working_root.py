@@ -238,3 +238,37 @@ def test_resolve_working_root_from_row_matches_the_stored_value(tmp_path, monkey
     with pytest.raises(roots.WorkspaceFolderMissing):
         roots.resolve_working_root_from_row(str(tmp_path / "gone"))
 
+
+def test_default_working_root_is_the_client_folder_not_its_parent(tmp_path, monkeypatch):
+    """A workspace with no stored folder defaults to the CLIENT start folder, never the
+    repo root (parent of CLIENT/) - that handed the whole repository tree to the tools."""
+    manager = ModuleType("app.db_manager")
+    manager.get_db_connection = lambda: None
+    manager.close_db_connection = lambda conn: None
+    monkeypatch.setitem(sys.modules, manager.__name__, manager)
+    roots = load_source("CLIENT/app/utils/common/working_root.py")
+
+    client_dir = roots._CLIENT_DIR
+    assert client_dir and os.path.isdir(client_dir)
+    parent = os.path.dirname(client_dir)
+    assert parent != client_dir
+    assert roots.resolve_working_root_from_row(None) == client_dir
+    assert roots.resolve_working_root_from_row("   ") == client_dir
+    assert roots.resolve_working_root_for_conv(None) == client_dir
+    assert roots.resolve_working_root_from_row(None) != parent
+
+
+def test_tools_utils_fallback_uses_client_start_folder_not_repo_root(monkeypatch, tmp_path):
+    """Without a published per-turn root the fallback is the CLIENT start folder, never
+    the repo root (parent of CLIENT/). COOLEMS_CLIENT_ROOT is what code_client.py sets."""
+    utils = load_source("tools/utils.py")
+    client = tmp_path / "CLIENT"
+    client.mkdir()
+    monkeypatch.setenv("COOLEMS_CLIENT_ROOT", str(client))
+    try:
+        utils.set_current_working_root(None)
+        assert utils.get_working_root() == str(client)
+        assert utils.get_working_root() != str(tmp_path)
+    finally:
+        utils.set_current_working_root(None)
+

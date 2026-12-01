@@ -1,0 +1,134 @@
+    <!-- Preview Panel with Full Toolbar -->
+    <aside class="preview-panel collapsed" id="previewPanel">
+        <div class="panel-resize-handle" id="previewResizeHandle"></div>
+        <div class="preview-panel-header">
+            <!-- (2026-11-26) the separate Close X button was removed: the title itself is
+                 the close control (click "Preview" to close the panel). -->
+            <button type="button" class="preview-panel-title" id="previewCloseTitle" onclick="closePreview()" title="Close preview">Preview</button>
+            <div class="preview-panel-actions">
+                <!-- Font size controls -->
+                <div class="preview-font-controls">
+                    <button class="font-size-btn" id="previewFontDecrease" title="Decrease font size">A−</button>
+                    <span class="preview-font-size" id="previewFontSize">14px</span>
+                    <button class="font-size-btn" id="previewFontIncrease" title="Increase font size">A+</button>
+                    <button class="font-size-btn" id="previewFontReset" title="Reset font size">↺</button>
+                </div>
+                <!-- Schema selector -->
+                <select class="schema-selector" id="schemaSelector" style="display: inline-block;">
+                    <option value="monokai">🎨 Monokai Pro</option>
+                    <option value="solarized">🎨 Solarized Dark</option>
+                    <option value="github">🎨 GitHub Dark</option>
+                    <option value="onedark">🎨 One Dark Pro</option>
+                    <option value="dracula">🎨 Dracula</option>
+                </select>
+                <!-- Action buttons -->
+                <button class="preview-panel-btn" id="previewEditBtn" title="Edit" style="display:none;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                </button>
+                <button class="preview-panel-btn" id="previewSaveBtn" title="Save" style="display:none;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8 15 21"></polyline></svg>
+                </button>
+                <button class="preview-panel-btn" id="previewCancelBtn" title="Cancel" style="display:none;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+                <button class="preview-panel-btn" id="previewCompareBtn" title="Compare with another file">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h3M16 3h3a2 2 0 0 1 2 2v14c0 1.1-.9 2-2 2h-3M12 8v8M8 12h8"/></svg>
+                </button>
+                <button class="preview-panel-btn" id="previewRunBtn" title="Run Python" style="display:none;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                </button>
+                <button class="preview-panel-btn" id="previewDownloadBtn" title="Download">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
+                </button>
+            </div>
+        </div>
+        <div class="preview-filename" id="previewFilename"></div>
+        
+        <!-- Single preview content -->
+        <div class="preview-content" id="previewContent">
+            <div class="preview-empty">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+                <p>Click a file to preview</p>
+            </div>
+        </div>
+        
+        <!-- Diff toolbar - ACCEPT LEFT/RIGHT BUTTONS REMOVED -->
+        <div class="diff-toolbar" id="diffToolbar" style="display: none;">
+            <button class="diff-btn" id="diffModeSideBySide">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="18" rx="1"></rect><rect x="13" y="3" width="8" height="18" rx="1"></rect></svg>
+                <span>Side by Side</span>
+            </button>
+            <button class="diff-btn" id="diffModeUnified">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="12" x2="20" y2="12"></line><line x1="4" y1="18" x2="20" y2="18"></line></svg>
+                <span>Unified</span>
+            </button>
+            <span class="diff-separator"></span>
+            <button class="diff-action-btn" id="diffSyncScroll" title="Sync Scroll">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h3M16 3h3a2 2 0 0 1 2 2v14c0 1.1-.9 2-2 2h-3M12 8v8M8 12h8"/></svg>
+                <span>Sync Scroll</span>
+            </button>
+            <button class="diff-action-btn" id="diffToggleUnchanged" title="Hide unchanged lines (show only changed blocks with context)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+                <span>Show All</span>
+            </button>
+            <div class="diff-stats" id="diffStats"></div>
+            <button class="diff-exit-btn" id="diffExitBtn">
+                Exit Compare
+            </button>
+        </div>
+        
+        <!-- Side-by-side diff container -->
+        <div class="diff-container" id="diffContainer" style="display: none;">
+            <div class="diff-panel left">
+                <div class="diff-panel-header" id="diffHeaderLeft"></div>
+                <div class="diff-content" id="diffContentLeft"></div>
+            </div>
+            <div class="diff-panel right">
+                <div class="diff-panel-header" id="diffHeaderRight"></div>
+                <div class="diff-content" id="diffContentRight"></div>
+            </div>
+        </div>
+        
+        <!-- Unified diff container -->
+        <div class="diff-unified-container" id="diffUnifiedContainer" style="display: none;"></div>
+    </aside>
+
+    <!-- (2026-08-25: old diff file-selector popup removed; second file is now picked
+         directly in the Files panel via compare-select-mode.js) -->
+    <aside class="files-panel collapsed" id="filesPanel">
+        <div class="panel-resize-handle" id="filesResizeHandle"></div>
+        <!-- (2026-11-26) When the Files panel opens, the header actions (settings,
+             files toggle, connection status) + working-root field are moved in here
+             so the shrinking main header no longer squeezes them into the stats text. -->
+        <div class="files-panel-tools" id="filesPanelTools"></div>
+        <div class="files-panel-header">
+            <span class="files-panel-title">Files</span>
+            <div class="files-panel-actions">
+                <!-- "File tools sync" (2026-11-27): while ON, a file tool running in the
+                     visible loop reveals (expands + marks) the file it works on WITHOUT
+                     changing the folder the panel shows. A write/delete/move/rename
+                     refreshes the panel either way (file-tools-sync.js). -->
+                <button class="files-panel-btn" id="fileToolsSyncBtn" aria-pressed="false"
+                        onclick="toggleFileToolsSync()" title="File tools sync">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="11" x2="12" y2="17"></line><polyline points="9 14 12 17 15 14"></polyline></svg>
+                </button>
+                <button class="files-panel-btn" onclick="refreshFiles()" title="Refresh">
+                    <svg id="refreshIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"></path></svg>
+                </button>
+                <button class="files-panel-btn" id="downloadSelectedBtn" style="display: none;" onclick="downloadSelected()">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
+                    <span>Download Selected</span>
+                </button>
+            </div>
+        </div>
+        <div class="tree-breadcrumbs" id="treeBreadcrumbs"></div>
+        
+        <div class="files-list" id="filesList">
+            <div class="files-empty">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                <p>No files yet</p>
+                <p style="font-size: 11px; margin-top: 8px;">Generated files will appear here</p>
+            </div>
+        </div>
+    </aside>
+

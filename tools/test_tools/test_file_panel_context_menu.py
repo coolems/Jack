@@ -192,7 +192,10 @@ def test_menu_module_is_wired_to_the_whole_tree():
 
 
 def test_menu_assets_are_loaded_and_styled():
-    index = (_REPO_ROOT / "CLIENT/index.html").read_text(encoding="utf-8")
+    # (2026-01-31 main-page split) page parts live in static/main_page/; sorted concat
+    # rebuilds the served page.
+    index = "".join(p.read_text(encoding="utf-8")
+                    for p in sorted((_REPO_ROOT / "CLIENT/static/main_page").glob("[0-9]*.html")))
     assert "/static/ui/files/file-context-menu.js" in index
 
     css = (_REPO_ROOT / "CLIENT/static/ui/css/06-responsive-conversations.css").read_text(encoding="utf-8")

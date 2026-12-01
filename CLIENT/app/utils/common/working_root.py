@@ -4,9 +4,10 @@ CONTRACT (rewritten):
   * The ONLY persistence for working roots is the CLIENT database: each conversation
     ("workspace") has its own ``conversations.working_root`` column.
   * Resolution per conversation: :func:`resolve_working_root_for_conv` returns the row's
-    stored path when it still exists as a directory, otherwise the PROJECT ROOT (parent of
-    CLIENT/) - a valid default until the user sets that workspace's own folder in the UI
-    ("Working Folder" chip).
+    stored path when it still exists as a directory, otherwise the CLIENT folder itself -
+    the directory the client was started from - a valid default until the user sets that
+    workspace's own folder in the UI ("Working Folder" chip). The parent of CLIENT/ is
+    never used: it silently handed the whole repository tree to the file tools.
   * There is exactly ONE in-memory variable holding the ACTIVE value per process:
     ``_WORKING_ROOT_CACHE``. It mirrors whichever workspace the UI has open right now, so
     HTTP file endpoints (which have no conversation context) operate on the folder of the
@@ -27,8 +28,10 @@ logger = logging.getLogger("COOLEMS.Tools")
 # This module sits at CLIENT/app/utils/common/ -> three levels up reach <CLIENT>.
 _CLIENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
-# Fallback for workspaces without a stored value: the project root (parent of CLIENT/).
-_PROJECT_ROOT = os.path.dirname(_CLIENT_DIR)
+# Fallback for workspaces without a stored value: the CLIENT folder itself. code_client.py
+# chdir()s here before any project import, so this is exactly the folder the client was
+# started from - never its parent (that default donated the whole repository to the tools).
+_DEFAULT_ROOT = _CLIENT_DIR
 
 # The ONE in-memory variable holding the ACTIVE working root (the workspace open in the UI).
 _WORKING_ROOT_CACHE: str | None = None
@@ -45,9 +48,9 @@ class WorkspaceFolderMissing(RuntimeError):
         return str(self.path)
 
 
-def _project_root() -> str:
-    """Project root - valid default for any workspace without its own stored value."""
-    return _PROJECT_ROOT if os.path.isdir(_PROJECT_ROOT) else os.getcwd()
+def _default_root() -> str:
+    """Start folder of this client (CLIENT/) - default for workspaces with no folder of their own."""
+    return _DEFAULT_ROOT if os.path.isdir(_DEFAULT_ROOT) else os.getcwd()
 
 
 # ---------------------------------------------------------------------------
@@ -104,7 +107,7 @@ def _effective_stored_root(stored: str | None, conv_id: str | None = None) -> st
     resolved = os.path.abspath(saved_path)
     if not os.path.isdir(resolved):
         logger.warning(
-            "Stored working root for conversation %s does not exist: %s - falling back to project root",
+            "Stored working root for conversation %s does not exist: %s - falling back to the client start folder",
             str(conv_id)[:8] if conv_id else "-", resolved,
         )
         return None
@@ -116,7 +119,7 @@ def get_conversation_working_root(conv_id: str | None) -> str | None:
 
     Returns the absolute path only when the row has a value AND it still exists as a
     directory; every other case (no conv_id, missing row, NULL/empty value, vanished
-    folder) yields None so callers can fall back to the project root. Never raises.
+    folder) yields None so callers can fall back to the client start folder. Never raises.
     """
     if not conv_id or not str(conv_id).strip():
         return None
@@ -143,19 +146,19 @@ def get_conversation_working_root(conv_id: str | None) -> str | None:
 def resolve_working_root_for_conv(conv_id: str | None) -> str:
     """Resolve the effective working root for a conversation (workspace).
 
-    The stored per-workspace value when valid, otherwise the project root fallback.
+    The stored per-workspace value when valid, otherwise the client start folder (CLIENT/).
     This is what agentic_mode() publishes to tools.utils for each turn and what
     POST /api/working_root uses to "activate" a workspace's folder.
     """
-    return get_conversation_working_root(conv_id) or _project_root()
+    return get_conversation_working_root(conv_id) or _default_root()
 
 
 def resolve_working_root_from_row(stored: str | None, conv_id: str | None = None) -> str:
     """Folder of an ALREADY-AUTHORIZED workspace, from its working_root value in hand.
 
     No database round-trip (the files router authorizes the workspace and resolves its
-    folder from one query) and no silent substitution: the project root is returned only
-    when the workspace never chose a folder. A stored folder that no longer exists raises
+    folder from one query) and no silent substitution: the client start folder is returned
+    only when the workspace never chose a folder. A stored folder that no longer exists raises
     WorkspaceFolderMissing, because swapping it for another directory would point deletes,
     uploads and run-python at files the user never picked.
 
@@ -163,7 +166,7 @@ def resolve_working_root_from_row(stored: str | None, conv_id: str | None = None
         WorkspaceFolderMissing: the stored value is not an existing directory.
     """
     if stored is None or not str(stored).strip():
-        return _project_root()
+        return _default_root()
     resolved = os.path.abspath(str(stored).strip())
     if not os.path.isdir(resolved):
         logger.warning(
@@ -183,7 +186,7 @@ def get_working_root() -> str:
 
     Resolution order:
       1. ``_WORKING_ROOT_CACHE`` when it still points at an existing directory.
-      2. Project root fallback (a fresh process before any workspace was activated).
+      2. Client start folder fallback (a fresh process before any workspace was activated).
 
     The returned path is ALWAYS a real, existing directory. Tools do NOT use this
     function for per-turn resolution - they read the ContextVar published by
@@ -196,9 +199,9 @@ def get_working_root() -> str:
                 return _WORKING_ROOT_CACHE
         except Exception:
             pass
-    fallback = _project_root()
+    fallback = _default_root()
     _WORKING_ROOT_CACHE = fallback
-    logger.info("Working root not activated yet - using project root: %s", fallback)
+    logger.info("Working root not activated yet - using client start folder: %s", fallback)
     return _WORKING_ROOT_CACHE
 
 
@@ -211,7 +214,7 @@ def set_working_root(path: str, conv_id: str | None = None) -> str:
     Args:
         path: Directory path (absolute or relative to CWD). Must point at an existing
             directory, unless *conv_id* is given and *path* is empty - then the
-            conversation's OWN stored value (or the project root fallback) is activated
+            conversation's OWN stored value (or the client start folder) is activated
             instead, without changing the stored setting.
 
     Returns:
@@ -227,7 +230,7 @@ def set_working_root(path: str, conv_id: str | None = None) -> str:
         if not os.path.isdir(resolved):
             raise ValueError(f"Cannot set working root: directory does not exist: {resolved}")
     elif conv_id:
-        # Activate the workspace's own stored value (project-root fallback for fresh ones).
+        # Activate the workspace's own stored value (client start folder for fresh ones).
         resolved = resolve_working_root_for_conv(conv_id)
     else:
         raise ValueError("Cannot set working root: empty path and no conversation_id")

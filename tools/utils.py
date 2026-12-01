@@ -172,13 +172,23 @@ def line_ending_name(filename: str = "") -> str:
 #     set_current_working_root() - a contextvars.ContextVar, so concurrent workspaces
 #     never see each other's folder.
 #   * Fallback: when nothing is set for the current context (no active turn / legacy
-#     caller), get_working_root() returns the PROJECT ROOT (the repo containing this
-#     tools/ directory) - a valid, stable default instead of a crash.
+#     caller), get_working_root() returns the CLIENT start folder (COOLEMS_CLIENT_ROOT,
+#     published by code_client.py at startup) - never the repo root - and on the SERVER
+#     (no such variable) the repo containing this tools/ directory. A valid, stable
+#     default instead of a crash.
 # This module never reads or writes .working_root.json anymore; that file no longer
 # exists.
 
-def _project_root_fallback() -> str:
-    """Project root = parent of the tools/ directory (the repo this module ships in)."""
+def _working_root_fallback() -> str:
+    """Fallback used only when no per-turn root has been published for this context.
+
+    On the CLIENT the start folder is published as COOLEMS_CLIENT_ROOT by code_client.py
+    at startup, so that (the folder the client was started from) is the default. On the
+    SERVER (no such variable) the repo containing this tools/ directory is used.
+    """
+    client_root = os.environ.get("COOLEMS_CLIENT_ROOT", "").strip()
+    if client_root:
+        return os.path.normpath(client_root)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 _working_root_ctx = contextvars.ContextVar("_current_working_root", default=None)
@@ -215,15 +225,15 @@ def get_working_root() -> str:
     Resolution order
       1. The ContextVar of the current task/context - set per turn from the active
          workspace's conversations.working_root DB row (per-workspace isolation).
-      2. Project root fallback when no workspace context is active.
+      2. Client start folder / repo-root fallback when no workspace context is active.
 
     An active workspace never falls back to a different directory.
     """
     ctx_wr = _working_root_ctx.get()
     if ctx_wr is not None:
         return ctx_wr
-    fallback = _project_root_fallback()
-    logger.debug(f"Working root not set for this context - using project root: {fallback}")
+    fallback = _working_root_fallback()
+    logger.debug(f"Working root not set for this context - using fallback: {fallback}")
     return fallback
 
 def set_working_root(path) -> None:

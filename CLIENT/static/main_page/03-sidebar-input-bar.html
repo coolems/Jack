@@ -1,0 +1,166 @@
+        <!-- (2026-11-28 workspace activity bar) Sits between the header (New Workspace) and
+             the workspace list. Silent (sidebar background) while nothing is operating, light
+             blue while any workspace runs, green for completed-but-unopened workspaces, orange
+             when a workspace waits on a decision card. Click cycles the highest-priority group;
+             the small chip on the right cycles its own group. Logic:
+             static/ui/workspace-activity-bar.js, styles: css/10-workspace-activity-bar.css. -->
+        <div class="workspace-activity-bar" id="workspaceActivityBar" data-state="idle"
+             tabindex="0" aria-label="Workspace activity"></div>
+        <!-- Workspaces sidebar: each item is a WORKSPACE (its own folder + conversation history). -->
+        <div class="sidebar-content workspace-list" id="chatHistory"></div>
+    </aside>
+
+    <main class="main">
+        <!-- (2026-12-01 user request) The old top row (.header) is gone: nothing sits above the
+             conversation frame any more, so the messages run from the prompt frame up to the top
+             edge of the window. The only control that row still had to host is the sidebar
+             toggle, which only appears on narrow screens - it now floats over the conversation
+             in the top-left corner (.main > .menu-btn; hidden on desktop by css/06). -->
+        <button class="menu-btn" onclick="toggleSidebar()">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
+        </button>
+
+        <div class="chat-container" id="chatContainer">
+            <div class="welcome" id="welcome">
+                <h1>COOLEMS</h1>
+                <p>AI with multimodal capabilities. Powered by local LLM models.</p>
+
+            </div>
+        </div>
+
+        <div class="input-container">
+            <!-- Info strip along the left of the input frame, on the layer UNDER the
+                 prompt frame: the clock pins to the top of the strip so it lines up with
+                 the upper part of the prompt frame; the license lines stay at the bottom.
+                 (2026-11-27) The token/context statistics moved here from the header -
+                 they now sit right UNDER the clock, inside the same top group.
+                 (2026-11-27) The "COOLEMS Jack" wordmark moved here too: it is the last
+                 line of that top group, directly under the statistics.
+                 (2026-11-28) The download icon in front of the statistics is removed:
+                 the line starts at its own left margin, like the wordmark.
+                 (2026-11-29) Before the first token_stats message the line shows the
+                 final shape with dashes in place of the numbers - nothing is being
+                 loaded, so it must not say "Loading...".
+                 (2026-11-30) The connection status chip joined the clock line (it used to
+                 sit in the header) - see .input-info-row below. -->
+            <div class="input-info" id="inputInfo">
+                <div class="input-info-top">
+                    <!-- (2026-11-30 user request) The connection status chip moved out of the
+                         header into THIS strip: it now continues the clock's line. The row may
+                         not grow past the strip, so the chip is truncated with an ellipsis and
+                         its `title` carries the full text for hover (kept in sync by
+                         updateConnectionStatus() / ChatSocketPool._updatePill()). -->
+                    <div class="input-info-row">
+                        <div class="current-time-display" id="currentTimeDisplay">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+                            <span id="currentTimeText">--:--:--</span>
+                        </div>
+                        <div class="connection-status" id="connectionStatus" title="Disconnected"><div class="status-dot"></div><span>Disconnected</span></div>
+                    </div>
+                    <div class="history-status-display" id="historyStatusDisplay">
+                        <span id="historyStatusText">---K ctx | --.-K sent | ---.-K left | ⚡--.- t/s</span>
+                    </div>
+                    <div class="logo">COOLEMS Jack</div>
+                </div>
+            </div>
+            <div class="input-wrapper" id="inputWrapper">
+                <div class="input-toolbar">
+                    <div class="input-actions">
+                        <input type="file" id="fileInput" style="display: none;" multiple onchange="handleFileSelect(event)">
+                        <button class="icon-btn" onclick="document.getElementById('fileInput').click()" title="Attach file">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+                        </button>
+                        <button class="icon-btn" id="agentToggle" onclick="toggleAgent()" title="Agent Mode">
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line></svg>
+                        </button>
+                        <!-- (2026-11 balance chip) provider balance for the loaded model.
+                             Hidden by default; shown only when the SERVER profile has
+                             show_provider_balance=true AND the model is a billable one. -->
+                        <div class="balance-chip" id="balanceChip" title="Provider balance" style="display: none;">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v12M15 9.5c-.6-1-1.7-1.5-3-1.5-1.8 0-3 .9-3 2.25S10.2 12.5 12 12.5s3 .9 3 2.25-1.2 2.25-3 2.25c-1.3 0-2.4-.5-3-1.5"></path></svg>
+                            <span id="balanceChipText">--</span>
+                            <a id="balanceChipLink" href="https://platform.openai.com/settings/organization/billing/credit-grants"
+                               target="_blank" rel="noopener noreferrer" hidden>OpenAI credits</a>
+                        </div>
+                    </div>
+                    <select class="model-selector" id="modelSelector" onchange="switchModel(this.value)">
+                        <option value="">Loading models...</option>
+                    </select>
+                </div>
+                <textarea id="messageInput" placeholder="Message Jack..." rows="1" onkeydown="handleKeyDown(event)" oninput="autoResize(this)"></textarea>
+                <!-- (2026-11-25) the extra "Agent is working…" hint line was removed - the live
+                     steering placeholder in the textarea itself is enough. -->
+                <div class="input-footer">
+                    <div class="file-preview" id="filePreview"></div>
+                    <!-- Thinking chip: cycles only the levels the selected model offers
+                         (discovered from its chat template by ThinkingPolicy). Default for a
+                         workspace where no level was ever picked: medium (THINK_DEFAULT in
+                         ui-controls.js, which owns the default, the resolver and the cap). -->
+                    <button class="think-toggle" id="thinkToggle" onclick="cycleThinking()" title="Thinking level - click to change">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+                        <span id="thinkLabel">Think</span>
+                    </button>
+                    <!-- (2026-11-26) voice toggles: same grey style as Think. Mic = 3-state cycle:
+                         off -> "Audio to prompt" (append everything, no auto-send) ->
+                         "Directly to AI" (5 s silence -> transcribe -> send). Speaker =
+                         auto-speak the last answer of a turn that used NO tool calls. -->
+                    <button class="think-toggle voice-toggle" id="micToggle" onclick="VoiceUI.toggleMic()" title="Voice input - click to start listening">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+                        <span id="micLabel"></span>
+                    </button>
+                    <button class="think-toggle voice-toggle" id="spkToggle" onclick="VoiceUI.toggleSpeaker()" title="Auto-speak - click to hear the AI's final answers">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+                    </button>
+                    <button class="send-btn" id="sendBtn" onclick="handleSendClick()" title="Send message">
+                        <svg id="sendIcon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- (2026-12-01 user request) The settings / Files icons and the working-root field
+                 moved out of the old top row and now sit to the RIGHT of the prompt frame, on the
+                 layer beside it - same order as they had above (settings, Files, folder field).
+                 The slot is a flex sibling of .input-wrapper, so the frame narrows instead of
+                 ever covering them. Files panel open -> files-panel.js moves this whole group
+                 into #filesPanelTools (top of the panel) so the file tree keeps the room below;
+                 closing it puts the group back here. -->
+            <div class="input-side-bar" id="inputSideBar">
+                <div class="header-actions" id="headerActions">
+                    <button class="settings-btn" onclick="openSettings()" title="Settings">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l.06-.06a2 2 0 0 1 2.83-2.83l.06-.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0-1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                    </button>
+                    <button class="files-toggle-btn" id="filesToggleBtn" onclick="toggleFilesPanel()" title="Files">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                    </button>
+                    <!-- (2026-11-28 training panel) server-side model fine-tuning. Opens the
+                         training rail (sibling of Files; only one is open at a time). -->
+                    <button class="files-toggle-btn" id="trainingToggleBtn" onclick="toggleTrainingPanel()" title="Training">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 12-8.37 8.37a2.5 2.5 0 1 1-3.54-3.54L11.5 8.5"></path><path d="m17.64 15 4.36-4.36"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
+                    </button>
+
+                    <!-- Working folder chip: always visible next to the prompt frame (moved out
+                         of the Files tab 2026-08-29, out of the top row 2026-12-01). Shows the
+                         last 20 chars of working_root; click to edit the full path inline. -->
+                    <div class="working-root-chip" id="workingRootChip" title="Working folder - click to change">
+                        <span class="working-root-chip-label" id="workingRootChipLabel">&hellip;</span>
+                        <input type="text" class="working-root-chip-input" id="workingRootInput" autocomplete="off" spellcheck="false">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- (2026-11-26 user request) Jump-to-bottom indicator lives INSIDE .main (the conversation
+             frame) so it is always pinned to the LOWER RIGHT of that frame - opening the Files or
+             Preview panel (flex siblings of .main) can never make it overlap them. Absolute
+             position + the bottom offset (kept above the prompt frame) come from scroll.js
+             positionScrollIndicator(); styles: css/05-input-modals-code.css. -->
+        <div id="scrollIndicator" class="scroll-indicator" style="display: none;">
+            <div class="generating-badge">⚡ Generating response...</div>
+            <button onclick="scrollToBottomAndResume()">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+            </button>
+        </div>
+    </main>
+

@@ -430,7 +430,10 @@ def test_bar_paints_and_cycles_in_a_stubbed_dom():
     assert chip["calls"] == [["markSeen", "wsA"], ["load", "wsA"]]
     assert steps["keydown"]["calls"] == [["markSeen", "wsC"], ["load", "wsC"]]
 def test_bar_sits_between_header_and_list():
-    html = (_REPO_ROOT / "CLIENT/index.html").read_text(encoding="utf-8")
+    # (2026-01-31 main-page split) page parts live in static/main_page/; sorted concat
+    # rebuilds the served page.
+    html = "".join(p.read_text(encoding="utf-8")
+                   for p in sorted((_REPO_ROOT / "CLIENT/static/main_page").glob("[0-9]*.html")))
     bar_at = html.index('id="workspaceActivityBar"')
     assert html.index('class="new-chat-btn"') < bar_at < html.index('id="chatHistory"')
     assert "workspace-activity-bar.js" in html

@@ -74,10 +74,11 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
         still running keyed requests get 503 "retry shortly" (see app.auth + keys.is_boot_pending).
         Normal boots pass None - behavior is exactly as before.
     """
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.staticfiles import StaticFiles
-    from fastapi.responses import FileResponse, JSONResponse
+    from fastapi.responses import JSONResponse
+    from fastapi.templating import Jinja2Templates
 
     from app.auth import APIMiddleware
     from app.keys import get_api_keys
@@ -161,9 +162,26 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     app.mount("/static", StaticFiles(directory=os.path.join(_CLIENT_ROOT, "static"), check_dir=False), name="static")
     
     # ===== Root =====
+    # (2026-01-31 main-page split) index.html moved to static/main_page/, split into
+    # numbered part files assembled by Jinja2 {% include %} in static/main_page/index.html.
+    # Custom env: keep_trailing_newline=True (Starlette's default drops the final \n of
+    # EVERY loaded template, including each included part) and autoescape=False (the parts
+    # are static markup - the old FileResponse served them raw; escaping would corrupt
+    # inline JS/HTML entities). No request context is needed; nothing is cached by
+    # default, so an edit to any part shows up on the next page reload.
+    import jinja2 as _jinja2
+    _main_page_dir = os.path.join(_CLIENT_ROOT, "static", "main_page")
+    _templates = Jinja2Templates(env=_jinja2.Environment(
+        loader=_jinja2.FileSystemLoader(_main_page_dir),
+        autoescape=False, keep_trailing_newline=True))
+
     @app.get("/")
-    async def root():
-        return FileResponse(os.path.join(_CLIENT_ROOT, "index.html"))
+    async def root(request: Request):
+        # request MUST be the real Request: starlette's response dispatch does
+        # context["request"].get("extensions", {}) - request=None renders fine but
+        # raises AttributeError when the response is sent (500 on every page load).
+        return _templates.TemplateResponse(request=request, name="index.html",
+                                           context={}, media_type="text/html; charset=utf-8")
 
     # ===== LIVE BOOT STATUS (2026-10-07 setup-mode UI fix) =====
     # Public read-only route (APIMiddleware whitelists GET /api/setup/boot in EVERY mode):

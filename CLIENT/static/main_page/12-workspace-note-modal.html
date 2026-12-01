@@ -1,0 +1,35 @@
+    <!-- (2026-11-27, user request) WORKSPACE INFO NOTE. Opened from the sidebar row's
+         right-click menu ("Edit workspace info"). The note is a column of the workspace's own
+         DB row (conversations.workspace_note): saving it is a normal save that targets the
+         workspace record, and deleting the workspace deletes the note with it.
+         Behaviour: static/ui/workspace-note.js, styles: css/05-input-modals-code.css. -->
+    <div class="modal workspace-note-modal" id="workspaceNoteModal" role="dialog" aria-modal="true" aria-labelledby="workspaceNoteHeading">
+        <div class="modal-content">
+            <div class="modal-header">
+                <div class="workspace-note-heading">
+                    <h2 id="workspaceNoteHeading">Workspace info</h2>
+                    <!-- Which workspace this note belongs to - always visible, never inferred. -->
+                    <p class="workspace-note-target">
+                        <span class="workspace-note-target-name" id="workspaceNoteTarget"></span>
+                        <span class="workspace-note-target-id" id="workspaceNoteTargetId"></span>
+                    </p>
+                </div>
+                <button class="icon-btn" type="button" onclick="WorkspaceNote.close()" title="Close (Esc)" aria-label="Close workspace info">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
+            <div class="modal-body workspace-note-body">
+                <label class="workspace-note-label" for="workspaceNoteInput">Useful information kept with this workspace</label>
+                <textarea id="workspaceNoteInput" class="workspace-note-input" spellcheck="true"
+                          placeholder="Setup steps, conventions, where the logs are, what this workspace is for..."></textarea>
+                <div class="workspace-note-footer">
+                    <span class="workspace-note-state" id="workspaceNoteState"></span>
+                    <span class="workspace-note-count" id="workspaceNoteCount"></span>
+                    <button type="button" class="workspace-note-btn" id="workspaceNoteCancel" onclick="WorkspaceNote.close()">Cancel</button>
+                    <button type="button" class="workspace-note-btn primary" id="workspaceNoteSave" onclick="WorkspaceNote.save()">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Load scripts in dependency order -->

@@ -1,0 +1,79 @@
+                        <!-- ===== STT page ===== -->
+                        <div id="addonsPageSTT" style="display:none; gap:10px;">
+                            <div style="display:flex; align-items:center; gap:10px;">
+                                <input type="checkbox" id="sttEnabled" style="width:18px; height:18px;" onchange="addonsToggleEnabled()" title="Saves immediately - the model downloads in the background">
+                                <label for="sttEnabled" style="font-weight:600;">Enable STT (voice to text)</label>
+                            </div>
+                            <div style="display:flex; gap:8px; align-items:center;">
+                                <select id="sttProvider" onchange="addonsToggleProviderFields('stt', this.value); addonsAutoSave()"
+                                        style="padding:8px 12px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
+                                    <option value="faster_whisper">Local - faster-whisper (free, private)</option>
+                                    <option value="openai">OpenAI (paid, audio leaves this machine)</option>
+                                </select>
+                            </div>
+                            <div id="sttLocalFields" style="display:grid; gap:8px;">
+                                <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
+                                    <label style="font-size:13px; color:var(--text-secondary);">model
+                                        <select id="sttModel" onchange="addonsAutoSave()" style="padding:6px 8px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
+                                            <option value="tiny">tiny (fastest)</option>
+                                            <option value="base">base</option>
+                                            <option value="small" selected>small (recommended)</option>
+                                            <option value="medium">medium</option>
+                                            <option value="large-v3">large-v3 (best, slow)</option>
+                                        </select>
+                                    </label>
+                                    <label style="font-size:13px; color:var(--text-secondary);">device
+                                        <select id="sttDevice" onchange="addonsAutoSave()" style="padding:6px 8px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
+                                            <option value="auto">auto (GPU if available)</option>
+                                            <option value="cpu">cpu</option>
+                                            <option value="cuda">cuda</option>
+                                        </select>
+                                    </label>
+                                    <label style="font-size:13px; color:var(--text-secondary);">language
+                                        <select id="sttLang" onchange="addonsAutoSave()" style="padding:6px 8px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
+                                            <option value="auto">auto-detect (EN/DE/RO + 100 more)</option>
+                                            <option value="en">en</option><option value="de">de</option><option value="ro">ro</option>
+                                        </select>
+                                    </label>
+                                </div>
+                                <div style="display:flex; gap:8px; align-items:center;">
+                                    <label style="font-size:13px; color:var(--text-secondary);">microphone
+                                        <select id="sttMic" onchange="addonsAutoSave()" style="padding:6px 8px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
+                                            <option value="">System default microphone</option>
+                                        </select>
+                                    </label>
+                                    <button onclick="addonsListDevices('stt')" style="padding:6px 12px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary); cursor:pointer; font-size:12px;" title="Re-scan the system's audio input devices">↻ List devices</button>
+                                </div>
+                            </div>
+                            <div id="sttOpenaiFields" style="display:none; gap:8px;">
+                                <select id="sttOaModel" onchange="addonsAutoSave()" style="padding:8px 12px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
+                                    <option value="gpt-4o-mini-transcribe">gpt-4o-mini-transcribe (cheap)</option>
+                                    <option value="gpt-4o-transcribe">gpt-4o-transcribe (premium)</option>
+                                </select>
+                                <input type="password" id="sttOaKey" placeholder="OpenAI API key (sk-...)" autocomplete="off" spellcheck="false" onchange="addonsAutoSave()"
+                                       style="width:100%; box-sizing:border-box; padding:8px 12px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary); font-family:monospace;">
+                            </div>
+                            <div style="display:grid; gap:6px; border-top:1px solid var(--border-color); padding-top:10px;">
+                                <label style="font-size:13px; color:var(--text-secondary);">Test (records from your microphone)</label>
+                                <div style="display:flex; gap:8px; align-items:center;">
+                                    <button id="sttRecordBtn" onclick="addonsToggleSttRecord()" style="padding:6px 16px; background:var(--accent); color:white; border:none; border-radius:6px; cursor:pointer; font-size:13px;">⏺ Record test</button>
+                                    <input type="file" id="sttTestFile" accept="audio/*" onchange="addonsTestSttFile(this.files[0])" title="Or pick an audio file instead">
+                                    <span id="sttTestStatus" style="font-size:12px; color:var(--text-secondary);"></span>
+                                </div>
+                                <textarea id="sttTestText" rows="2" readonly placeholder="Transcript appears here..."
+                                          style="width:100%; box-sizing:border-box; padding:8px 12px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary); resize:vertical;"></textarea>
+                            </div>
+                        </div>
+                        </div><!-- /addonsPageBody -->
+
+                        <div style="display:flex; gap:8px; align-items:center;">
+                            <button onclick="saveAddons()" style="padding:6px 16px; background:var(--accent); color:white; border:none; border-radius:6px; cursor:pointer; font-size:13px;">Save Addons</button>
+                            <span id="addonsStatus" style="font-size:12px; color:var(--text-secondary);"></span>
+                        </div>
+                    </div>
+                </div>
+        </div>
+    </div>
+
+    </div>
+

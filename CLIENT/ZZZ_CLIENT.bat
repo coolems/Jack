@@ -27,11 +27,15 @@ REM file holds a key - so no refresh step is needed here. If the file has no key
 REM the client starts in SETUP MODE with its UI immediately available (the only
 REM place a key can be entered before anything else works).
 
-REM --- Auto-install requirements if httpx or playwright is missing (first run or new package added) ---
+REM --- Auto-install requirements if a hard dependency is missing (first run or new package added) ---
 set DEPS_OK=1
 python -c "import httpx" >nul 2>&1
 if errorlevel 1 set DEPS_OK=0
 python -c "import playwright" >nul 2>&1
+if errorlevel 1 set DEPS_OK=0
+REM jinja2 (2026-01-31 main-page split): GET / renders static/main_page via Jinja2Templates,
+REM so an existing venv built before that split must still get it installed here.
+python -c "import jinja2" >nul 2>&1
 if errorlevel 1 set DEPS_OK=0
 
 if %DEPS_OK%==0 (

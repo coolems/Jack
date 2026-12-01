@@ -296,7 +296,10 @@ def test_internal_drag_is_marked_and_moves():
 
 
 def test_assets_are_loaded_in_order():
-    index = (_REPO_ROOT / "CLIENT/index.html").read_text(encoding="utf-8")
+    # (2026-01-31 main-page split) index.html lives in static/main_page/, split into
+    # numbered parts; concatenating them in sorted order rebuilds the served page.
+    index = "".join(p.read_text(encoding="utf-8")
+                    for p in sorted((_REPO_ROOT / "CLIENT/static/main_page").glob("[0-9]*.html")))
     actions_at = index.index("/static/ui/files/file-actions.js")
     drop_at = index.index("/static/ui/files/drop-to-folder.js")
     menu_at = index.index("/static/ui/files/file-context-menu.js")

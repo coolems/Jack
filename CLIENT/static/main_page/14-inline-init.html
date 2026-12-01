@@ -1,0 +1,82 @@
+    <script>
+        (function() {
+            // Wait for DOM to be fully loaded
+            document.addEventListener('DOMContentLoaded', function() {
+                console.log('[Init] Starting module initialization...');
+                console.log('[Init] jsdiff library available:', typeof window.Diff !== 'undefined');
+                
+                // Initialize DiffUI
+                if (window.DiffUI && typeof window.DiffUI.init === 'function') {
+                    window.DiffUI.init();
+                    console.log('[Init] ✓ DiffUI initialized');
+                    
+                    // Connect DiffUI with PreviewManager for exit callback
+                    if (window.PreviewManager) {
+                        window.DiffUI.onExit(function() {
+                            console.log('[Init] DiffUI exit triggered, reloading preview');
+                            if (window.PreviewManager && window.PreviewManager.currentFile) {
+                                window.PreviewManager.loadFile(
+                                    window.PreviewManager.currentFile.path, 
+                                    window.PreviewManager.currentFile.name
+                                );
+                            }
+                        });
+                        
+                        // Connect file selection callback
+                        window.DiffUI.onFileSelected(async function(fileBPath) {
+                            console.log('[Init] DiffUI file selected for comparison:', fileBPath);
+                            if (window.PreviewManager && window.PreviewManager.currentFile) {
+                                await window.PreviewManager.performComparison(fileBPath);
+                            }
+                        });
+                        
+                        console.log('[Init] ✓ DiffUI callbacks connected with PreviewManager');
+                    }
+                } else {
+                    console.error('[Init] ✗ DiffUI not found or init method missing');
+                }
+                
+                // Initialize PreviewManager
+                if (window.PreviewManager && typeof window.PreviewManager.init === 'function') {
+                    window.PreviewManager.init();
+                    console.log('[Init] ✓ PreviewManager initialized');
+                } else {
+                    console.error('[Init] ✗ PreviewManager not found or init method missing');
+                }
+                
+                // Initialize SyntaxRegistry if not already initialized
+                if (window.SyntaxRegistry && !window.SyntaxRegistry.initialized) {
+                    window.SyntaxRegistry.init();
+                    console.log('[Init] ✓ SyntaxRegistry initialized');
+                }
+                
+                // Verify DiffEngine is loaded
+                if (window.DiffEngine) {
+                    console.log('[Init] ✓ DiffEngine loaded, jsdiff available:', window.DiffEngine.isAvailable ? window.DiffEngine.isAvailable() : 'unknown');
+                } else {
+                    console.warn('[Init] ⚠ DiffEngine not loaded');
+                }
+                
+                console.log('[Init] All modules initialized successfully');
+            });
+            
+            // Also handle dynamic loading for file preview integration
+            if (window.PreviewManager) {
+                // Override the previewFile function to use PreviewManager
+                const originalPreviewFile = window.previewFile;
+                if (originalPreviewFile && typeof originalPreviewFile === 'function') {
+                    window.previewFile = function(path) {
+                        const filename = path.split('/').pop() || path.split('\\').pop();
+                        if (window.PreviewManager && typeof window.PreviewManager.loadFile === 'function') {
+                            window.PreviewManager.loadFile(path, filename);
+                        } else {
+                            originalPreviewFile(path);
+                        }
+                    };
+                    console.log('[Init] ✓ previewFile function integrated with PreviewManager');
+                }
+            }
+        })();
+    </script>
+</body>
+</html>
