@@ -29,7 +29,6 @@ from client_config import (
     AGENTIC_TOKEN_WARNING_THRESHOLD,
     AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION,
     AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
-    AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS,
     AGENTIC_MAX_TOOL_ARGS_CHARS,
     AGENTIC_TRUNCATION_RESUME_THINKING,
     get_context_window,
@@ -471,7 +470,7 @@ async def run_react_loop(
         result = await tool_executor.execute(tool_name=name, tool_args=arguments,
                     conversation_history=[], live_messages=[], websocket=config.websocket,
                     conversation_id=getattr(config, "conversation_id", None))
-        return _clip_tool_result(str(result))
+        return str(result)
 
     try:
         while tool_iteration < AGENTIC_MAX_TOOL_ITERATIONS:
@@ -1665,24 +1664,6 @@ def _repair_json_arguments(args_str):
         return None
 
 
-def _clip_tool_result(text: str) -> str:
-    """Truncate one tool result before it enters the message list.
-
-    A single uncapped result (read_file of a spilled grep = 1.46M chars) once added
-    ~370K tokens in ONE iteration - more than the whole 256K window - which fired the
-    safe-margin popup, the context guardian and a loop-gutting trim in the same second
-    (see AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS). The head carries the useful content;
-    the cut tail is replaced with an honest size note so the model can re-query
-    narrowly instead of assuming the result was complete.
-    """
-    if len(text) <= AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS:
-        return text
-    cut = text[:AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS]
-    return (cut + f"\n\n[... tool result truncated to {AGENTIC_TOOL_RESULT_HISTORY_MAX_CHARS} "
-            f"of {len(text)} chars for the context budget - re-run the tool with a narrower "
-            f"query/output if the cut part is needed]")
-
-
 
 async def _execute_single_tool_call(
     tc: Dict,
@@ -1789,11 +1770,11 @@ async def _execute_single_tool_call(
                 conversation_id=getattr(config, 'conversation_id', None)  # python_exec approval gate
             )
 
-        # Add tool result message (HISTORY-CAPPED: one oversized result used to blow the
-        # whole context budget in a single iteration -> guardian + loop-gutting trim).
+        # Add tool result message (full result - no history cap; the context-budget
+        # chain (warning/trim/guardian) is what keeps the window safe).
         tool_result_msg = {
             "role": "tool",
-            "content": _clip_tool_result(str(result_text)),
+            "content": str(result_text),
             "tool_call_id": tool_id
         }
         messages.append(tool_result_msg)

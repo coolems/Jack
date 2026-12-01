@@ -183,8 +183,14 @@ body {
 .chat-history-item:hover { background: var(--bg-tertiary); color: var(--text-primary); }
 .chat-history-item.active { background: var(--bg-active); color: var(--text-primary); }
 
-/* ===== MAIN AREA ===== */
-.main { flex: 1; display: flex; flex-direction: column; position: relative; min-width: 0; }
+/* ===== MAIN AREA =====
+   (2027-01-31) container-type: inline-size turns .main into a size-query container so the
+   input panel's responsive rules (css/06) can measure the width the layout ACTUALLY has -
+   with the sidebar, Files panel or Preview panel open that is far less than the viewport,
+   which is why the old viewport-based @media breakpoints let the working-root field spill
+   past the window's right edge. No position:fixed element lives inside .main, so the
+   containment's containing-block side effect changes nothing else. */
+.main { flex: 1; display: flex; flex-direction: column; position: relative; min-width: 0; container-type: inline-size; }
 
 .logo {
     font-size: 20px;

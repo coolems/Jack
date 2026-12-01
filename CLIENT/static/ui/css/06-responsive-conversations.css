@@ -8,14 +8,66 @@
     .preview-panel:not(.collapsed) { width: 320px; }
 }
 
-/* (2026-12-01) Below this width the strip on the left, the actions group on the right and a
-   usable prompt frame no longer fit on one row. The group keeps its place (right-aligned) but
-   moves to its own row ABOVE the frame, which gets its full width back - same thing the user
-   had before, only inside the input panel instead of the removed top row. */
-@media (max-width: 1150px) {
+/* (2027-01-31 user request) The input panel's responsive tiers are now CONTAINER queries on
+   .main (css/01 gives it container-type: inline-size) instead of viewport @media. The old
+   viewport breakpoint ignored the sidebar and the Files / Preview panels, so with those open
+   the working-root field spilled past the window's right edge while the viewport itself still
+   read as "wide". These tiers react to the width the input row ACTUALLY has.
+
+   Tier A - the working-root field drops UNDER the icons, and the settings icon never drifts
+   away from the prompt frame. Three numbers make that exact:
+   - 1505px is the width where the single row is FULL: 48 panel padding + 305 info strip +
+     800 prompt frame + 12 gap + 340 slot (icons and field side by side). Above it nothing
+     wraps, so the wrap fires the moment the row stops fitting instead of ~105px early.
+   - below it the slot is a 340px column (flex-basis fixed, no shrink, so the wrap is
+     deterministic): icons on the top row, field on its own full-width row below.
+   - the icon row is LEFT-aligned inside that column and the frame's max-width is re-derived
+     from the column width, so the frame grows into the space the field vacated. Both halves
+     matter: with the icons right-aligned they sat ~220px right of the frame (the ~132px of
+     icons left ~208px of dead air in front of them, which is what looked wrong); with the
+     frame capped at 800px the leftover air went to the frame's margin-right:auto instead.
+     At 1505px the row's leftover is exactly zero and stays zero below it, so the frame's
+     right edge is 12px from the slot and the settings icon 12px from the frame at every
+     width - above the wrap (icons packed against the chip) and below it (icons at the
+     column's left edge) alike. */
+@container (max-width: 1505px) {
+    .input-side-bar { flex: 0 0 340px; min-width: 0; max-width: 340px; }
+    .input-side-bar .header-actions { width: 100%; max-width: 340px; flex-wrap: wrap; justify-content: flex-start; }
+    .input-side-bar .working-root-chip { flex: 1 1 100%; min-width: 0; max-width: none; }
+    /* 100% = the input panel's content box (padding excluded); minus the strip the frame
+       starts after, the gap, and the 340px column - i.e. exactly the room that is left. */
+    .input-wrapper { max-width: calc(100% - var(--info-strip) - 340px - 12px); }
+    /* Files / Training panel open: the group lives inside that panel and the slot is flagged
+       empty, so nothing sits beside the frame - the 340px+gap reserve must go with it, or the
+       frame would shrink for an empty column and leave dead air on its right. */
+    .input-container:has(.input-side-bar.is-empty) .input-wrapper {
+        max-width: min(800px, calc(100% - var(--info-strip)));
+    }
+}
+
+/* Tier B - the strip on the left, the actions group on the right and a usable prompt frame no
+   longer fit on one row at all. The group moves to its own row ABOVE the frame (icons and
+   field back on one line there, the row is full width), and the frame gets its full width
+   back. Container queries add no specificity, so this block must stay AFTER tier A.
+   1000px is where tier A's row stops being usable: the frame measures container - 48 padding
+   - 305 strip - 12 gap - 340 column, so at 1000px it is down to ~295px; below that it would
+   be a useless sliver. The frame's max-width from tier A is released here - the column no
+   longer sits beside it, so the base reserve (the info strip only) applies again. */
+@container (max-width: 1000px) {
     .input-container { flex-wrap: wrap; }
     .input-side-bar { order: -1; flex: 1 0 100%; max-width: none; justify-content: flex-end; }
-    .input-wrapper { flex: 0 1 800px; }
+    .input-side-bar .header-actions { width: auto; max-width: none; flex-wrap: nowrap; justify-content: flex-end; }
+    .input-side-bar .working-root-chip { flex: 0 1 340px; max-width: 340px; }
+    .input-wrapper { flex: 0 1 800px; max-width: min(800px, calc(100% - var(--info-strip))); }
+}
+
+/* Tier C - very narrow layout: only the icons stay beside the prompt frame; the working-root
+   field would eat the frame's whole width, and the same group shows it full width inside the
+   Files panel (the panel is an overlay on this width). The info-strip / clock rules for real
+   narrow viewports stay in the @media block below. */
+@container (max-width: 640px) {
+    .input-side-bar { min-width: 0; }
+    .input-side-bar .working-root-chip { display: none; }
 }
 
 @media (max-width: 768px) {
@@ -25,11 +77,9 @@
     /* (2026-12-01) The floating sidebar toggle sits over the conversation here, so the first
        message starts below it instead of underneath the button. */
     .chat-container { padding-top: 56px; }
-    /* (2026-12-01) Only the two icons stay beside the prompt frame here; the working-root field
-       would eat the frame's whole width, and the same group shows it full width inside the
-       Files panel (the panel is an overlay on this width). */
-    .input-side-bar { min-width: 0; }
-    .input-side-bar .working-root-chip { display: none; }
+    /* (2027-01-31) The input-panel rules that used to live here (working-root field hidden,
+       clock dropped, --info-strip narrowed) moved to the @container tiers above: they must
+       follow the width the layout has, not the viewport (the panels are overlays here). */
     .files-panel { position: fixed; right: 0; top: 0; height: 100vh; z-index: 100; transform: translateX(100%); width: var(--files-panel-width); }
     .files-panel.open { transform: translateX(0); }
     .preview-panel { position: fixed; right: 0; top: 0; height: 100vh; z-index: 99; transform: translateX(100%); width: 320px; transition: transform 0.3s ease; }

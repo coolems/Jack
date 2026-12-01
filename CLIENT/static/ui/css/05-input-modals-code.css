@@ -48,13 +48,17 @@
    working-root field, right of the prompt frame and top-edge aligned with it, in ONE row and in
    the same order they had in the old top row. It is a flex item with flex: 0 0 auto, so it is
    never squeezed vertically and never stretched down the frame's height.
-   Width budget: 436px is the row at full size (two 36px icons + gaps + the chip's own 340px cap)
-   and 216px is the floor (icons + the chip's 120px minimum). The slot carries the larger
+   Width budget: 436px is the row at full size (three 36px icons + gaps + the chip's own 340px
+   cap) and 264px is the FLOOR - the group's real content minimum (three 36px icons + two 12px
+   gaps + a 12px gap + the chip's 120px minimum). The floor must equal that content minimum:
+   when it was smaller (216px) the flex algorithm could allocate the slot less than its content
+   needs, and since flex-shrink stops at min-width the group simply overflowed the slot and the
+   working-root field ran off the right edge of the window. The slot carries the larger
    flex-shrink, so when the window is not wide enough for both, the CHIP gives way first and the
    prompt frame only narrows after the row has reached its floor. */
 .input-side-bar {
     flex: 0 5 auto;
-    min-width: 216px;
+    min-width: 264px;
     max-width: 436px;
     display: flex;
     align-items: flex-start;
