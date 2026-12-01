@@ -140,7 +140,8 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
         try:
             cursor = conn.cursor()
             cursor.execute(f"""
-                SELECT id, title, model, created_at, ip_address, color, parent_id, unread_finished
+                SELECT id, title, model, created_at, ip_address, color, parent_id, unread_finished,
+                       workspace_note
                 FROM conversations
                 WHERE ip_address = ?
                 ORDER BY {order_col} {order_dir}
@@ -162,6 +163,10 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
                     "color": row[5],
                     "parent_id": row[6],
                     "unread_finished": bool(row[7]),
+                    # (2026-12-05, user request) sidebar note badge: the row shows a "note"
+                    # icon when the workspace carries info text. Only the presence travels,
+                    # never the note body (the list stays small; GET /{id}/note reads text).
+                    "has_note": bool((row[8] or "").strip()),
                 }
                 for row in rows
             ]

@@ -109,6 +109,9 @@ const WorkspaceNote = {
             if (!response.ok) throw new Error(await _workspaceNoteError(response));
             showNotification(`Workspace info saved for "${this.title}"`, 'success');
             this.close();
+            // (2026-12-05, user request) refresh the sidebar so the "note" marker next to
+            // the workspace name appears (or disappears when the info was cleared) at once.
+            if (typeof loadConversations === 'function') void loadConversations();
         } catch (e) {
             showNotification(`Failed to save workspace info: ${e.message}`, 'error');
             this._setBusy(false);

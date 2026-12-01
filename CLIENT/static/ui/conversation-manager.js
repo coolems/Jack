@@ -144,6 +144,16 @@ class ConversationManager extends WorkspaceSidebarControls {
             const color = this._getColorInfo(conv.color);
             if (color) title.style.color = color.hex;
             row.append(icon, title);
+            // (2026-12-05, user request) a workspace whose info note is not empty shows a
+            // "note" marker next to its name, so a note is visible before deleting the row.
+            if (conv.has_note) {
+                const flag = document.createElement('span');
+                flag.className = 'workspace-note-flag';
+                flag.textContent = '\u{1F4DD}';
+                flag.title = 'This workspace has saved info (right-click > Edit workspace info)';
+                flag.setAttribute('aria-hidden', 'true');
+                row.append(flag);
+            }
             row.addEventListener('click', (event) => {
                 if (!event.target.closest('button, input')) {
                     this.markSeen(conv.id);

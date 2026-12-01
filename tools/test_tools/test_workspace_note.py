@@ -162,6 +162,37 @@ def test_migration_adds_workspace_note_to_legacy_db(tmp_path, monkeypatch):
         check.close()
 
 
+
+# ===== the sidebar list exposes the note as a flag =====
+
+
+def _list_workspaces(monkeypatch, db):
+    _, router = _load_conversations(monkeypatch, db)
+    route = _route(router, "/api/conversations", "GET")
+    return asyncio.run(route.endpoint(_FakeRequest(), sort_by="created", sort_order="desc"))
+
+
+def test_list_flags_workspace_that_has_a_note(monkeypatch, quiet_security):
+    """The sidebar badge needs ONE bit per row: has_note. The note body never travels."""
+    db = _db_with(
+        ("withnote", "Has info", OWN_IP, "setup: run make docs"),
+        ("emptynot", "Empty", OWN_IP, "   "),      # whitespace-only reads as no note
+        ("blanknot", "Cleared", OWN_IP, ""),
+        ("nonoteaa", "Never set", OWN_IP, None),
+    )
+
+    result = _list_workspaces(monkeypatch, db)
+    by_id = {c["id"]: c for c in result["conversations"]}
+
+    assert by_id["withnote"]["has_note"] is True
+    assert by_id["emptynot"]["has_note"] is False
+    assert by_id["blanknot"]["has_note"] is False
+    assert by_id["nonoteaa"]["has_note"] is False
+    # The list stays a list of flags: no note text is shipped to the sidebar.
+    assert "workspace_note" not in by_id["withnote"]
+    assert "setup" not in str(result)
+    db.close()
+
 # ===== GET /{id}/note =====
 
 
@@ -292,11 +323,19 @@ def test_static_contracts():
     cm = (_REPO_ROOT / "CLIENT/static/ui/conversation-manager.js").read_text(encoding="utf-8")
     assert "'Edit workspace info'" in cm
     assert "WorkspaceNote.open(id)" in cm
+    # (2026-12-05, user request) the row shows a note marker when the flag is set.
+    assert "conv.has_note" in cm
+    assert "workspace-note-flag" in cm
+
+    css = (_REPO_ROOT / "CLIENT/static/ui/css/06-responsive-conversations.css").read_text(encoding="utf-8")
+    assert ".workspace-note-flag" in css
 
     note = (_REPO_ROOT / "CLIENT/static/ui/workspace-note.js").read_text(encoding="utf-8")
     assert "/note`" in note                      # GET/POST target
     assert "JSON.stringify({ note })" in note    # the saved payload
     assert "WORKSPACE_NOTE_MAX = 20000" in note  # mirrors NOTE_MAX_CHARS
+    # After a save the sidebar re-renders so the marker follows the note.
+    assert "loadConversations" in note
 
     # (2026-01-31 main-page split) page parts live in static/main_page/; sorted concat
     # rebuilds the served page.

@@ -355,6 +355,10 @@
 
 button.workspace-toggle { cursor: pointer; }
 .workspace-icon { flex: none; font-size: 12px; }
+
+/* (2026-12-05, user request) "note" marker shown next to the name of a workspace that
+   carries saved info (conversations.workspace_note), so the note is visible before a delete. */
+.workspace-note-flag { flex: none; font-size: 11px; opacity: 0.8; cursor: default; }
 .workspace-dragging { opacity: 0.5; }
 .workspace-drop-target { outline: 1px dashed var(--accent); outline-offset: -1px; }
 .workspace-empty { padding: 12px; color: var(--text-muted); font-size: 13px; }

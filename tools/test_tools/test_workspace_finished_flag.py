@@ -37,7 +37,8 @@ CREATE TABLE conversations (
     working_root TEXT,
     color TEXT,
     parent_id TEXT,
-    unread_finished INTEGER DEFAULT 0
+    unread_finished INTEGER DEFAULT 0,
+    workspace_note TEXT DEFAULT NULL
 )
 """
 
