@@ -84,7 +84,10 @@ class WorkspaceSidebarControls {
 
     /**
      * Show the color picker popup for a conversation item.
-     * Opens from the workspace color dot.
+     * Opens from the workspace color dot: a 3-row x 6-column grid (top row = each hue
+     * mixed 50% toward black, middle = the pure hue, bottom = 50% toward white; columns
+     * blue, purple, red, orange, yellow, green) plus a side column to clear the color
+     * or set the text to white.
      *
      * @param {MouseEvent} event
      * @param {string} convId
@@ -97,26 +100,17 @@ class WorkspaceSidebarControls {
         this._closeMenu();
         this._closeColorPicker();
 
+        const currentColor = itemEl.getAttribute('data-conv-color') || '';
+
         const picker = document.createElement('div');
         picker.className = 'color-picker-popup';
 
-        const currentColor = itemEl.getAttribute('data-conv-color') || '';
-
-        // "No Color" option
-        const noColorBtn = document.createElement('button');
-        noColorBtn.className = `color-swatch ${currentColor === '' ? 'selected' : ''}`;
-        noColorBtn.style.background = 'var(--bg-tertiary)';
-        noColorBtn.style.border = '1px solid var(--border)';
-        noColorBtn.title = 'No Color';
-        noColorBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="3"><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
-        noColorBtn.addEventListener('click', () => {
-            this._setConversationColor(convId, null);
-            this._closeColorPicker();
-        });
-        picker.appendChild(noColorBtn);
-
-        // 8 color swatches
+        // 18 swatches (6 hues x 3 lightness steps) in a 6-column grid.
+        const grid = document.createElement('div');
+        grid.className = 'color-picker-grid';
         for (const color of WorkspaceSidebarControls.COLORS) {
+            // White sits in the side column; legacy colors are no longer offered.
+            if (color.name === 'white' || color.legacy) continue;
             const swatch = document.createElement('button');
             swatch.className = `color-swatch ${currentColor === color.name ? 'selected' : ''}`;
             swatch.style.background = color.hex;
@@ -128,8 +122,41 @@ class WorkspaceSidebarControls {
                 this._setConversationColor(convId, color.name);
                 this._closeColorPicker();
             });
-            picker.appendChild(swatch);
+            grid.appendChild(swatch);
         }
+        picker.appendChild(grid);
+
+        // Side column beside the grid: remove the color, or set it to white.
+        const actions = document.createElement('div');
+        actions.className = 'color-picker-actions';
+
+        const noColorBtn = document.createElement('button');
+        noColorBtn.className = `color-swatch ${currentColor === '' ? 'selected' : ''}`;
+        noColorBtn.style.background = 'var(--bg-tertiary)';
+        noColorBtn.style.border = '1px solid var(--border)';
+        noColorBtn.title = 'No Color';
+        noColorBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="var(--text-muted)" stroke-width="3"><line x1="6" y1="6" x2="18" y2="18"></line></svg>`;
+        noColorBtn.addEventListener('click', () => {
+            this._setConversationColor(convId, null);
+            this._closeColorPicker();
+        });
+        actions.appendChild(noColorBtn);
+
+        const whiteColor = WorkspaceSidebarControls.COLORS.find(c => c.name === 'white');
+        const whiteBtn = document.createElement('button');
+        whiteBtn.className = `color-swatch ${currentColor === 'white' ? 'selected' : ''}`;
+        whiteBtn.style.background = whiteColor.hex;
+        whiteBtn.title = 'White';
+        if (currentColor === 'white') {
+            whiteBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+        }
+        whiteBtn.addEventListener('click', () => {
+            this._setConversationColor(convId, 'white');
+            this._closeColorPicker();
+        });
+        actions.appendChild(whiteBtn);
+
+        picker.appendChild(actions);
 
         // Position near the item
         const rect = itemEl.getBoundingClientRect();
@@ -241,20 +268,37 @@ class WorkspaceSidebarControls {
     }
 }
 
-// Predefined 8-color palette with CSS variables and hex values.
-// (ES6-safe: assigned on the class object instead of ES2022 static class fields, so this
-// file parses as a classic script in every browser target.) Each entry has:
+// Workspace text palette: 6 hues x 3 lightness steps, plus white (offered as its own
+// button beside the grid). Mirrors app/workspace_colors.py on the server - keep both in
+// sync. Rendered row by row in a 6-column grid: top row = hue at 50% toward black,
+// middle row = the pure hue, bottom row = hue at 50% toward white; columns run
+// blue, purple, red, orange, yellow, green. Each entry has:
 //   - name:   key used in DB and API
 //   - hex:    hex color for rendering
 //   - label:  human-readable label
 WorkspaceSidebarControls.COLORS = [
-    { name: "red",    hex: "#ef4444", label: "Red" },
-    { name: "orange", hex: "#f97316", label: "Orange" },
-    { name: "yellow", hex: "#eab308", label: "Yellow" },
-    { name: "green",  hex: "#22c55e", label: "Green" },
-    { name: "blue",   hex: "#3b82f6", label: "Blue" },
-    { name: "purple", hex: "#a855f7", label: "Purple" },
-    { name: "pink",   hex: "#ec4899", label: "Pink" },
-    { name: "gray",   hex: "#6b7280", label: "Gray" }
+    { name: "blue_dark",    hex: "#1e417b", label: "Blue (dark)" },
+    { name: "purple_dark",  hex: "#542a7c", label: "Purple (dark)" },
+    { name: "red_dark",     hex: "#782222", label: "Red (dark)" },
+    { name: "orange_dark",  hex: "#7c3a0b", label: "Orange (dark)" },
+    { name: "yellow_dark",  hex: "#755a04", label: "Yellow (dark)" },
+    { name: "green_dark",   hex: "#11622f", label: "Green (dark)" },
+    { name: "blue",         hex: "#3b82f6", label: "Blue" },
+    { name: "purple",       hex: "#a855f7", label: "Purple" },
+    { name: "red",          hex: "#ef4444", label: "Red" },
+    { name: "orange",       hex: "#f97316", label: "Orange" },
+    { name: "yellow",       hex: "#eab308", label: "Yellow" },
+    { name: "green",        hex: "#22c55e", label: "Green" },
+    { name: "blue_light",   hex: "#9dc0fa", label: "Blue (light)" },
+    { name: "purple_light", hex: "#d4aafb", label: "Purple (light)" },
+    { name: "red_light",    hex: "#f7a2a2", label: "Red (light)" },
+    { name: "orange_light", hex: "#fcb98a", label: "Orange (light)" },
+    { name: "yellow_light", hex: "#f4d984", label: "Yellow (light)" },
+    { name: "green_light",  hex: "#90e2ae", label: "Green (light)" },
+    { name: "white",        hex: "#ffffff", label: "White" },
+    // Colors an older version of the picker offered. Not shown in the grid anymore, but
+    // kept so an existing workspace keeps its title color (the picker skips them).
+    { name: "pink",         hex: "#ec4899", label: "Pink (legacy)", legacy: true },
+    { name: "gray",         hex: "#6b7280", label: "Gray (legacy)", legacy: true }
 ];
 

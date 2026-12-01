@@ -17,6 +17,7 @@ from typing import Dict
 from fastapi import APIRouter, Request, HTTPException, Query
 
 from app.helpers import get_client_ip
+from app.workspace_colors import VALID_COLORS
 from app.workspace_tree import allocate_workspace_id, validate_workspace_parent
 from app.workspace_access import require_workspace_access
 from app.db_manager import get_db_connection, close_db_connection
@@ -24,11 +25,6 @@ from app.websocket.turn_ops import delete_conversation_rows, truncate_turn_logs,
 import logging
 
 logger = logging.getLogger("COOLEMS")
-
-# Predefined color palette for conversations (8 colors)
-VALID_COLORS = [
-    "red", "orange", "yellow", "green", "blue", "purple", "pink", "gray"
-]
 
 # Upper bound for the free-text workspace info note (conversations.workspace_note).
 # The note is a single review/memory blob a human reads in a modal, not a document store;

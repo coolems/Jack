@@ -259,17 +259,33 @@
     color: var(--text-primary);
 }
 
-/* ===== COLOR PICKER POPUP ===== */
+/* ===== COLOR PICKER POPUP =====
+   (2026-12-05, user request) 6 hues x 3 lightness steps (dark / pure / light rows)
+   in a 6-column grid, plus a side column with "No Color" and "White". */
 .color-picker-popup {
-    display: grid;
-    grid-template-columns: repeat(4, 28px);
-    grid-template-rows: repeat(3, 28px);
-    gap: 4px;
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
     padding: 8px;
     background: var(--bg-secondary);
     border: 1px solid var(--border);
     border-radius: 8px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.color-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 28px);
+    grid-auto-rows: 28px;
+    gap: 4px;
+}
+
+.color-picker-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-left: 6px;
+    border-left: 1px solid var(--border);
 }
 
 .color-swatch {
