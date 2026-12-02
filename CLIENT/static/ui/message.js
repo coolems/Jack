@@ -549,6 +549,12 @@ async function appendMessage(role, content, streaming = false, mediaUrls = [], f
             '</div>';
         messageDiv.querySelector('.cycle-user-bubble').setAttribute('data-raw-content', content);
     } else {
+        // (2026-12-01 response language tag) The answer opens with [LANG:xx] where
+        // xx is the ISO 639-1 code of the answer's language (en, de, ro, ru, fr ...
+        // any language - the list is not hardcoded). It is plumbing, not speech,
+        // so strip it before painting the bubble (live stream, history reload and
+        // copy all go through here).
+        content = String(content || '').replace(/^\s*\[LANG:\s*[a-z]{2}\][ \t]*\r?\n?/i, '');
         const contentHtml = parseMarkdown(content);
         messageDiv.innerHTML =
             '<div class="avatar">AI</div>' +

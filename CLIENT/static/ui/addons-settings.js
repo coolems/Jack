@@ -91,10 +91,11 @@ function addonsFillPage(a) {
         setVal('ttsSteps', a.total_steps);
         setVal('ttsSilence', a.silence_duration);
         setChk('ttsDetect', a.detect_language);
-        setSel('ttsFallback', ['en', 'de', 'ro'], a.fallback_lang);
-        setSel('ttsVoiceEn', ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'], (a.voices || {}).en || 'M1');
-        setSel('ttsVoiceDe', ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'], (a.voices || {}).de || 'M1');
-        setSel('ttsVoiceRo', ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'], (a.voices || {}).ro || 'M1');
+        // One voice per gender; the gender's voice speaks every language.
+        setSel('ttsGender', ['male', 'female'], a.gender || 'male');
+        setSel('ttsVoiceMale', ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'], a.voice_male || 'M1');
+        setSel('ttsVoiceFemale', ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'], a.voice_female || 'F1');
+        setVal('ttsMinWords', a.min_words != null ? a.min_words : 5);
         setVal('ttsSpeaker', a.speaker || '');
         setSel('ttsOaModel', ['gpt-4o-mini-tts', 'gpt-4o-tts'], a.openai_model);
         setSel('ttsOaVoice', ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer', 'coral', 'verse', 'ballad', 'ash', 'sage', 'amuch', 'shield'], a.openai_voice);
@@ -105,7 +106,7 @@ function addonsFillPage(a) {
         addonsToggleProviderFields('stt', a.provider);
         setSel('sttModel', ['tiny', 'base', 'small', 'medium', 'large-v3'], a.model);
         setSel('sttDevice', ['auto', 'cpu', 'cuda'], a.device);
-        setSel('sttLang', ['auto', 'en', 'de', 'ro'], a.language);
+        setSel('sttLang', ['auto', 'en', 'de', 'ro', 'ru'], a.language);
         setVal('sttMic', a.mic || '');
         setSel('sttOaModel', ['gpt-4o-mini-transcribe', 'gpt-4o-transcribe'], a.openai_model);
         setVal('sttOaKey', a.openai_api_key || '');
@@ -128,8 +129,10 @@ function addonsReadPage(a) {
         a.total_steps = Math.round(getNum('ttsSteps', 10, 1, 100));
         a.silence_duration = getNum('ttsSilence', 0.3, 0.0, 2.0);
         a.detect_language = getChk('ttsDetect');
-        a.fallback_lang = getVal('ttsFallback', 'en');
-        a.voices = { en: getVal('ttsVoiceEn', 'M1'), de: getVal('ttsVoiceDe', 'M1'), ro: getVal('ttsVoiceRo', 'M1') };
+        a.gender = getVal('ttsGender', 'male');
+        a.voice_male = getVal('ttsVoiceMale', 'M1');
+        a.voice_female = getVal('ttsVoiceFemale', 'F1');
+        a.min_words = Math.round(getNum('ttsMinWords', 5, 1, 50));
         a.speaker = getVal('ttsSpeaker', '').trim();
         a.openai_model = getVal('ttsOaModel', 'gpt-4o-mini-tts');
         a.openai_voice = getVal('ttsOaVoice', 'alloy');
@@ -285,28 +288,31 @@ async function addonsTestTts() {
         // (alloy/nova/...) - sending a local name (M1/F1) makes the API 400.
         // OpenAI also auto-detects the language from the text, so no lang param.
         const provider = (document.getElementById('ttsProvider') || {}).value || 'supertonic';
+        // The voice is the gender voice on the page, whatever the language.
+        const genderVoice = () => {
+            const g = (document.getElementById('ttsGender') || {}).value || 'male';
+            const sel = document.getElementById(g === 'female' ? 'ttsVoiceFemale' : 'ttsVoiceMale');
+            return sel ? sel.value : '';
+        };
         let voice = '';
         let langParam = lang;
         if (provider === 'openai') {
             voice = (document.getElementById('ttsOaVoice') || {}).value || 'alloy';
             langParam = '';
-        } else if (lang) {
-            // Explicit test language: use THAT language's voice dropdown.
-            const voiceSel = document.getElementById('ttsVoice' + { en: 'En', de: 'De', ro: 'Ro' }[lang]);
-            voice = voiceSel ? voiceSel.value : '';
         } else {
-            // Auto-detect: mirror the server's fingerprint (RO diacritics,
-            // eszett/umlauts) so the test ALWAYS sends the voice the user picked
-            // for the detected language - even if detect_language is off
-            // server-side (that was the "stuck to one male voice" bug: with
-            // detection off the engine fell back to the EN voice for every text).
-            const t = text.slice(0, 2000);
-            let det = (document.getElementById('ttsFallback') || {}).value || 'en';
-            if (/[\u0103\u00e2\u00ee\u0219\u021b]/.test(t)) det = 'ro';
-            else if (/\u00df|[\u00e4\u00f6\u00fc]/.test(t)) det = 'de';
-            langParam = det;
-            const voiceSel = document.getElementById('ttsVoice' + { en: 'En', de: 'De', ro: 'Ro' }[det]);
-            voice = voiceSel ? voiceSel.value : '';
+            voice = genderVoice();
+            if (!langParam) {
+                // Auto-detect: mirror the server's fingerprint (RO diacritics,
+                // eszett/umlauts, Cyrillic) so the test speaks the same language
+                // the engine would pick - even if detect_language is off
+                // server-side (that was the "stuck to one language" bug).
+                const t = text.slice(0, 2000);
+                let det = 'en';
+                if (/[\u0103\u00e2\u00ee\u0219\u021b]/.test(t)) det = 'ro';
+                else if (/\u00df|[\u00e4\u00f6\u00fc]/.test(t)) det = 'de';
+                else if (/[\u0400-\u04FF]/.test(t)) det = 'ru';
+                langParam = det;
+            }
         }
         const url = '/api/addons/speech?text=' + encodeURIComponent(text)
             + '&lang=' + encodeURIComponent(langParam)

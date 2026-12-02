@@ -1,6 +1,6 @@
 """STT providers - one module per engine, make_engine() routes by config.provider.
 
-  faster_whisper/ - local, free, private (auto-detects EN/DE/RO, zero config)
+  faster_whisper/ - local, free, private (auto-detects the language, zero config)
   openai_stt.py   - OpenAI gpt-4o-mini-transcribe (audio leaves the machine)
 
 Every provider exposes the same async surface:

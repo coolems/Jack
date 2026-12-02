@@ -14,7 +14,8 @@ detect_language(text, fallback) - character-fingerprint scan (microseconds, no M
   Romanian diacritics (ă/â/î/ș/ț, incl. legacy cedilla ş/ţ) exist ONLY in Romanian.
   German: eszett is German-only; umlauts (ä/ö/ü) are ambiguous in the world's
   languages (Swedish/Danish) but NEVER occur in English or Romanian, so within our
-  en/de/ro set a single umlaut already means German. Everything else -> fallback.
+  language set a single umlaut already means German. Cyrillic letters -> Russian.
+  Everything else -> fallback.
 """
 
 import re
@@ -23,6 +24,8 @@ from typing import List
 #: Romanian diacritics (composed + legacy cedilla + uppercase). Exists ONLY in ro.
 _RO_CHARS = set("ăâîșțĂÂÎȘȚşţŞŢ")
 _DE_UMLAUTS = set("äöü")
+#: Cyrillic block (incl. Ё/ё). Marks Russian within our language set.
+_CYRILLIC = set("абвгдежзийклмнопрстуфхцчшщъыьэюяёАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЁ")
 
 #: supertonic-2's unicode indexer has NO Romanian diacritics (verified against its
 #: unicode_indexer.json: ă/â/î/ș/ț all map to -1). supertonic-3 tokenizes them via
@@ -84,7 +87,7 @@ def sanitize_for_lang(text: str, lang: str, model: str = "supertonic-3") -> str:
 
 
 def detect_language(text: str, fallback: str = "en") -> str:
-    """Character-fingerprint detection for en/de/ro (see module docstring)."""
+    """Character-fingerprint detection (see module docstring)."""
     if not text:
         return fallback
     sample = text[:2000]  # fingerprints appear early; cap the scan
@@ -92,22 +95,41 @@ def detect_language(text: str, fallback: str = "en") -> str:
         return "ro"
     if "ß" in sample or any(c in _DE_UMLAUTS for c in sample):
         return "de"
+    if any(c in _CYRILLIC for c in sample):
+        return "ru"
     return fallback
 
 
-def split_into_sentences(text: str) -> List[str]:
-    """Split on sentence boundaries (period/!/? followed by space or end).
+def split_into_sentences(text: str, min_words: int = 5) -> List[str]:
+    """Split on sentence boundaries (period/!/? followed by space or end), then
+    merge chunks shorter than `min_words` words with the NEXT one (a trailing
+    short chunk merges into the PREVIOUS one). The merge loop re-checks the
+    joined chunk until it reaches `min_words`, so TTS never speaks 1-4 word
+    fragments that sound clipped.
 
-    Supertonic handles one sentence per call best; long texts are chunked here so
+    Supertonic handles one chunk per call best; long texts are chunked here so
     the first audio bytes arrive fast (the old pool.py's job, inlined - playback
     now happens in the browser, so no server-side queue is needed).
     """
     if not text:
         return []
-    parts = re.split(r"(?<=[.!?])\s+", text)
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", text) if p.strip()]
+    if not parts:
+        return [text]
+    if min_words < 2:
+        return parts
+
     out: List[str] = []
     for p in parts:
-        p = p.strip()
-        if p:
+        # Merge forward while the pending chunk is too short - a merged chunk
+        # that is STILL short stays at the end of `out` and merges again next
+        # round, so the check loops until the chunk reaches min_words.
+        if out and len(out[-1].split()) < min_words:
+            out[-1] = out[-1] + " " + p
+        else:
             out.append(p)
-    return out or [text]
+    # A trailing chunk still too short has no next to merge into: join previous.
+    if len(out) > 1 and len(out[-1].split()) < min_words:
+        out[-2] = out[-2] + " " + out[-1]
+        out.pop()
+    return out

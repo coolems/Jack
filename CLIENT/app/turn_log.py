@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 # text or the persisted final answer - it only removes markup/notice lines from speech rows.
 # static/ui/cycle-rows.js mirrors these patterns.
 _AI_NOISE_PATTERNS = (
+    re.compile(r"(?im)^[ \t]*\[LANG:\s*[a-z]{2}\][ \t]*$"),
     re.compile(r"(?m)^[ \t]*Loop stats:\s*\d+\s*/\s*\d+[^\n]*$"),
     re.compile(r"(?im)^[ \t]*<tool_call\s*>[\s\S]*?</tool_call\s*>[ \t]*$"),
     re.compile(r"(?im)^[ \t]*<tool_call\s*>[\s\S]*\Z"),

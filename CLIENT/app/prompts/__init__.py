@@ -5,6 +5,10 @@ and ships them in tools_response: 'system_prompt' for tool turns, 'chat_prompt'
 for plain chat. This module only stores those strings for the request path; the
 CLIENT supplies workspace context per tool turn and never writes prompts to disk.
 Empty until delivery completes.
+
+with_response_language_tag(prompt) appends the response-language rule: every final
+answer must open with a [LANG:xx] tag so downstream consumers (the auto-speaker)
+read the language from FACTS instead of guessing it from diacritics.
 """
 
 import logging
@@ -14,6 +18,19 @@ logger = logging.getLogger("COOLEMS.Prompts")
 
 _SYSTEM_PROMPT: str = ""
 _CHAT_PROMPT: str = ""
+
+#: Appended to every turn prompt (chat + agentic). The tag rides on the answer
+#: text; voice-ui.js parses it and forces that language on the TTS.
+RESPONSE_LANG_RULE = (
+    "## RESPONSE LANGUAGE TAG\n"
+    "Start EVERY final answer with the tag [LANG:xx] on its own first line, "
+    "where xx is the ISO 639-1 code (two lowercase letters) of the language you "
+    "actually wrote the answer in - whatever it is (any language, no fixed "
+    "list). Pick the code that is most accurate for the answer's language; do "
+    "not worry about whether the current text-to-speech voices support it - "
+    "the tag is a fact about the answer and the voices adapt to it over time. "
+    "Use the same language as the user's message unless they ask otherwise."
+)
 
 
 def set_system_prompt_from_server(system_prompt: str, chat_prompt: str = "") -> None:
@@ -53,4 +70,21 @@ def with_workspace_working_root(prompt: str, working_root: str) -> str:
     ).lstrip()
 
 
-__all__ = ["set_system_prompt_from_server", "get_system_prompt", "get_chat_prompt", "with_workspace_working_root"]
+def with_response_language_tag(prompt: str) -> str:
+    """Append the response-language rule (idempotent).
+
+    Applied to every turn prompt so each final answer opens with [LANG:xx];
+    the auto-speaker reads that tag and forces the TTS voice instead of
+    guessing the language from diacritics."""
+    if not prompt:
+        prompt = ""
+    if "## RESPONSE LANGUAGE TAG" in prompt:
+        return prompt
+    sep = "\n\n" if prompt.strip() else ""
+    return f"{prompt.rstrip()}{sep}{RESPONSE_LANG_RULE}\n"
+
+
+__all__ = [
+    "set_system_prompt_from_server", "get_system_prompt", "get_chat_prompt",
+    "with_workspace_working_root", "with_response_language_tag", "RESPONSE_LANG_RULE",
+]

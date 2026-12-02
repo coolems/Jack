@@ -18,13 +18,16 @@
  *
  *  SPEAKER (🔊) - toggle. While on, when a turn ends with a final answer and NO
  *    tool call happened in that turn, the answer is spoken via
- *    GET /api/addons/speech (language auto-detected server-side). The answer
- *    is split into sentences ("Agentic AI: TASK DONE" stripped, empties
- *    dropped) and spoken one after another; sentence N+1 is synthesized while
- *    N is still playing, so there is no gap between them. Tool-heavy turns
- *    are never spoken. A new spoken answer stops the previous one. Turning
- *    the speaker OFF stops playback AND cancels the whole remaining queue
- *    (active sentence + prefetched next + everything left).
+ *    GET /api/addons/speech. The answer's language comes from the model's
+ *    [LANG:xx] tag (the system prompt makes every final answer open with it) -
+ *    the TTS is FORCED to that language, never guessed from diacritics; the old
+ *    fingerprint scan runs only when a tag is missing. The tag and the
+ *    "Agentic AI: TASK DONE" marker are stripped before speaking. The answer
+ *    is split into sentences and spoken one after another; sentence N+1 is
+ *    synthesized while N is still playing, so there is no gap between them.
+ *    Tool-heavy turns are never spoken. A new spoken answer stops the previous
+ *    one. Turning the speaker OFF stops playback AND cancels the whole
+ *    remaining queue (active sentence + prefetched next + everything left).
  *
  * Both honor the device pickers from Settings > Addons (addons.json mic/speaker).
  * If the matching addon is disabled the toggle turns itself off and says why.
@@ -60,6 +63,7 @@ const VoiceUI = (() => {
     let playWaiter = null;        // resolves the current onended wait when playback is stopped
     let pendingUrl = '';          // prefetched next sentence - revocable from the stop path
     let ttsEnabled = null, sttEnabled = null;  // null = unknown, filled by /api/addons reads
+    let ttsMinWords = 5;              // min words per speakable chunk (addons.json tts.min_words)
     let spkOn = false;
     let devMic = '', devSpk = ''; // device ids from addons.json ('' = system default)
 
@@ -95,6 +99,8 @@ const VoiceUI = (() => {
         sttEnabled = !!(stt && stt.enabled);
         devSpk = (tts && tts.speaker) || '';
         devMic = (stt && stt.mic) || '';
+        const mw = tts && parseInt(tts.min_words, 10);
+        ttsMinWords = (mw >= 1 && mw <= 50) ? mw : 5;
     }
 
     /** Refresh from the server (no engine load). Pass a payload to skip the fetch. */
@@ -373,21 +379,57 @@ const VoiceUI = (() => {
     }
 
     /** Split a final answer into speakable sentences: strip the
-        "Agentic AI: TASK DONE" marker, break on . ! ?, drop empty pieces. */
+        "Agentic AI: TASK DONE" marker and the [LANG:xx] tag, break on . ! ?,
+        drop empty pieces, then merge chunks shorter than ttsMinWords words
+        with the NEXT one (a trailing short chunk joins the previous) - the
+        mirror of the server-side split_into_sentences, so the browser never
+        sends 1-4 word fragments to the TTS. */
     function _splitSentences(text) {
-        const clean = (text || '').replace(/Agentic AI:\s*TASK DONE/gi, '').trim();
+        const clean = (text || '')
+            .replace(/Agentic AI:\s*TASK DONE/gi, '')
+            .replace(/^\s*\[LANG:\s*[a-z]{2}\]\s*/i, '')
+            .trim();
         if (!clean) return [];
-        return clean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+        const parts = clean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+        const minW = ttsMinWords;
+        if (minW < 2) return parts;
+        const out = [];
+        for (const p of parts) {
+            // Merge forward; a merged chunk still too short stays pending and
+            // merges again next round until it reaches minW words.
+            if (out && out.length && out[out.length - 1].split(/\s+/).length < minW) {
+                out[out.length - 1] = out[out.length - 1] + ' ' + p;
+            } else {
+                out.push(p);
+            }
+        }
+        // A trailing chunk still too short has no next: join the previous.
+        if (out.length > 1 && out[out.length - 1].split(/\s+/).length < minW) {
+            out[out.length - 2] = out[out.length - 2] + ' ' + out[out.length - 1];
+            out.pop();
+        }
+        return out;
     }
 
-    /** Mirror of the server fingerprint (app/addons/tts/supertonic/text_utils
-        detect_language): RO diacritics -> 'ro', ß/umlauts -> 'de', else '' (let the
-        server decide). Detected ONCE on the WHOLE answer and passed to every
-        sentence: a German sentence without umlauts ("Der Arzt gibt Peter ein
-        Rezept.") would be detected as English on its own and get the wrong voice. */
+    /** The answer's language, from the model's [LANG:xx] tag (the system prompt
+        makes every final answer open with it). This is the AUTHORITATIVE source:
+        the TTS is forced to that language instead of guessing. '' when the model
+        omitted the tag - only then does the diacritic fallback below apply. */
+    function _extractLangTag(text) {
+        const m = /^\s*\[LANG:\s*([a-z]{2})\]/i.exec(text || '');
+        return m ? m[1].toLowerCase() : '';
+    }
+
+    /** Legacy fallback (kept ONLY for answers with no [LANG:xx] tag): mirror of
+        the server fingerprint (app/addons/tts/supertonic/text_utils
+        detect_language): RO diacritics -> 'ro', ß/umlauts -> 'de', Cyrillic -> 'ru',
+        else '' (the server decides, and it falls back to English). Detected ONCE on
+        the WHOLE answer and passed to every sentence: a German sentence without
+        umlauts would be detected as English on its own and get the wrong voice. */
     function _detectAnswerLang(text) {
         if (/[ăâîșțĂÂÎȘȚ]/.test(text)) return 'ro';
         if (/[ßäöüÄÖÜ]/.test(text)) return 'de';
+        if (/[а-яА-ЯёЁ]/.test(text)) return 'ru';
         return '';
     }
 
@@ -410,7 +452,9 @@ const VoiceUI = (() => {
     function speak(text) {
         const sentences = _splitSentences(text);
         if (!sentences.length) return;
-        const lang = _detectAnswerLang(text);   // one detection for the WHOLE answer
+        // The model's [LANG:xx] tag decides; the diacritic fingerprint is only
+        // the fallback for an answer that arrived without a tag.
+        const lang = _extractLangTag(text) || _detectAnswerLang(text);
         const seq = ++speakSeq;
         _stopPlayback();   // stop the currently playing answer now (also wakes its loop)
         speakQueue = speakQueue.then(async () => {

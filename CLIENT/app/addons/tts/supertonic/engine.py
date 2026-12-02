@@ -1,6 +1,6 @@
 """Supertonic local TTS engine (2026-07).
 
-One model speaks EN/DE/RO. The model loads once per process (lazy, in an executor -
+One model speaks the languages it ships with. The model loads once per process (lazy, in an executor -
 the first load downloads the model to .temp/addons/models/ and takes a few seconds).
 speak() returns one WAV per call; long texts are chunked per sentence so the first
 bytes arrive fast.
@@ -58,11 +58,42 @@ class SupertonicEngine:
 
     # -- synthesis --------------------------------------------------------
 
+    def _supported_langs(self) -> set:
+        """The model's language set, read live from the supertonic package.
+
+        supertonic-3 speaks 31 languages (en, ko, ja, ar, bg, cs, da, de, el,
+        es, et, fi, fr, hi, hr, hu, id, it, lt, lv, nl, pl, pt, ro, ru, sk,
+        sl, sv, tr, uk, vi); the list comes from the library, never hardcoded
+        here, so a library update widens it automatically. Empty set = the
+        import failed and every code passes through unvalidated."""
+        try:
+            from supertonic.config import AVAILABLE_LANGUAGES
+            return set(AVAILABLE_LANGUAGES)
+        except Exception:
+            return set()
+
+    def _model_lang(self, lang: str) -> str:
+        """Map a language code to one the loaded model accepts.
+
+        A code outside the model's set (e.g. 'zh' on supertonic-3) speaks
+        English - the single fallback, never another language - so synthesis
+        still works instead of raising 'Invalid language'."""
+        supported = self._supported_langs()
+        if not supported or lang in supported:
+            return lang
+        logger.info("[TTS] model %s has no '%s' language - speaking 'en'",
+                    self._cfg.model, lang)
+        return "en"
+
     def _pick_voice(self, voice: str, lang: str) -> str:
-        """Explicit voice wins; otherwise the per-language voice from addons.json."""
+        """Explicit voice wins; otherwise the gender voice from addons.json.
+
+        The voice does NOT depend on the language: the configured gender's
+        voice (voice_male / voice_female) speaks every language."""
         if voice:
             return voice
-        return self._cfg.voices.get(lang, self._cfg.voices.get(self._cfg.fallback_lang, "M1"))
+        return (self._cfg.voice_female if self._cfg.gender == "female"
+                else self._cfg.voice_male) or "M1"
 
     def _synth_sentence(self, text: str, voice: str, lang: str):
         """Blocking: one sentence -> (waveform, duration). Runs in an executor."""
@@ -94,20 +125,25 @@ class SupertonicEngine:
         return buffer.getvalue()
 
     async def speak(self, text: str, voice: str = "", lang: str = "") -> bytes:
-        """Text -> WAV bytes. lang='' auto-detects en/de/ro from the text."""
+        """Text -> WAV bytes. lang='' auto-detects the language from the text."""
         if not text or not text.strip():
             raise ValueError("no text to speak")
         if self._model is None:
             await self.load()
 
+        # The language comes from the tag/explicit arg; detection is the only
+        # other source and its single fallback is English - never another language.
         lang = lang or (
-            detect_language(text, self._cfg.fallback_lang)
-            if self._cfg.detect_language else self._cfg.fallback_lang
+            detect_language(text, "en")
+            if self._cfg.detect_language else "en"
         )
+        # Codes the model does not ship (e.g. 'zh' on supertonic-3) go through
+        # its 'na' token so synthesis still works with the configured voice.
+        model_lang = self._model_lang(lang)
         voice = self._pick_voice(voice, lang)
         sentences = [
             sanitize_for_lang(s, lang, self._cfg.model)
-            for s in split_into_sentences(text)
+            for s in split_into_sentences(text, self._cfg.min_words)
         ]
         sentences = [s for s in sentences if s]
         if not sentences:
@@ -119,10 +155,10 @@ class SupertonicEngine:
         async with self._lock:  # one synthesis at a time (the model is not thread-safe)
             for i, sentence in enumerate(sentences):
                 waveform, _dur = await loop.run_in_executor(
-                    None, self._synth_sentence, sentence, voice, lang)
+                    None, self._synth_sentence, sentence, voice, model_lang)
                 wav_chunks.append(self._to_wav(waveform, model.sample_rate))
                 logger.debug("[TTS] %s/%d sentence(s) done (lang=%s voice=%s)",
-                             i + 1, len(sentences), lang, voice)
+                             i + 1, len(sentences), model_lang, voice)
 
         return _concat_wav(wav_chunks)
 

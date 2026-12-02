@@ -65,6 +65,7 @@ window.EMPTY_IO = EMPTY_IO;
  * scrubs the LIVE stream (chunks arrive before any row exists). Both must stay in sync.
  */
 const AI_NOISE_PATTERNS = [
+    /^[ \t]*\[LANG:\s*[a-z]{2}\][ \t]*$/gim,
     /^[ \t]*Loop stats:\s*\d+\s*\/\s*\d+[^\n]*$/gm,
     /^[ \t]*<tool_call\s*>[\s\S]*?<\/tool_call\s*>[ \t]*$/gim,
     /^[ \t]*<tool_call\s*>[\s\S]*(?![\s\S])/gim,
@@ -91,7 +92,7 @@ window.scrubAiText = scrubAiText;
 /** Cheap sentinel test so the scrub regexes only run on text that could contain noise
  *  (the strip repaints on every chunk - a full regex pass per token would be wasteful).
  *  No marker sentinels here: the marker is never scrubbed, so it must not trigger a pass. */
-const AI_NOISE_SENTINELS = ['Loop stats:', '<tool_call', '</tool_call', '<function', '</function', '<parameter', '</parameter', '[SYSTEM NOTICE]', '[USER MESSAGE WHILE', '[USER STOP REQUEST'];
+const AI_NOISE_SENTINELS = ['[LANG:', 'Loop stats:', '<tool_call', '</tool_call', '<function', '</function', '<parameter', '</parameter', '[SYSTEM NOTICE]', '[USER MESSAGE WHILE', '[USER STOP REQUEST'];
 
 function _hasAiNoise(text) {
     if (!text) return false;

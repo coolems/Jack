@@ -5,10 +5,15 @@
     "file directly - it is re-read on every save and at startup.",
     "NOTHING IS ENABLED BY DEFAULT. Local providers are free and private (audio never",
     "leaves this machine); the OpenAI providers need an API key and send audio to OpenAI.",
-    "TTS language: detect_language=true auto-detects en/de/ro from the text itself",
-    "(Romanian diacritics, German umlauts/ss) and then speaks with THAT language's",
-    "voice from 'voices'. Texts without diacritics fall back to fallback_lang - pass",
-    "lang explicitly to the speech endpoint to force a language."
+    "TTS language: the answer's [LANG:xx] tag decides; detect_language=true only fills",
+    "in the language when the tag is missing (fingerprints: RO diacritics, DE umlauts/",
+    "ss, RU Cyrillic) and anything unrecognized speaks English. Pass lang explicitly",
+    "to the speech endpoint to force a language.",
+    "TTS voice: gender (male|female) + voice_male/voice_female - the chosen voice",
+    "speaks every language; supertonic-3 ships 31 languages and a code it lacks",
+    "falls back to English.",
+    "TTS chunking: a sentence shorter than min_words words is merged with the next",
+    "one before speaking, so the voice never says 1-4 word fragments (default 5)."
   ],
   "addons": [
     {
@@ -20,12 +25,10 @@
       "total_steps": 10,
       "silence_duration": 1.2,
       "detect_language": true,
-      "fallback_lang": "en",
-      "voices": {
-        "en": "M1",
-        "de": "M2",
-        "ro": "F1"
-      },
+      "gender": "female",
+      "voice_male": "M1",
+      "voice_female": "F1",
+      "min_words": 5,
       "speaker": "",
       "openai_model": "gpt-4o-mini-tts",
       "openai_voice": "alloy",
@@ -33,7 +36,7 @@
     },
     {
       "name": "stt",
-      "enabled": true,
+      "enabled": false,
       "provider": "faster_whisper",
       "model": "medium",
       "device": "auto",
