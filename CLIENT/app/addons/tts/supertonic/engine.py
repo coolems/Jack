@@ -25,6 +25,11 @@ from app.addons.tts.supertonic.text_utils import (
 
 logger = logging.getLogger("COOLEMS")
 
+#: How long a request may wait for the single synthesis lock. Must stay BELOW the
+#: browser's own 20 s request timeout (voice-ui.js FETCH_TIMEOUT_MS) so the user
+#: sees the actionable "engine busy" message instead of a bare browser timeout.
+_LOCK_TIMEOUT_S = 15
+
 
 class SupertonicEngine:
     """Thin async wrapper around the supertonic TTS model."""
@@ -109,11 +114,17 @@ class SupertonicEngine:
         )
 
     def _to_wav(self, waveform, sample_rate: int) -> bytes:
-        """Waveform tensor -> WAV bytes (soundfile, stdlib wave fallback)."""
+        """Waveform tensor -> 16-bit PCM WAV bytes (soundfile, stdlib wave fallback).
+
+        The subtype is stated explicitly rather than left to the library's default:
+        _concat_wav() joins the chunks through the stdlib wave module, which only
+        understands PCM and declares 2 bytes per sample, so both branches must
+        produce byte-identical 16-bit PCM for any multi-sentence answer."""
         buffer = io.BytesIO()
         try:
             import soundfile as sf
-            sf.write(buffer, waveform.squeeze(), sample_rate, format="WAV")
+            sf.write(buffer, waveform.squeeze(), sample_rate,
+                     format="WAV", subtype="PCM_16")
         except ImportError:
             import wave as wave_mod
             with wave_mod.open(buffer, "wb") as wf:
@@ -152,13 +163,44 @@ class SupertonicEngine:
         model = self._model
         loop = asyncio.get_running_loop()
         wav_chunks = []
-        async with self._lock:  # one synthesis at a time (the model is not thread-safe)
+        # One synthesis at a time (the model is not thread-safe). The acquire is
+        # BOUNDED: a call already stuck inside ONNX cannot be cancelled from
+        # Python, so an unbounded wait queued every later request forever and the
+        # browser went silent for the rest of the page session. Failing fast makes
+        # the browser report it per sentence and keep speaking the next ones.
+        #
+        # The acquire runs in its OWN task, never in `wait_for(self._lock.acquire())`:
+        # if the timeout fires in the same tick the lock is handed over, wait_for
+        # raises TimeoutError while the lock is ALREADY ours, and a caller that then
+        # walks away leaks the lock forever - the exact "silent until restart" bug
+        # this is meant to prevent. On ANY early exit (timeout, or this request
+        # itself being cancelled because the browser tab went away) the task is
+        # inspected: if it completed we own the lock and hand it back, otherwise it
+        # is cancelled, which cleanly removes its waiter from the lock's queue.
+        acquire = loop.create_task(self._lock.acquire())
+        try:
+            await asyncio.wait_for(asyncio.shield(acquire), timeout=_LOCK_TIMEOUT_S)
+        except BaseException as exc:
+            got = acquire.done() and not acquire.cancelled() and not acquire.exception()
+            if got and acquire.result():
+                self._lock.release()      # the lock was handed to us: hand it back
+            else:
+                acquire.cancel()          # still queued: drop this waiter
+            if isinstance(exc, asyncio.TimeoutError):
+                raise RuntimeError(
+                    "TTS engine busy - a previous synthesis is still running after "
+                    f"{_LOCK_TIMEOUT_S} s (toggle the TTS addon off/on in Settings to recover)"
+                ) from None
+            raise
+        try:
             for i, sentence in enumerate(sentences):
                 waveform, _dur = await loop.run_in_executor(
                     None, self._synth_sentence, sentence, voice, model_lang)
                 wav_chunks.append(self._to_wav(waveform, model.sample_rate))
                 logger.debug("[TTS] %s/%d sentence(s) done (lang=%s voice=%s)",
                              i + 1, len(sentences), model_lang, voice)
+        finally:
+            self._lock.release()
 
         return _concat_wav(wav_chunks)
 

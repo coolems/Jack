@@ -63,7 +63,12 @@ class FleetStatusHub:
     async def _broadcast_once(self, server_provider, snapshot) -> None:
         if not self.has_subscribers():
             return
-        from .model_catalog import build_model_catalog
+        from .model_catalog import build_model_catalog, invalidate_cache
+        # The registry fires this right after a health flip; a catalog cached up to
+        # _CATALOG_TTL_SEC earlier would still carry the OLD served/online_slots state,
+        # and the push would be a no-op for the UI (its catalog signature would match
+        # what the picker already shows). Force a fresh build for every push.
+        invalidate_cache()
         try:
             catalog = await build_model_catalog(server_provider, None)
         except Exception as e:  # pragma: no cover - a scan failure must not kill the poller

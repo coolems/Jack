@@ -29,6 +29,19 @@ _CATALOG_TTL_SEC = 5.0
 _catalog_cache: dict = {"ts": 0.0, "provider": None, "catalog": None}
 
 
+def invalidate_cache() -> None:
+    """Drop the TTL cache so the next build re-reads disk + the registry.
+
+    Called by the fleet_status hub right before a health-transition push: the registry
+    has just flipped a backend healthy/unhealthy, and a catalog cached moments earlier
+    would still show the OLD state - the push would carry a stale snapshot and the UI
+    (which compares catalog signatures) would rightly treat it as 'already current' and
+    skip its rebuild, delaying the update until the next heartbeat.
+    """
+    _catalog_cache["ts"] = 0.0
+    _catalog_cache["catalog"] = None
+
+
 async def _build_unfiltered_catalog(server_provider) -> List[dict]:
     """Unfiltered model list for *server_provider*, cached for _CATALOG_TTL_SEC.
 

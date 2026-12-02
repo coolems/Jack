@@ -447,14 +447,23 @@ function handleWebSocketMessage(data, ownerConvId) {
         if (Array.isArray(data.models) && data.models.length > 0) {
             COOLEMS.thinkingCaps = {};
             data.models.forEach(m => { if (m && m.name) COOLEMS.thinkingCaps[m.name] = m.thinking || null; });
-            // Rebuild the picker only when the push reveals a model it does not list yet
-            // (a node with a new model came online) - loadModels() then re-fetches and
-            // repaints both picker and chip. Never on an empty/partial list: that would
-            // blank the picker.
-            const sel = document.getElementById('modelSelector');
-            const known = sel ? new Set(Array.from(sel.options).map(o => o.value)) : null;
-            const hasNew = data.models.some(m => m && m.name && (!known || !known.has(m.name)));
-            if (hasNew) {
+            // Rebuild the picker whenever the push differs from what it shows. Comparing
+            // the whole catalog signature (fleetCatalogSignature in ui-controls.js) - not
+            // just model NAMES - is what catches a model the picker already lists GRAYED
+            // OUT ("— no node") flipping to served when its node comes online; a name-only
+            // check never fires for it and the entry stayed dead until a page reload.
+            // loadModels() re-fetches /api/models and repaints picker + chip. Never on an
+            // empty/partial list (guarded above): that would blank the picker.
+            const pushedSig = (typeof fleetCatalogSignature === 'function')
+                ? fleetCatalogSignature(data.models) : null;
+            const pickerStale = pushedSig !== null
+                ? pushedSig !== (COOLEMS.fleetCatalogSig || '')
+                : data.models.some(m => {
+                    const sel = document.getElementById('modelSelector');
+                    const known = sel ? new Set(Array.from(sel.options).map(o => o.value)) : null;
+                    return m && m.name && (!known || !known.has(m.name));
+                });
+            if (pickerStale) {
                 if (typeof loadModels === 'function') loadModels().catch(() => {});
             } else if (typeof updateThinkingUI === 'function') {
                 updateThinkingUI();
@@ -589,8 +598,6 @@ function handleWebSocketMessage(data, ownerConvId) {
 
     if (data.type === 'content' || data.type === 'thinking') {
         const kind = data.type === 'thinking' ? 'thinking' : 'answer';
-        // (2026-11-26) voice: the first frame of a turn resets its tool/answer tracking.
-        if (typeof VoiceUI !== 'undefined') VoiceUI.onTurnStart(convId, data.turn_id);
         const block = _cycleTarget(convId, data);
         if (block) {
             if (!_replayShouldRenderCycleFrame(convId, data.turn_id)) return;
@@ -658,8 +665,6 @@ function handleWebSocketMessage(data, ownerConvId) {
     }
 
     if (data.type === 'tool_start') {
-        // (2026-11-26) voice: a tool ran in this turn -> auto-speak must skip it.
-        if (typeof VoiceUI !== 'undefined') VoiceUI.onToolStart(convId);
         // (2026-11-27) Files panel "File tools sync": while the toggle is on, the panel
         // reveals (expands + marks) the file this call works on - it never switches the
         // folder being shown (frames carry `sync_file`). Replayed frames of an older turn
@@ -824,10 +829,10 @@ function handleWebSocketMessage(data, ownerConvId) {
             // (normally it is already gone at the first answer chunk / cycle_final).
             CycleBlock.settle(block, block.finalText || '', false);
         }
-        // (2026-11-26) voice: auto-speak the final answer when the speaker toggle is on
-        // and this turn used NO tool calls. Normal (non-block) turns carry the answer in
-        // the stream buffer - read it BEFORE the reset below. Agentic turns were already
-        // spoken at cycle_end; their stream buffer is empty here, so this is a no-op.
+        // (2026-11-26) voice: auto-speak the final answer when the speaker toggle is
+        // on. Normal (non-block) turns carry the answer in the stream buffer - read it
+        // BEFORE the reset below. Agentic turns were already spoken at cycle_end; their
+        // stream buffer is empty here, so this is a no-op.
         if (typeof VoiceUI !== 'undefined' && (!st || !st.inReplay)) {
             VoiceUI.onTurnDone(convId, (block ? (block.finalText || '') : '') || st.streamingBuffer || '');
         }

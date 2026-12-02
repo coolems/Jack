@@ -33,18 +33,27 @@ function addonsStatus(msg, isError) {
     el.style.color = isError ? 'var(--danger)' : 'var(--text-secondary)';
 }
 
-/** Fill a <select> with options, keeping the current value. */
+/**
+ * Fill a <select> with options, keeping the current value.
+ * values = null keeps the options already written in the page HTML and only
+ * sets the value - use it when the option list is long/labelled (the HTML is
+ * then the single source of truth, so JS and markup cannot drift apart).
+ */
 function addonsFillSelect(id, values, current) {
     const sel = document.getElementById(id);
     if (!sel) return;
-    sel.innerHTML = '';
-    for (const v of values) {
-        const o = document.createElement('option');
-        o.value = v;
-        o.textContent = v;
-        sel.appendChild(o);
+    if (values !== null) {
+        sel.innerHTML = '';
+        for (const v of values) {
+            const o = document.createElement('option');
+            o.value = v;
+            o.textContent = v;
+            sel.appendChild(o);
+        }
     }
-    if (values.includes(current)) sel.value = current;
+    const has = current != null && Array.prototype.some.call(
+        sel.options, o => o.value === current);
+    sel.value = has ? current : (sel.options.length ? sel.options[0].value : '');
 }
 
 /** Show/hide the local vs openai field groups for an addon page. */
@@ -106,7 +115,9 @@ function addonsFillPage(a) {
         addonsToggleProviderFields('stt', a.provider);
         setSel('sttModel', ['tiny', 'base', 'small', 'medium', 'large-v3'], a.model);
         setSel('sttDevice', ['auto', 'cpu', 'cuda'], a.device);
-        setSel('sttLang', ['auto', 'en', 'de', 'ro', 'ru'], a.language);
+        // null = keep the full language list already in 11-settings-addons-stt.html
+        // (a JS array here used to rebuild the select and silently cut it to 5).
+        setSel('sttLang', null, a.language);
         setVal('sttMic', a.mic || '');
         setSel('sttOaModel', ['gpt-4o-mini-transcribe', 'gpt-4o-transcribe'], a.openai_model);
         setVal('sttOaKey', a.openai_api_key || '');

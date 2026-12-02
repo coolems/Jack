@@ -16,18 +16,17 @@
  *      - "Directly to AI": 5 s pause -> append live AND send the prompt to
  *        the AI automatically (if idle).
  *
- *  SPEAKER (🔊) - toggle. While on, when a turn ends with a final answer and NO
- *    tool call happened in that turn, the answer is spoken via
- *    GET /api/addons/speech. The answer's language comes from the model's
- *    [LANG:xx] tag (the system prompt makes every final answer open with it) -
- *    the TTS is FORCED to that language, never guessed from diacritics; the old
- *    fingerprint scan runs only when a tag is missing. The tag and the
- *    "Agentic AI: TASK DONE" marker are stripped before speaking. The answer
- *    is split into sentences and spoken one after another; sentence N+1 is
- *    synthesized while N is still playing, so there is no gap between them.
- *    Tool-heavy turns are never spoken. A new spoken answer stops the previous
- *    one. Turning the speaker OFF stops playback AND cancels the whole
- *    remaining queue (active sentence + prefetched next + everything left).
+ *  SPEAKER (🔊) - toggle. While on, every turn that ends with a final answer is
+ *    spoken via GET /api/addons/speech - tool calls in the turn do not matter.
+ *    The answer's language comes from the model's [LANG:xx] tag (the system
+ *    prompt makes every final answer open with it) - the TTS is FORCED to that
+ *    language, never guessed from diacritics; the old fingerprint scan runs only
+ *    when a tag is missing. The tag and the "Agentic AI: TASK DONE" marker are
+ *    stripped before speaking. The answer is split into sentences and spoken one
+ *    after another; sentence N+1 is synthesized while N is still playing, so
+ *    there is no gap between them. A new spoken answer stops the previous one.
+ *    Turning the speaker OFF stops playback AND cancels the whole remaining
+ *    queue (active sentence + prefetched next + everything left).
  *
  * Both honor the device pickers from Settings > Addons (addons.json mic/speaker).
  * If the matching addon is disabled the toggle turns itself off and says why.
@@ -43,6 +42,11 @@ const VoiceUI = (() => {
     const VOICE_RMS = 0.012;      // level that counts as speech
     const VOICE_SUSTAIN_MS = 300; // level must hold this long (filters coughs)
     const MAX_REC_MS = 120000;    // hard cap: one voiced segment never exceeds 2 min
+    const MAX_CHUNK = 300;        // TTS chunk cap: the model 500s above ~1000 chars and
+                                  // its output stops at ~23 s, so no chunk may be long
+    const FETCH_TIMEOUT_MS = 20000;  // one /api/addons/speech request must never hang forever
+    const PLAY_TIMEOUT_MS = 60000;   // an <audio> that never fires ended/error must not hang the queue
+    const PLAY_START_MS = 10000;     // an <audio>.play() promise that never settles must not hang it either
 
     let micBtn = null, micLabel = null, spkBtn = null;
     let micMode = 0;              // 0 = off, 1 = "Audio to prompt", 2 = "Directly to AI"
@@ -61,18 +65,14 @@ const VoiceUI = (() => {
     let speakQueue = Promise.resolve();
     let speakSeq = 0;             // generation counter: a new answer invalidates the old loop
     let playWaiter = null;        // resolves the current onended wait when playback is stopped
-    let pendingUrl = '';          // prefetched next sentence - revocable from the stop path
+    let pending = null;           // prefetched NEXT sentence: { idx, promise } - idx is the
+                                  // sentence it holds, so a slow prefetch can never be
+                                  // consumed as a different one (see speak())
+    const activeCtls = new Set(); // AbortControllers of the speech requests still in flight
     let ttsEnabled = null, sttEnabled = null;  // null = unknown, filled by /api/addons reads
     let ttsMinWords = 5;              // min words per speakable chunk (addons.json tts.min_words)
     let spkOn = false;
     let devMic = '', devSpk = ''; // device ids from addons.json ('' = system default)
-
-    // Per-turn trackers (the "no tool calls at all" rule for auto-speak).
-    // (2026-11-26 fix) keyed by conversation: one global tracker was wiped by the
-    // FIRST frame of ANY turn - a background workspace's frame arriving mid-turn
-    // reset the on-screen turn's flags, so onTurnDone saw tracked=false and never
-    // spoke. Each conversation now tracks its own turn independently.
-    const turns = {};
 
     // ===== helpers =============================================================
 
@@ -87,7 +87,18 @@ const VoiceUI = (() => {
     function _stopPlayback() {
         try { if (audio) { audio.pause(); audio.removeAttribute('src'); } } catch (e) {}
         if (playWaiter) { const w = playWaiter; playWaiter = null; w(); }  // wake the speaking loop
-        if (pendingUrl) { URL.revokeObjectURL(pendingUrl); pendingUrl = ''; }  // drop the prefetched next sentence
+        if (pending) {
+            // Drop the prefetched next sentence. A still-in-flight prefetch revokes
+            // itself in its .then (its generation is dead by now).
+            const p = pending;
+            pending = null;
+            if (p.url) { URL.revokeObjectURL(p.url); p.url = ''; }
+        }
+        // Cancel every synthesis request still in flight. The speak queue is SERIALIZED,
+        // so a superseded loop that keeps awaiting a 20 s request would hold the NEXT
+        // answer's first sentence for the same 20 s (the "new answer starts late" lag).
+        for (const c of activeCtls) { try { c.abort(); } catch (e) {} }
+        activeCtls.clear();
     }
 
     /** Apply TTS-enabled flag + the selected mic/speaker devices from one /api/addons
@@ -356,7 +367,7 @@ const VoiceUI = (() => {
         if (!spkBtn) return;
         spkBtn.classList.toggle('active', spkOn);
         spkBtn.title = spkOn
-            ? 'Auto-speak on - the last answer is spoken when a turn ends without tool calls'
+            ? 'Auto-speak on - the AI\u2019s last answer of every turn is spoken'
             : 'Auto-speak - click to hear the AI\u2019s final answers';
     }
 
@@ -379,20 +390,28 @@ const VoiceUI = (() => {
     }
 
     /** Split a final answer into speakable sentences: strip the
-        "Agentic AI: TASK DONE" marker and the [LANG:xx] tag, break on . ! ?,
-        drop empty pieces, then merge chunks shorter than ttsMinWords words
-        with the NEXT one (a trailing short chunk joins the previous) - the
-        mirror of the server-side split_into_sentences, so the browser never
-        sends 1-4 word fragments to the TTS. */
+        "Agentic AI: TASK DONE" marker and the [LANG:xx] tag, terminate every
+        bare line end, break on . ! ?, drop empty pieces, then merge chunks
+        shorter than ttsMinWords words with the NEXT one (a trailing short chunk
+        joins the previous) - the mirror of the server-side split_into_sentences,
+        so the browser never sends 1-4 word fragments to the TTS. Finally every
+        chunk is hard-capped at MAX_CHUNK chars (_capChunks): a table/code block/
+        JSON dump has no sentence stops, so it would otherwise become one
+        ~2000-char chunk that crashes the model (ONNX 500) or gets its tail cut
+        at the ~23 s ceiling - and a 500 used to abort the WHOLE remaining answer. */
     function _splitSentences(text) {
         const clean = (text || '')
             .replace(/Agentic AI:\s*TASK DONE/gi, '')
             .replace(/^\s*\[LANG:\s*[a-z]{2}\]\s*/i, '')
             .trim();
         if (!clean) return [];
-        const parts = clean.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+        const parts = _terminateLines(_speakablePunct(clean))
+            .split(/(?<=[.!?])\s+/).map(s => s.trim())
+            // A piece with no letters/digits is pure markup residue (a table rule
+            // '|---|---|', a code fence) - the model would voice it as a stutter.
+            .filter(s => s && /[A-Za-z\u00C0-\u024F\u0400-\u04FF0-9]/.test(s));
         const minW = ttsMinWords;
-        if (minW < 2) return parts;
+        if (minW < 2) return _capChunks(parts);
         const out = [];
         for (const p of parts) {
             // Merge forward; a merged chunk still too short stays pending and
@@ -408,7 +427,123 @@ const VoiceUI = (() => {
             out[out.length - 2] = out[out.length - 2] + ' ' + out[out.length - 1];
             out.pop();
         }
+        return _capChunks(out);
+    }
+
+    /** Rewrite the characters the model cannot voice, before any splitting - the
+        mirror of speakable_punct() in app/addons/tts/supertonic/text_utils.py
+        (the server applies it too, so a direct /api/addons/speech call behaves
+        the same). ':' and ';' become a full stop (the model runs a clause break
+        straight on with no pause), an em/en dash or an arrow becomes a comma (a
+        short pause, not a stop), and markdown / path / emoji noise becomes a
+        space. A colon BETWEEN TWO DIGITS is kept (12:30, 1:2, 127.0.0.1:8000) -
+        there a period would be read as a decimal point. '://' is dropped before
+        the colon rule so a URL never becomes 'https.  x'. */
+    const PUNCT_MAP = [
+        [';', '.'],
+        ['|', ' '], ['[', ' '], [']', ' '], ['/', ' '], ['\\', ' '],
+        ['\u2014', ','],   // em dash
+        ['\u2013', ','],   // en dash
+        ['\u2011', '-'],   // non-breaking hyphen -> plain hyphen
+        ['\u00b7', ','],   // middle dot
+        ['\u2192', ','],   // right arrow
+        ['\u2190', ','],   // left arrow
+        ['`', ' '], ['*', ' '], ['#', ' '], ['_', ' '], ['~', ' '],
+        ['<', ' '], ['>', ' '], ['{', ' '], ['}', ' '],
+        ['\u2500', ' '], ['\u2502', ' '], ['\u251c', ' '], ['\u2514', ' '],
+        ['\u250c', ' '], ['\u2510', ' '], ['\u2518', ' '], ['\u2524', ' '],
+        ['\u252c', ' '], ['\u2534', ' '], ['\u253c', ' '],
+    ];
+    // Emoji, pictographs and invisible joiners: no sound, and the model either
+    // skips them mid-word or clicks. Our languages' ranges (Latin, Cyrillic,
+    // typographic quotes/dashes) are deliberately untouched.
+    const NOISE_RE = /[\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff\u200b-\u200f\ufeff\ufe0e\ufe0f]|[\u{1f000}-\u{1faff}]/gu;
+
+    function _colonToStop(text) {
+        let out = '';
+        for (let i = 0; i < text.length; i++) {
+            if (text[i] === ':' && i > 0 && i + 1 < text.length
+                && /\d/.test(text[i - 1]) && /\d/.test(text[i + 1])) {
+                out += ':';                      // 12:30, 1:2, host:8000 - keep
+            } else {
+                out += (text[i] === ':') ? '.' : text[i];
+            }
+        }
         return out;
+    }
+
+    function _speakablePunct(text) {
+        if (!text) return '';
+        let t = text.replace(/\u2028|\u2029/g, '\n').replace(/:\/\//g, ' ');
+        t = _colonToStop(t);
+        for (const [pat, rep] of PUNCT_MAP) t = t.split(pat).join(rep);
+        t = t.replace(NOISE_RE, ' ');
+        t = t.replace(/[ \t]{2,}/g, ' ');
+        return t.replace(/ +([,.;!?)\]"'])/g, '$1');   // 'bug .' -> 'bug.'
+    }
+
+    /** Characters that already close a sentence, and the ones that mean "this line
+        is still the same sentence" (a wrapped line, a list lead-in, an open
+        bracket) - a period there would cut one sentence in half. Closing
+        quotes/brackets are skipped to reach the real last character, so
+        'He said stop."' counts as finished instead of getting a second period. */
+    const SENT_END = '.!?';
+    const CONT_END = ',:;([{\u201c\u2018';
+    const CLOSERS = '"\'\u201d\u2019)]}';
+
+    function _needsPeriod(line) {
+        let s = line.replace(/\s+$/, '');
+        while (s && CLOSERS.indexOf(s[s.length - 1]) >= 0) s = s.slice(0, -1);
+        if (!s) return false;
+        // Markup-only lines (``` fences, |---| rules, a lone '-' or '#') carry no
+        // words to speak - a period there is pure noise.
+        if (!/[A-Za-z\u00C0-\u024F\u0400-\u04FF0-9]/.test(s)) return false;
+        const last = s[s.length - 1];
+        return SENT_END.indexOf(last) < 0 && last !== '\u2026' && CONT_END.indexOf(last) < 0;
+    }
+
+    /** Give a sentence a period when it has no terminator at all. */
+    function _terminate(sentence) {
+        const s = sentence.replace(/\s+$/, '');
+        return (s && _needsPeriod(s)) ? s + '.' : s;
+    }
+
+    /** Put a period at the end of every line that has no terminator of its own.
+        An answer is laid out in LINES (headings, bullets, table rows, numbered
+        steps) and most end bare: "- Fix the bug", "## What I did". The splitter
+        can only cut on . ! ?, so a bare line end is invisible to it and the line
+        glues itself onto the NEXT, totally separate sentence - one chunk, no
+        pause, two thoughts read as one. Terminating each line makes every line
+        end a real sentence boundary. Mirror of terminate_lines() in
+        app/addons/tts/supertonic/text_utils.py (the server applies it too, so a
+        direct /api/addons/speech call gets the same behaviour). */
+    function _terminateLines(text) {
+        return text.split('\n')
+            .map(line => {
+                const s = line.replace(/\s+$/, '');
+                return (s && _needsPeriod(s)) ? s + '.' : s;
+            })
+            .join('\n');
+    }
+
+    /** Cut every chunk to MAX_CHUNK chars at a word boundary (a hard cut when the
+        range holds no space). Keeps each request inside the model's safe size.
+        A cut piece ends mid-sentence, so it gets a period too - every chunk the
+        model receives is a finished sentence and never runs on into the next. */
+    function _capChunks(chunks) {
+        const capped = [];
+        for (const c of chunks) {
+            let rest = c;
+            while (rest.length > MAX_CHUNK) {
+                let cut = rest.lastIndexOf(' ', MAX_CHUNK);
+                if (cut < MAX_CHUNK / 2) cut = MAX_CHUNK;   // no usable space: cut hard
+                const piece = rest.slice(0, cut).trim();
+                if (piece) capped.push(_terminate(piece));
+                rest = rest.slice(cut).trim();
+            }
+            if (rest) capped.push(_terminate(rest));
+        }
+        return capped;
     }
 
     /** The answer's language, from the model's [LANG:xx] tag (the system prompt
@@ -433,22 +568,42 @@ const VoiceUI = (() => {
         return '';
     }
 
+    /** One sentence -> an object URL. Aborts after FETCH_TIMEOUT_MS: a request that
+        never settles would otherwise block the serialized speak queue FOREVER
+        (only a page reload recovers - the "speaking stopped for good" bug). The
+        controller is also tracked in activeCtls so _stopPlayback() can cancel the
+        requests of a superseded answer instead of letting them hold the queue. */
     async function _fetchSpeech(sentence, lang) {
         let url = '/api/addons/speech?text=' + encodeURIComponent(sentence);
         if (lang) url += '&lang=' + lang;
-        const r = await fetch(url);
-        if (!r.ok) {
-            const d = await r.json().catch(() => ({}));
-            throw new Error(d.detail || ('HTTP ' + r.status));
+        const ctl = new AbortController();
+        activeCtls.add(ctl);
+        const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+        try {
+            const r = await fetch(url, { signal: ctl.signal });
+            if (!r.ok) {
+                // Read the FastAPI detail BEFORE the body is discarded, and never let
+                // a non-JSON body turn into "Cannot read properties of undefined".
+                let detail = '';
+                try { detail = (await r.json()).detail || ''; } catch (e) {}
+                throw new Error(detail || ('HTTP ' + r.status));
+            }
+            const buf = await r.arrayBuffer();
+            return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+        } catch (e) {
+            if (e.name === 'AbortError') throw new Error('TTS timeout (' + (FETCH_TIMEOUT_MS / 1000) + ' s)');
+            throw e;
+        } finally {
+            clearTimeout(timer);
+            activeCtls.delete(ctl);
         }
-        const buf = await r.arrayBuffer();
-        return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
     }
 
     /** Queue one answer for playback. It is split into sentences and spoken one
         after another; while sentence N is playing, sentence N+1 is ALREADY being
         synthesized (prefetched), so there is no silence between sentences.
-        A new answer stops the current one immediately. */
+        A new answer stops the current one immediately. A sentence whose request
+        fails (model 500 / 20 s timeout) is SKIPPED - the rest still plays. */
     function speak(text) {
         const sentences = _splitSentences(text);
         if (!sentences.length) return;
@@ -458,75 +613,120 @@ const VoiceUI = (() => {
         const seq = ++speakSeq;
         _stopPlayback();   // stop the currently playing answer now (also wakes its loop)
         speakQueue = speakQueue.then(async () => {
-            pendingUrl = '';
-            try {
-                for (let i = 0; i < sentences.length; i++) {
-                    if (seq !== speakSeq) return;              // superseded by a newer answer
-                    let url = (i > 0 && pendingUrl) ? pendingUrl : await _fetchSpeech(sentences[i], lang);
-                    pendingUrl = '';
-                    // Prepare the next sentence while this one is still playing.
-                    if (i + 1 < sentences.length) {
-                        _fetchSpeech(sentences[i + 1], lang)
-                            .then(u => { if (seq === speakSeq) pendingUrl = u; else URL.revokeObjectURL(u); })
-                            .catch(() => { /* the next iteration fetches on demand */ });
+            pending = null;      // a leftover slot belongs to a dead generation
+            let failed = 0;    // notify only once per answer, but keep going
+            for (let i = 0; i < sentences.length; i++) {
+                if (seq !== speakSeq) return;              // superseded by a newer answer
+                let url;
+                try {
+                    // The prefetched clip is usable only when the slot holds THIS index;
+                    // a slow prefetch for another sentence is never consumed here.
+                    if (pending && pending.idx === i) {
+                        try {
+                            url = await pending.promise;
+                            if (seq === speakSeq) {
+                                pending.claimed = true;   // the .then() must not revoke this clip
+                                pending = null;
+                            }
+                        } catch (e) {
+                            // A failed PREFETCH is no reason to skip the sentence -
+                            // fetch it now, like a sentence that had no prefetch at all.
+                            url = await _fetchSpeech(sentences[i], lang);
+                        }
+                    } else {
+                        url = await _fetchSpeech(sentences[i], lang);
                     }
+                } catch (e) {
+                    if (seq !== speakSeq || !spkOn) return;   // superseded, or the user stopped
+                    // ONE bad sentence (model 500 on an oversized chunk, or the
+                    // 20 s timeout) must not drop the rest of the answer: report
+                    // it once and skip to the next sentence.
+                    if (failed++ === 0) showNotification('Speech failed: ' + e.message + ' (Settings > Addons > TTS)', 'error');
+                    continue;
+                }
+                if (seq !== speakSeq || !spkOn) {
+                    // A newer answer arrived (or the user stopped) while this clip was
+                    // being fetched: drop it instead of playing a stale/unwanted sentence.
+                    URL.revokeObjectURL(url);
+                    return;
+                }
+                // Prepare the next sentence while this one is still playing.
+                if (i + 1 < sentences.length && !(pending && pending.idx === i + 1)) {
+                    // A stale slot (its sentence was skipped after a failed fetch) can
+                    // never be consumed again - free its blob instead of leaking it.
+                    const stale = pending;
+                    if (stale && stale.url) URL.revokeObjectURL(stale.url);
+                    const slot = { idx: i + 1, url: '', claimed: false,
+                                   promise: _fetchSpeech(sentences[i + 1], lang) };
+                    pending = slot;
+                    slot.promise.then(u => {
+                        slot.url = u;
+                        // Superseded, stopped, or the slot was taken over: nothing will
+                        // consume this clip, so free its blob here instead of leaking it.
+                        if (seq !== speakSeq || !spkOn || pending !== slot || slot.claimed) {
+                            URL.revokeObjectURL(u);
+                        }
+                    }).catch(() => {
+                        // Failed prefetch: clear the slot so that sentence is simply
+                        // fetched again on demand by its own iteration.
+                        if (pending === slot) pending = null;
+                    });
+                }
+                try {
                     const a = _audioEl();
                     try { if (devSpk && a.setSinkId) await a.setSinkId(devSpk); } catch (e) {}
                     a.src = url;
-                    await a.play();
+                    // play() can also never settle (device busy / suspended autoplay
+                    // context), so it gets its own bounded wait like the others. The
+                    // swallow keeps a late rejection (interrupted by the next answer)
+                    // from becoming an unhandled promise rejection in the console.
+                    const started = a.play();
+                    started.catch(() => {});
+                    let startWatch = null;
+                    try {
+                        await Promise.race([
+                            started,
+                            new Promise((_, rej) => {
+                                startWatch = setTimeout(
+                                    () => rej(new Error('playback did not start')), PLAY_START_MS);
+                            }),
+                        ]);
+                    } finally {
+                        if (startWatch) clearTimeout(startWatch);
+                    }
                     await new Promise(res => {
-                        a.onended = res;
-                        a.onerror = res;
-                        playWaiter = res;                      // _stopPlayback() can wake us
+                        const wd = setTimeout(res, PLAY_TIMEOUT_MS);   // a lost ended/error must not hang the queue
+                        const done = () => { clearTimeout(wd); res(); };
+                        a.onended = done;
+                        a.onerror = done;
+                        playWaiter = done;                       // _stopPlayback() can wake us
                     });
                     playWaiter = null;
                     if (seq === speakSeq) setTimeout(() => URL.revokeObjectURL(url), 5000);
                     else URL.revokeObjectURL(url);
+                } catch (e) {
+                    playWaiter = null;
+                    URL.revokeObjectURL(url);
+                    if (seq !== speakSeq) return;
+                    if (failed++ === 0) showNotification('Speech failed: ' + e.message + ' (Settings > Addons > TTS)', 'error');
                 }
-            } catch (e) {
-                if (seq === speakSeq) showNotification('Speech failed: ' + e.message + ' (Settings > Addons > TTS)', 'error');
             }
         }).catch(() => {});
     }
 
-    // ===== TURN TRACKING (hooks called from websocket.js) =======================
+    // ===== TURN HOOKS (called from websocket.js) ================================
 
-    /** First frame of a turn (content/thinking) - reset the tool flag.
-        Keyed by turn_id, falling back to the conv id (normal turns carry no turn_id),
-        so later frames of the SAME turn never wipe the flags. Per conversation:
-        a background workspace's frames must not touch the on-screen turn's tracker. */
-    function onTurnStart(convId, turnId) {
-        const key = turnId || convId || null;
-        if (!key) return;
-        const t = turns[convId];
-        if (t && t.id === key) return;
-        turns[convId] = { id: key, tools: false };
-    }
-
-    function onToolStart(convId) {
-        if (!convId) return;
-        // The turn may start straight into a tool call (no content frame first),
-        // so the tracker might not exist yet - create it and mark the tool.
-        const t = turns[convId] || (turns[convId] = { id: convId, tools: false });
-        t.tools = true;
-    }
-
-    /** done: if the speaker is on, there IS a final answer and THIS turn used NO
-        tool calls, speak the answer. (2026-11-26 fix) the old 'answered' flag was
-        only set when a cycle block existed - normal one-shot turns have no block,
-        so it was always false and clean answers were never spoken. The final text
-        arrives here, so its presence IS the answer check. A turn that ran tools
-        but still delivered a final answer (finalText non-empty) is NOT spoken -
-        the user rule is "no tool calls at all". */
+    /** done / cycle_end: if the speaker is on and this turn delivered a final
+        answer, speak it. The presence of the final text IS the answer check.
+        (2026-12-28) the old "no tool calls at all" rule was removed - with the
+        speaker ON the user must hear the AI's last response, whether or not the
+        turn ran tools. */
     function onTurnDone(convId, finalText) {
         const clean = (finalText || '').trim();
-        const t = turns[convId];
-        const noTools = !t || !t.tools;
-        delete turns[convId];
         if (!spkOn) return;
         if (typeof COOLEMS === 'undefined') return;
         if (convId && COOLEMS.currentConversation && convId !== COOLEMS.currentConversation) return;
-        if (!clean || !noTools) return;
+        if (!clean) return;
         speak(clean);
     }
 
@@ -546,7 +746,7 @@ const VoiceUI = (() => {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
 
-    return { onTurnStart, onToolStart, onTurnDone, refreshTtsState };
+    return { onTurnDone, refreshTtsState };
 })();
 
 window.VoiceUI = VoiceUI;

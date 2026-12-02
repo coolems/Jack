@@ -341,6 +341,10 @@ async function loadModels() {
         // the levels that model honors.
         COOLEMS.thinkingCaps = {};
         models.forEach(m => { if (m && m.name) COOLEMS.thinkingCaps[m.name] = m.thinking || null; });
+        // Remember what the picker now shows so a fleet_status push can tell "already
+        // current" from "rebuild me" (websocket.js) instead of refetching on every 30 s
+        // heartbeat.
+        COOLEMS.fleetCatalogSig = fleetCatalogSignature(models);
         thinkingCatalogState = 'loaded';
         sel.replaceChildren(...models.map(m => {
             const option = document.createElement('option');
@@ -375,6 +379,30 @@ async function loadModels() {
         return false;
     }
 }
+
+/**
+ * Signature of a model catalog: one string capturing everything the picker SHOWS.
+ *
+ * The picker is rebuilt from /api/models on page load, and the SERVER pushes a
+ * 'fleet_status' frame on every health transition (and every 30 s heartbeat). Comparing
+ * this signature is what tells the two apart: identical means the picker already says
+ * exactly what the server knows, different means it must be rebuilt.
+ *
+ * It covers a model APPEARING and a model CHANGING STATE (served false->true when a node
+ * comes online, true->false when it goes down, slot count, the local loaded marker) - a
+ * state change is invisible to a name-only comparison, and that is exactly the case a
+ * picker left with a grayed "— no node" entry is waiting for.
+ */
+function fleetCatalogSignature(models) {
+    if (!Array.isArray(models)) return '';
+    return models.map(m => {
+        if (!m || !m.name) return '';
+        return m.name + '|' + (m.served === false ? 0 : 1)
+            + '|' + (Number(m.online_slots) || 0)
+            + '|' + (m.loaded ? 1 : 0);
+    }).sort().join(',');
+}
+window.fleetCatalogSignature = fleetCatalogSignature;
 
 // Keep confirmed assignments separate from pending writes. Requests for one workspace
 // are serialized; requests for different workspaces can finish independently.
