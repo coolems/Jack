@@ -139,13 +139,24 @@ def definitions(role: Optional[str] = None) -> List[Dict]:
     return out
 
 
-def mcp_instructions(role: Optional[str] = None) -> str:
-    """Server instructions as untrusted DATA for the tool prompt (empty when none)."""
+def mcp_instructions(role: Optional[str] = None,
+                     tool_names: Optional[List[str]] = None) -> str:
+    """Server instructions as untrusted DATA for the tool prompt (empty when none).
+
+    With *tool_names*, only the servers named by those ``mcp__<server>__<tool>`` tools
+    contribute - the on-demand path that surfaces a server's own usage notes exactly when
+    its tools enter the schema via request_tools, instead of at every turn's start."""
     reg = _mcp_registry()
     if reg is None:
         return ""
+    servers = None
+    if tool_names:
+        servers = {reg.split_name(n)[0] for n in tool_names
+                   if is_mcp_tool(n) and reg.split_name(n)[0]}
+        if not servers:
+            return ""
     try:
-        return reg.instructions_text(role)
+        return reg.instructions_text(role, servers=servers)
     except Exception:
         return ""
 

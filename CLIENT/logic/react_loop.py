@@ -1466,6 +1466,25 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     return new
 
 
+def _mcp_instructions_for_tools(config: Any, tool_names: List[str]) -> str:
+    """Server usage notes for any MCP tools in *tool_names*, delivered on demand.
+
+    An MCP server's own instructions surface exactly when its tools enter the schema via
+    request_tools (or markup auto-recovery), not at every turn's start. Returns '' when
+    none of the names belong to an MCP server or the registry is unavailable."""
+    names = [n for n in (tool_names or []) if isinstance(n, str) and n.startswith("mcp__")]
+    if not names:
+        return ""
+    try:
+        from app.keys import get_key_role
+        from tools.local_registry import mcp_instructions
+        role = get_key_role(getattr(config, "api_key", None)) if getattr(config, "api_key", None) else None
+        return mcp_instructions(role, tool_names=names)
+    except Exception as e:  # pragma: no cover - defensive; a missing note must not break the loop
+        logger.debug(f"[AGENTIC.DEBUG] react_loop - on-demand MCP notes unavailable: {e}")
+        return ""
+
+
 async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
     """Intercept a request_tools call: grow the schema, never dispatch to ToolExecutor.
 
@@ -1511,6 +1530,11 @@ async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]
         if other:
             content += (f" Not callable by these names: {other} (category names are not functions). "
                         "For MCP call list_mcp_servers and request its exact requestable_tools names.")
+        # MCP notes are lazy like the schemas: surface a server's own usage instructions
+        # only now that its tools were actually pulled into this turn's schema.
+        _mcp_notes = _mcp_instructions_for_tools(config, added)
+        if _mcp_notes:
+            content += "\n\n" + _mcp_notes
         logger.info(
             f"[AGENTIC.DEBUG] react_loop - request_tools({sorted(names)}) -> schema "
             f"{len(new_schema)} tool(s), added {added or 'none'}"
@@ -1565,11 +1589,15 @@ async def _recover_markup_tools(
         # The names were not in the catalog (hallucinated) - nothing grew, so do not loop.
         return None
 
-    messages.append({"role": "user", "content": (
+    _notice = (
         "[SYSTEM NOTICE] You wrote a tool call as plain text because that tool was not in "
         f"your available schema. It is now available natively: {', '.join(added)}. Re-issue "
         "the call as a REAL tool call (not as text) and continue."
-    )})
+    )
+    _mcp_notes = _mcp_instructions_for_tools(config, added)
+    if _mcp_notes:
+        _notice += "\n\n" + _mcp_notes
+    messages.append({"role": "user", "content": _notice})
     logger.info(
         f"[AGENTIC.DEBUG] react_loop - markup auto-recovery: {sorted(fresh)} -> schema "
         f"{len(new_schema)} tool(s), added {added}"

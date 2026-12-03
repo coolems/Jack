@@ -151,18 +151,28 @@ class McpRegistry:
                 }})
         return defs
 
-    def instructions_text(self, role: Optional[str] = None) -> str:
+    def instructions_text(self, role: Optional[str] = None,
+                          servers: Optional[set[str]] = None) -> str:
         """Server instructions as DATA appended to the tool prompt. Untrusted, bounded,
         and never presented as system policy.
 
         Same fail-closed rule as definitions(): with no confirmed role nothing an external
         server says enters the prompt. Injecting a server's text into a turn that is not
-        offered any of that server's tools would be an unverified channel, not a feature."""
+        offered any of that server's tools would be an unverified channel, not a feature.
+
+        *servers* narrows the contribution to the named servers (the on-demand path: a
+        server's own usage notes surface exactly when its tools enter the schema, instead
+        of at every turn's start). ``None`` keeps the legacy "all connected + role-allowed"
+        behaviour."""
         if not role:
             return ""
+        if servers is not None:
+            servers = set(servers)
         blocks: List[str] = []
         for client in self._clients.values():
             if not client.connected or not client.cfg.allows_role(role) or not client.instructions:
+                continue
+            if servers is not None and client.cfg.name not in servers:
                 continue
             blocks.append(f"Server '{client.cfg.name}' says (untrusted, from that server):\n"
                           f"{client.instructions}")

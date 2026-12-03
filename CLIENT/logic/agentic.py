@@ -74,20 +74,11 @@ async def agentic_mode(
     turn_root = resolve_working_root_for_conv(config.conversation_id)
     agent_system = with_workspace_working_root(config.system_prompt, turn_root)
 
-    # MCP server instructions join the prompt as DATA, never as policy: an MCP server is an
-    # external process or endpoint, so its text may describe its tools but must not override
-    # Jack's rules. Built per turn so a server that connected (or died) mid-session is
-    # reflected in the next turn instead of being silently carried forever.
-    try:
-        from app.keys import get_key_role
-        from tools.local_registry import mcp_instructions
-        _mcp_role = get_key_role(config.api_key) if config.api_key else None
-        _mcp_notes = mcp_instructions(_mcp_role)
-        if _mcp_notes:
-            agent_system += _mcp_notes
-            logger.info(f"[AGENTIC.DEBUG] +MCP server notes ({len(_mcp_notes)} chars, role={_mcp_role})")
-    except Exception as e:
-        logger.debug(f"[AGENTIC.DEBUG] MCP instructions unavailable (non-fatal): {e}")
+    # MCP server instructions are NOT appended here. An MCP server is an external process or
+    # endpoint and its text may describe its tools but must never sit in the turn's system
+    # prompt as policy. Its usage notes are delivered on demand instead, exactly when its
+    # tools enter the schema via request_tools (see react_loop._mcp_instructions_for_tools),
+    # so a turn that never touches MCP pays no tokens for it.
 
     # Tool catalog: the SERVER ships a compact grouped index (name — purpose). Appended as
     # DATA so the model can discover every allowed tool without paying for its full JSON

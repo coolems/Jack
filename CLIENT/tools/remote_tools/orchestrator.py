@@ -70,7 +70,9 @@ _INTENT_CATEGORY_MAP = {
 
 #: CLIENT-local tools are never in the SERVER catalog (the SERVER does not know them).
 #: Appended to the catalog so the model can still discover + request them. Dynamic
-#: mcp__<server>__<tool> names are described by the per-turn MCP notes instead.
+#: mcp__<server>__<tool> names are discovered via list_mcp_servers and loaded on demand
+#: with request_tools (which also surfaces that server's own usage notes) - never sent
+#: to the prompt up front.
 _LOCAL_TOOL_HINTS = (
     "\n\n## CLIENT-local (also available on request)\n"
     "- ask_user_question — ask the user a question on a card (blocking or timed)\n"
