@@ -376,7 +376,7 @@ class ToolExecutor:
         
         from client_config import DEFAULT_ROLE_NO_KEY
         
-        role = get_key_role(self.api_key) if self.api_key else DEFAULT_ROLE_NO_KEY
+        role = get_key_role() if self.api_key else DEFAULT_ROLE_NO_KEY
         logger.debug(f"[AGENTIC.DEBUG] ToolExecutor.execute() - Key role resolved: '{role}'")
 
         # ============================================================

@@ -200,29 +200,26 @@ def resolve_path_to_dir(
 def is_safe_path(
     filepath: str,
     working_root: Optional[str] = None,
-    for_write: bool = False,
 ) -> Tuple[bool, str]:
-    """Check whether *filepath* is safe (inside *working_root*).
+    """Check whether *filepath* resolves inside *working_root*.
 
     Returns ``(True, abs_path)`` or ``(False, error_message)``.
-    When ``for_write=True`` the check is stricter (must be inside working_root).
-    Uses ``realpath`` to resolve symlinks before validation.
+    Relative paths are joined against *working_root* (never the process CWD),
+    then resolved with ``realpath`` so symlinks and ``..`` cannot escape --
+    matching ``validate_file_access`` and the CLIENT twin.
     """
     if working_root is None:
         return False, "working_root not provided"
     allowed = [working_root]
-    normed = os.path.normpath(filepath)
-
-    # Provide explicit error message for paths containing ".." segments
-    if ".." in normed.split(os.sep):
-        real_path = os.path.realpath(normed)
-        if _is_path_inside_allowed(real_path, allowed):
-            return True, real_path
-        return False, "Path traversal not allowed -- resolves outside working root"
-
-    real_path = os.path.realpath(filepath)
+    candidate = (
+        filepath if os.path.isabs(filepath)
+        else os.path.join(working_root, filepath)
+    )
+    real_path = os.path.realpath(candidate)
     if _is_path_inside_allowed(real_path, allowed):
         return True, real_path
+    if ".." in os.path.normpath(filepath).split(os.sep):
+        return False, "Path traversal not allowed -- resolves outside working root"
     return False, f"Path must be within the working root directory ({working_root})"
 
 

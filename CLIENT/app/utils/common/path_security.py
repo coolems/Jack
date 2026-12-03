@@ -182,7 +182,6 @@ def resolve_path_for_move(
     working_root: Optional[str] = None,
     path: str = "",
     filename: Optional[str] = None,
-    label: str = "Path",
 ) -> Tuple[str, Optional[str]]:
     """Alias for ``resolve_path_in_working_root`` — used by move_file tool."""
     return resolve_path_in_working_root(working_root, path, filename)
@@ -218,17 +217,11 @@ def resolve_path_to_dir(
     raise _denied_error(path, [wr], "Path")
 
 
-def is_safe_path(
-    filepath: str,
-    allowed_write_dirs: list = None,
-    for_write: bool = False,
-) -> Tuple[bool, str]:
-    """Check whether *filepath* is safe (inside *working_root*).
+def is_safe_path(filepath: str) -> Tuple[bool, str]:
+    """Check whether *filepath* resolves inside *working_root*.
 
     Returns ``(True, abs_path)`` or ``(False, error_message)``.
-    When ``for_write=True`` the check is stricter (must be inside working_root).
-
-    Relative paths are now resolved against working_root first,
+    Relative paths are resolved against working_root first,
     NOT against the process CWD. This prevents attacks where CWD != working_root.
     """
     from .working_root import get_working_root

@@ -61,9 +61,9 @@ _show_provider_balance: bool = False
 def _self_heal_keys_file() -> None:
     """Create a missing .api_client_keys.json from its example template (once).
 
-    Never overwrites an existing file. On any failure it gives up silently
-    the loaders below already handle a missing file gracefully, and
-    config/bootstrap.py runs this same seeding at startup for real.
+    Never overwrites an existing file. Failures are swallowed: the readers below
+    treat a missing file as "no key", and client_config/bootstrap.py runs the same
+    seeding at startup.
     """
     if os.path.exists(_KEYS_FILE):
         return
@@ -367,8 +367,8 @@ def set_client_api_key(key: str = "", email: str = "") -> dict:
 
 # ===== Role Lookup (authoritative: from the SERVER's auth_ok) =====
 
-def get_key_role(key: str = "") -> Optional[str]:
-    """Return the caller's role for logging/display/gating.
+def get_key_role() -> Optional[str]:
+    """Return this machine's role for logging/display/gating.
 
     The CLIENT stores NO role in its config file. The authoritative value is
     the one the SERVER sends in auth_ok after validating the key against its own
@@ -392,19 +392,6 @@ def get_show_provider_balance() -> bool:
     before the first successful WebSocket auth.
     """
     return _show_provider_balance
-
-
-def get_key_email(key: str = "") -> Optional[str]:
-    """Return the caller's email as confirmed by the SERVER (auth_ok), or None."""
-    if _server_email:
-        return _server_email
-    entries = _read_key_entries()
-    if entries:
-        for entry in reversed(entries):
-            email = entry.get("email") if isinstance(entry, dict) else None
-            if email:
-                return email
-    return None
 
 
 # ===== Subprocess / code-execution permission (SERVER-delivered limitations) =====

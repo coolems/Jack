@@ -82,9 +82,10 @@ def apply_auth_info(auth_response: dict, context: str = "") -> None:
         logger.info(f"[CLIENT] Received context_window={server_context_window} from SERVER{where}")
 
     # (2026-09-29) authoritative role/email cache - the CLIENT keeps no identity on disk.
-    # The SERVER's auth_ok is the single source of truth; every consumer reads it via
-    # app.keys.get_key_role() / get_key_email(). Independent of context_window: an
-    # auth_ok without context_window must still refresh identity and profile flags.
+    # The SERVER's auth_ok is the single source of truth: role is read in-repo through
+    # app.keys.get_key_role(), email is cached as app.keys._server_email (display only -
+    # no in-repo reader today). Independent of context_window: an auth_ok without
+    # context_window must still refresh identity and profile flags.
     try:
         import app.keys as _keys_mod
         role = auth_response.get("role")

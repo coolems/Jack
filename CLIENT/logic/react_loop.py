@@ -1478,7 +1478,7 @@ def _mcp_instructions_for_tools(config: Any, tool_names: List[str]) -> str:
     try:
         from app.keys import get_key_role
         from tools.local_registry import mcp_instructions
-        role = get_key_role(getattr(config, "api_key", None)) if getattr(config, "api_key", None) else None
+        role = get_key_role() if getattr(config, "api_key", None) else None
         return mcp_instructions(role, tool_names=names)
     except Exception as e:  # pragma: no cover - defensive; a missing note must not break the loop
         logger.debug(f"[AGENTIC.DEBUG] react_loop - on-demand MCP notes unavailable: {e}")

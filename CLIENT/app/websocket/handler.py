@@ -155,7 +155,7 @@ def create_websocket_handler(
 
         # Get role for logging
         from app.keys import get_key_role
-        role = get_key_role(ws_key) if ws_key else "unknown"
+        role = get_key_role() if ws_key else "unknown"
 
         logger.debug(f"WebSocket connected for conversation at {client_ip}")
 

@@ -58,8 +58,8 @@ class SandboxedASTChecker(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         """Reject imports of dangerous modules unless explicitly allowed for this tool.
 
-        The check runs INSIDE the loop so EVERY import in a multi-name statement
-        the last alias was checked and earlier dangerous imports slipped through).
+        Every alias of a multi-name statement is checked ('import os, subprocess'),
+        so a dangerous module cannot hide behind a safe one.
         """
         for alias in node.names:
             module_name = alias.name.split('.')[0]
@@ -79,8 +79,8 @@ class SandboxedASTChecker(ast.NodeVisitor):
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         """Reject 'from <dangerous> import ...' unless explicitly allowed for this tool.
 
-        Bare relative imports ('from. import X') have node.module is None -- there is
-        unbound and raised NameError during validation).
+        A bare relative import ('from . import X') has no module name, so it is
+        skipped before any comparison.
         """
         if not node.module:
             self.generic_visit(node)

@@ -330,7 +330,7 @@ class RemoteToolOrchestrator:
             from tools.local_ask_registry import definitions as _local_definitions
             from tools.local_registry import definitions as _mcp_definitions
             from app.keys import get_key_role
-            role = get_key_role(api_key) if api_key else None
+            role = get_key_role() if api_key else None
             return list(_local_definitions(role)) + list(_mcp_definitions(role))
         except Exception as e:
             logger.debug(f"[LOCAL-TOOLS] definitions unavailable ({e}) - remote schema only")
@@ -511,7 +511,7 @@ class RemoteToolOrchestrator:
             from tools.local_ask_registry import is_local_tool, allowed_for_role
             from app.keys import get_key_role
             if is_local_tool(tool_name):
-                role = get_key_role(api_key) if api_key else None
+                role = get_key_role() if api_key else None
                 return allowed_for_role(tool_name, role)
         except Exception:
             pass
@@ -521,7 +521,7 @@ class RemoteToolOrchestrator:
             from tools.local_registry import is_local_tool as _mcp_is_local, allowed_for_role as _mcp_allowed
             from app.keys import get_key_role
             if _mcp_is_local(tool_name):
-                return _mcp_allowed(tool_name, get_key_role(api_key) if api_key else None)
+                return _mcp_allowed(tool_name, get_key_role() if api_key else None)
         except Exception:
             pass
 
@@ -542,7 +542,7 @@ class RemoteToolOrchestrator:
         try:
             from tools.local_ask_registry import local_tool_names, allowed_for_role
             from app.keys import get_key_role
-            role = get_key_role(api_key) if api_key else None
+            role = get_key_role() if api_key else None
             names.extend(sorted(n for n in local_tool_names() if allowed_for_role(n, role)))
         except Exception:
             pass
@@ -551,7 +551,7 @@ class RemoteToolOrchestrator:
             # each gated by that server's own role list (mcp_servers.json).
             from tools.local_registry import local_tool_names as _mcp_names, allowed_for_role as _mcp_allowed
             from app.keys import get_key_role
-            role = get_key_role(api_key) if api_key else None
+            role = get_key_role() if api_key else None
             names.extend(sorted(n for n in _mcp_names() if _mcp_allowed(n, role)))
         except Exception:
             pass

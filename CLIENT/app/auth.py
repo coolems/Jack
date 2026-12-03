@@ -386,7 +386,7 @@ class APIMiddleware:
         # Role from LOCAL key entry (display/logging only).
         # allowed_models / allowed_tools are NOT resolved locally — the SERVER
         # enforces them and already filters model lists + tool definitions.
-        real_role = get_key_role(key) or "user"
+        real_role = get_key_role() or "user"
 
         _set_request_state(
             scope,
@@ -475,7 +475,7 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
     # Role from LOCAL key entry (display/logging only).
     # Permission enforcement happens on the SERVER — it filters model lists and
     # tool definitions before they ever reach this client.
-    real_role = get_key_role(key) or "user"
+    real_role = get_key_role() or "user"
 
     import time as _time
     import uuid as _uuid
