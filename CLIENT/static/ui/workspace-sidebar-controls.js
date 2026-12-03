@@ -22,6 +22,7 @@ class WorkspaceSidebarControls {
         sortBar.innerHTML = `
             <select class="sort-select" id="convSortBy" title="Sort workspaces by">
                 <option value="created">📅 Creation Time</option>
+                <option value="accessed">🕒 Access Time</option>
                 <option value="color">🎨 Color</option>
                 <option value="name">🔤 Name</option>
             </select>

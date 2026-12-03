@@ -75,7 +75,8 @@ def init_db(db_path: str):
                     unread_finished INTEGER NOT NULL DEFAULT 0,
                     workspace_note TEXT DEFAULT NULL,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    last_accessed TIMESTAMP DEFAULT NULL
                 )
             """)
             cursor.execute("""
@@ -145,6 +146,11 @@ def init_db(db_path: str):
             if "workspace_note" not in conv_cols:
                 cursor.execute("ALTER TABLE conversations ADD COLUMN workspace_note TEXT DEFAULT NULL")
                 logger.info("Added workspace_note column to conversations")
+            # (2026-02, user request) sidebar "Access Time" sort: the moment the workspace was
+            # last opened (GET /{id}/messages stamps it). NULL = never opened -> sorts last.
+            if "last_accessed" not in conv_cols:
+                cursor.execute("ALTER TABLE conversations ADD COLUMN last_accessed TIMESTAMP DEFAULT NULL")
+                logger.info("Added last_accessed column to conversations")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_id)")
         migrate_workspace_ids(cursor)
         conn.commit()

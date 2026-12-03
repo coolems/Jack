@@ -325,7 +325,13 @@ async function _activateWorkingRoot(convId) {
             currentTreePath = '';
             setTimeout(() => loadTree(''), 100);
         } else if (!wrData.success) {
-            showNotification('Workspace folder unavailable (' + (wrData.message || 'error') + ') - keeping current working folder', 'warning');
+            // The saved folder is gone: show THAT path in the header chip (it is the value the
+            // user has to replace) instead of leaving another workspace's folder on screen.
+            if (wrData.working_root) {
+                currentWorkingRoot = wrData.working_root;
+                if (typeof updateWorkingRootChip === 'function') updateWorkingRootChip();
+            }
+            showNotification('Workspace folder unavailable (' + (wrData.message || 'error') + ') - click the folder chip and set a valid one', 'warning');
         }
     } catch (e) {
         console.warn('Failed to restore workspace working root:', e);

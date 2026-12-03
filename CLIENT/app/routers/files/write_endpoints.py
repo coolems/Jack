@@ -348,7 +348,7 @@ def register_write_endpoints(router: APIRouter):
         # to ANY caller/role at any time - no admin restriction.
 
         try:
-            from app.utils.common import set_working_root
+            from app.utils.common import set_working_root, WorkspaceFolderMissing
             from app.helpers import get_client_ip
             from app import security_events
             from .middleware import request_workspace_id
@@ -373,6 +373,16 @@ def register_write_endpoints(router: APIRouter):
             logger.info(f"Working root activated to: {wr} (conv={str(scope)[:8]})")
 
             return {"success": True, "working_root": wr}
+
+        except WorkspaceFolderMissing as missing:
+            # No new path was sent and the workspace's SAVED folder is gone: report the broken
+            # path so the UI can show the value the user has to replace (instead of silently
+            # presenting another folder as this workspace's own).
+            return {
+                "success": False,
+                "working_root": str(missing),
+                "message": f"Workspace folder does not exist: {missing}",
+            }
 
         except HTTPException:
             raise  # 400/403/404/409 must reach the caller as-is

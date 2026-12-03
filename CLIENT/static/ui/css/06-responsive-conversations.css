@@ -216,7 +216,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 16px 10px;
+    /* No horizontal padding: .sidebar-header already pads 16px, so the dropdown
+       left edge and the toggle right edge line up with the New Workspace button. */
+    padding: 0 0 10px;
     border-bottom: 1px solid var(--border);
     margin-top: 4px;
 }

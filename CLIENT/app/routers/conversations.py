@@ -1,6 +1,6 @@
 """Conversation endpoints - CRUD operations for conversations and messages.
 
-Sorting: sort_by created|color|name, sort_order asc|desc (color palette: VALID_COLORS).
+Sorting: sort_by created|accessed|color|name, sort_order asc|desc (color palette: VALID_COLORS).
 All connections go through app.db_manager (WAL mode, busy timeout, foreign keys ON).
 
 OWNERSHIP: conversations.ip_address is the workspace owner. GET / lists only the
@@ -30,6 +30,50 @@ logger = logging.getLogger("COOLEMS")
 # The note is a single review/memory blob a human reads in a modal, not a document store;
 # the cap keeps one oversized paste from bloating the workspace row.
 NOTE_MAX_CHARS = 20000
+
+
+def _order_by_access(conversations, descending: bool):
+    """Order workspaces by ACCESS time with a subtree rollup (2026-02, user request).
+
+    The sidebar renders a TREE, so a plain column sort is not enough: a branch's position
+    is decided by its ROOT row. Effective access time of a workspace is therefore the
+    NEWEST last_accessed inside its whole branch (itself + every descendant) - opening a
+    deep leaf floats the entire tree to the top.
+
+    Returns the flat list ordered so that the frontend's tree builder (which keeps this
+    order inside each parent group) shows roots and siblings newest-first (descending)
+    or oldest-first (ascending). A branch that was never opened (all NULL) always sorts
+    LAST, whichever direction. Equal effective times fall back to created_at then id,
+    so asc and desc can never render the same order for opened workspaces.
+    """
+    by_id = {c["id"]: c for c in conversations}
+    children: dict = {}
+    for c in conversations:
+        parent = c["parent_id"] if c.get("parent_id") in by_id else None
+        children.setdefault(parent, []).append(c)
+
+    effective: dict = {}
+
+    def _eff(node_id: str, seen: set) -> str:
+        """Newest last_accessed in the branch rooted at node_id ('' = never opened)."""
+        if node_id in effective:
+            return effective[node_id]
+        if node_id in seen:
+            return ""  # corrupted parent cycle: contribute nothing instead of looping
+        seen.add(node_id)
+        best = by_id[node_id].get("last_accessed") or ""
+        for child in children.get(node_id, ()):
+            best = max(best, _eff(child["id"], seen))
+        effective[node_id] = best
+        return best
+
+    opened = [c for c in conversations if _eff(c["id"], set())]
+    never = [c for c in conversations if not effective.get(c["id"])]
+    opened.sort(
+        key=lambda c: (effective[c["id"]], c["created_at"] or "", c["id"]),
+        reverse=descending,
+    )
+    return opened + never
 
 
 def _parent_working_root(cursor, parent_id: str):
@@ -113,59 +157,74 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
     @router.get("")
     async def list_conversations(
         request: Request,
-        sort_by: str = Query("created", regex="^(created|color|name)$"),
+        sort_by: str = Query("created", regex="^(created|accessed|color|name)$"),
         sort_order: str = Query("desc", regex="^(asc|desc)$"),
     ):
         """List conversations for the current client with optional sorting.
 
-        - sort_by: 'created' (default), 'color', or 'name'
+        - sort_by: 'created' (default), 'accessed' (last opened), 'color', or 'name'
         - sort_order: 'asc' or 'desc' (default 'desc')
+
+        'accessed' orders by conversations.last_accessed (stamped by GET /{id}/messages)
+        with a SUBTREE ROLLUP: a workspace's effective access time is the newest
+        last_accessed in its whole branch, so opening a leaf floats its entire tree up.
+        A workspace whose branch was never opened (NULL) always sorts LAST, whichever
+        direction - see _order_by_access.
         """
         current_ip = get_client_ip(request)
 
-        # Map sort_by to SQL column
+        # Map sort_by to the SQL ORDER BY term. 'accessed' is NOT ordered in SQL: the
+        # rollup needs the whole (small) list in Python, so SQL just gives a stable base
+        # order and _order_by_access does the tree-aware ordering.
         sort_map = {
             "created": "created_at",
+            "accessed": "created_at",
             "color": "color",
             "name": "title",
         }
         order_dir = "ASC" if sort_order == "asc" else "DESC"
         order_col = sort_map.get(sort_by, "created_at")
+        order_clause = f"{order_col} {order_dir}"
 
         conn = get_db_connection()
         try:
             cursor = conn.cursor()
             cursor.execute(f"""
                 SELECT id, title, model, created_at, ip_address, color, parent_id, unread_finished,
-                       workspace_note
+                       workspace_note, last_accessed
                 FROM conversations
                 WHERE ip_address = ?
-                ORDER BY {order_col} {order_dir}
+                ORDER BY {order_clause}
             """, (current_ip,))
             rows = cursor.fetchall()
         finally:
             close_db_connection(conn)
 
+        conversations = [
+            {
+                "id": row[0],
+                "title": row[1] or "New Workspace",
+                "model": row[2],
+                "created_at": row[3],
+                "owner_ip": row[4],
+                "color": row[5],
+                "parent_id": row[6],
+                "unread_finished": bool(row[7]),
+                # (2026-12-05, user request) sidebar note badge: the row shows a "note"
+                # icon when the workspace carries info text. Only the presence travels,
+                # never the note body (the list stays small; GET /{id}/note reads text).
+                "has_note": bool((row[8] or "").strip()),
+                "last_accessed": row[9],
+            }
+            for row in rows
+        ]
+        if sort_by == "accessed":
+            conversations = _order_by_access(conversations, sort_order != "asc")
+
         return {
             "sort_by": sort_by,
             "sort_order": sort_order,
-            "conversations": [
-                {
-                    "id": row[0],
-                    "title": row[1] or "New Workspace",
-                    "model": row[2],
-                    "created_at": row[3],
-                    "owner_ip": row[4],
-                    "color": row[5],
-                    "parent_id": row[6],
-                    "unread_finished": bool(row[7]),
-                    # (2026-12-05, user request) sidebar note badge: the row shows a "note"
-                    # icon when the workspace carries info text. Only the presence travels,
-                    # never the note body (the list stays small; GET /{id}/note reads text).
-                    "has_note": bool((row[8] or "").strip()),
-                }
-                for row in rows
-            ]
+            "conversations": conversations,
         }
 
     @router.get("/{conv_id}/messages")
@@ -188,6 +247,15 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
             rows = cursor.fetchall()
             cursor.execute("SELECT system_prompt, working_root, model FROM conversations WHERE id = ?", (conv_id,))
             conv_info_full = cursor.fetchone()
+            # (2026-02, user request) opening a workspace IS the access event the sidebar's
+            # "Access Time" sort orders by, so stamp it here - the one route every open goes
+            # through. Fire-inside-this-connection: no extra round trip, and a workspace that
+            # is only listed (never opened) keeps its NULL and sorts last.
+            cursor.execute(
+                "UPDATE conversations SET last_accessed = CURRENT_TIMESTAMP WHERE id = ?",
+                (conv_id,),
+            )
+            conn.commit()
         finally:
             close_db_connection(conn)
 
@@ -317,6 +385,9 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
         click/Enter on the workspace row, so a reload keeps the glow until the user has
         actually looked. Idempotent - a repeated click is harmless. Ownership-guarded like
         every other per-conversation route (404 unknown / 403 not ours).
+
+        It also stamps last_accessed: the row click IS the access event, and this route
+        fires on EVERY open (the fast-path view restore skips GET /{id}/messages).
         """
         current_ip = get_client_ip(request)
 
@@ -325,7 +396,8 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
             cursor = conn.cursor()
             _require_conversation_owner(cursor, conv_id, current_ip)
             cursor.execute(
-                "UPDATE conversations SET unread_finished = 0 WHERE id = ?",
+                "UPDATE conversations SET unread_finished = 0, last_accessed = CURRENT_TIMESTAMP "
+                "WHERE id = ?",
                 (conv_id,),
             )
             conn.commit()

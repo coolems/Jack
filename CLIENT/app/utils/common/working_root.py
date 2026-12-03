@@ -114,12 +114,13 @@ def _effective_stored_root(stored: str | None, conv_id: str | None = None) -> st
     return resolved
 
 
-def get_conversation_working_root(conv_id: str | None) -> str | None:
-    """Return the stored working root of one conversation, or None.
+def get_stored_working_root_value(conv_id: str | None) -> str | None:
+    """The RAW ``conversations.working_root`` value of one workspace (no validation).
 
-    Returns the absolute path only when the row has a value AND it still exists as a
-    directory; every other case (no conv_id, missing row, NULL/empty value, vanished
-    folder) yields None so callers can fall back to the client start folder. Never raises.
+    Unlike :func:`get_conversation_working_root` this does NOT check that the folder still
+    exists, so callers can tell "this workspace never chose a folder" (NULL/empty) apart
+    from "the chosen folder is gone" - only the second case must be reported as broken.
+    Never raises.
     """
     if not conv_id or not str(conv_id).strip():
         return None
@@ -138,9 +139,19 @@ def get_conversation_working_root(conv_id: str | None) -> str | None:
         logger.debug(f"Could not read working_root for conversation {conv_id}: {e}")
         return None
 
-    if not row:
+    if not row or row[0] is None:
         return None
-    return _effective_stored_root(row[0], conv_id)
+    return str(row[0]).strip() or None
+
+
+def get_conversation_working_root(conv_id: str | None) -> str | None:
+    """Return the stored working root of one conversation, or None.
+
+    Returns the absolute path only when the row has a value AND it still exists as a
+    directory; every other case (no conv_id, missing row, NULL/empty value, vanished
+    folder) yields None so callers can fall back to the client start folder. Never raises.
+    """
+    return _effective_stored_root(get_stored_working_root_value(conv_id), conv_id)
 
 
 def resolve_working_root_for_conv(conv_id: str | None) -> str:
@@ -222,6 +233,7 @@ def set_working_root(path: str, conv_id: str | None = None) -> str:
 
     Raises:
         ValueError: *path* is non-empty but does not exist as a directory.
+        WorkspaceFolderMissing: *path* is empty and the workspace's SAVED folder is gone.
     """
     global _WORKING_ROOT_CACHE
 
@@ -231,7 +243,21 @@ def set_working_root(path: str, conv_id: str | None = None) -> str:
             raise ValueError(f"Cannot set working root: directory does not exist: {resolved}")
     elif conv_id:
         # Activate the workspace's own stored value (client start folder for fresh ones).
-        resolved = resolve_working_root_for_conv(conv_id)
+        stored = get_stored_working_root_value(conv_id)
+        if stored:
+            candidate = os.path.abspath(stored)
+            if not os.path.isdir(candidate):
+                # The saved folder is gone. Activating the client start folder instead would
+                # present a directory this workspace never chose as if it were its own and
+                # hide the broken setting from the user who has to replace it.
+                logger.warning(
+                    "Workspace %s keeps a working folder that no longer exists: %s",
+                    str(conv_id)[:8], candidate,
+                )
+                raise WorkspaceFolderMissing(candidate)
+            resolved = candidate
+        else:
+            resolved = _default_root()
     else:
         raise ValueError("Cannot set working root: empty path and no conversation_id")
 

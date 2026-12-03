@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query, HTTPException
 from fastapi.responses import FileResponse
 
 from app.utils.common import is_text_file, read_docx_as_text, read_text_file, FILE_MAX_WRITE_BYTES
-from .middleware import _safe_relative_path, _get_working_root_dir, _format_datetime, logger
+from .middleware import _safe_relative_path, _get_working_root_dir, _format_datetime, logger, request_folder_missing
 
 
 def _sha256(data: bytes):
@@ -331,9 +331,15 @@ def register_read_endpoints(router: APIRouter):
         """Working root of the requested workspace (or the active one when no id is given).
 
         Same rule as /api/working-root-info: the request-scoped value the dependency
-        resolved is the answer, so no id is resolved twice.
+        resolved is the answer, so no id is resolved twice. A workspace whose stored folder
+        has vanished still gets that stored path back (the dependency publishes it for this
+        route instead of refusing), because the header chip has to show the value the user
+        must replace - not the previous workspace's folder.
         """
         try:
+            missing = request_folder_missing()
+            if missing:
+                return {"working_root": missing}
             return {"working_root": _get_working_root_dir()}
         except HTTPException:
             raise

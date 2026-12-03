@@ -30,6 +30,14 @@ MISSING_SCOPE_DETAIL = "conversation_id is required - file access is scoped to o
 
 _file_request_working_root = contextvars.ContextVar("file_request_working_root", default=None)
 _file_request_workspace_id = contextvars.ContextVar("file_request_workspace_id", default=None)
+# The workspace's stored folder when it no longer exists (repair route only), so the UI can
+# show the real value instead of a stale one.
+_file_request_folder_missing = contextvars.ContextVar("file_request_folder_missing", default=None)
+
+# Routes that REPLACE or REPORT the workspace folder: they must stay reachable while that
+# folder is broken, otherwise a workspace whose folder was renamed/deleted can never be
+# pointed at a valid one again (the guard would block its own repair).
+_FOLDER_REPAIR_PATHS = {"/api/working_root"}
 
 
 def _request_facts(request) -> dict:
@@ -98,6 +106,13 @@ async def resolve_file_working_root(request: Request) -> None:
             working_root=str(missing),
             **_request_facts(request),
         )
+        request_path = (getattr(getattr(request, "url", None), "path", "") or "").rstrip("/").lower()
+        if request_path in _FOLDER_REPAIR_PATHS:
+            # Repair route: the caller is replacing (or asking about) this workspace's folder,
+            # so the vanished value is published instead of refused - it is the value to fix.
+            _file_request_folder_missing.set(str(missing))
+            _file_request_workspace_id.set(claimed)
+            return
         raise HTTPException(status_code=409, detail=f"Workspace folder does not exist: {missing}")
 
     _file_request_working_root.set(root)
@@ -107,6 +122,15 @@ async def resolve_file_working_root(request: Request) -> None:
 def request_workspace_id():
     """The workspace id the dependency authorized for the current request, or None."""
     return _file_request_workspace_id.get()
+
+
+def request_folder_missing():
+    """The stored folder of the workspace when it no longer exists, else None.
+
+    Only ever set for the folder-repair routes (_FOLDER_REPAIR_PATHS); every other endpoint
+    is refused with 409 long before it could read this.
+    """
+    return _file_request_folder_missing.get()
 
 
 def _safe_relative_path(base: str, rel: str):

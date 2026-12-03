@@ -23,6 +23,8 @@ class ConversationManager extends WorkspaceSidebarControls {
         this.dragId = null;
         this.dropTarget = null;
         this.moving = false;
+        /** @type {number|null} Pending deferred sidebar refresh (see _scheduleAccessRefresh) */
+        this.refreshTimer = null;
     }
 
     // ===== INITIALIZATION =====
@@ -55,6 +57,7 @@ class ConversationManager extends WorkspaceSidebarControls {
         this._closeMenu();
         this._closeColorPicker();
         this._endDrag();
+        this._cancelAccessRefresh();
         this.container.replaceChildren();
         this.byId = new Map(conversations.map(conv => [conv.id, conv]));
         for (const id of this.collapsed) if (!this.byId.has(id)) this.collapsed.delete(id);
@@ -160,7 +163,10 @@ class ConversationManager extends WorkspaceSidebarControls {
                     loadConversation(conv.id);
                 }
             });
-            title.addEventListener('dblclick', () => this.startRename(conv.id, row));
+            title.addEventListener('dblclick', () => {
+                this._cancelAccessRefresh();   // a pending re-render must not remove the input
+                this.startRename(conv.id, row);
+            });
             row.addEventListener('contextmenu', (event) => {
                 if (!event.target.closest('input')) this._showMenu(event, row, conv.id, depth, hasChildren);
             });
@@ -246,9 +252,40 @@ class ConversationManager extends WorkspaceSidebarControls {
             WorkspaceActivityBar.acknowledge(id);
         }
         // Fire-and-forget server clear; a failed POST never breaks the UI and the next
-        // reload re-syncs from the DB flag.
+        // reload re-syncs from the DB flag. The POST also stamps last_accessed, so with
+        // "Access Time" sorting the branch has to float to its new position - but only
+        // once the click has settled (see _scheduleAccessRefresh).
         fetch(`/api/conversations/${encodeURIComponent(id)}/seen`, { method: 'POST' })
+            .then(() => this._scheduleAccessRefresh())
             .catch(() => { /* local clear already happened */ });
+    }
+
+    /**
+     * Re-render the sidebar so the workspace that was just opened floats to its new
+     * "Access Time" position. Only that sort depends on opening a row, so any other
+     * sort skips the refresh entirely (renaming, colors and flags are already applied
+     * locally and by the POST).
+     *
+     * The refresh is DEFERRED on purpose: rendering right after the click replaces every
+     * row node, so the second click of a double-click lands on a brand-new element and the
+     * .chat-title 'dblclick' (inline rename) never fires. The delay outlives the
+     * double-click window, and startRename / an open rename input cancels it.
+     */
+    _scheduleAccessRefresh() {
+        this._cancelAccessRefresh();
+        if (this.sortConfig.by !== 'accessed') return;
+        this.refreshTimer = setTimeout(() => {
+            this.refreshTimer = null;
+            if (this.container?.querySelector('.chat-rename-input')) return;
+            if (typeof loadConversations === 'function') loadConversations();
+        }, ConversationManager.ACCESS_REFRESH_DELAY);
+    }
+
+    /** Drop a pending deferred refresh (no-op when none is scheduled). */
+    _cancelAccessRefresh() {
+        if (this.refreshTimer === null) return;
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
     }
 
     _closeMenu(restoreFocus = false) {
@@ -370,6 +407,9 @@ class ConversationManager extends WorkspaceSidebarControls {
 
 ConversationManager.MAX_DEPTH = 3;
 ConversationManager.DEFAULT_SORT = { by: "created", order: "desc" };
+// Long enough to outlive a double-click (OS threshold is ~500 ms): the row a user is about
+// to rename must still be the same DOM node when the second click arrives.
+ConversationManager.ACCESS_REFRESH_DELAY = 700;
 
 
 // ===== GLOBAL INSTANCE =====
