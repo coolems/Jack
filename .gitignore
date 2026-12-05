@@ -135,6 +135,8 @@ providers/*/*.log
 providers/llama/*
 !providers/llama/*.md
 !providers/llama/models/
+!providers/llama/update.bat
+!providers/llama/ZZZ_*.bat
 
 # providers/*/models: ignore EVERYTHING inside (model weights, projectors, temp
 # downloads...) at every level EXCEPT readme files. Covers models/<name>/... one
@@ -178,3 +180,20 @@ config/.llama_node_state.json
 # CLIENT/app/providers/coolems_client/ocr_files.py). Never commit; it is
 # re-provisioned automatically on any other PC.
 CLIENT/providers/
+
+# providers/basalt (2026-12): the second runtime, one folder per engine like llama.
+# bin/ is covered by providers/*/bin/ above and models/ by providers/*/models/*.
+# Everything else the release archive delivers (serve\ tools\ data\ docs\) is
+# rewritten by update.bat, .venv\ is this machine's, cli\ holds run configs the
+# start bat writes on every start, _backup\ the last update's copy and .temp\
+# the update's scratch. Only the .bat files, the two downloader scripts and the
+# .md docs stay tracked.
+providers/basalt/serve/
+providers/basalt/tools/
+providers/basalt/data/
+providers/basalt/docs/
+providers/basalt/.venv/
+providers/basalt/cli/
+providers/basalt/_backup/
+providers/basalt/.temp/
+providers/basalt/.basalt_version
