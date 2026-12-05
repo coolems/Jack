@@ -10,7 +10,7 @@ __tool_description__ = {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Directory; '' = working_root.",
+                    "description": "Dir relative and only in working_root",
                     "default": ""
                 }
             },

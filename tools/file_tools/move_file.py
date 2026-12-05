@@ -10,7 +10,7 @@ __tool_description__ = {
             "properties": {
                 "source_path": {
                     "type": "string",
-                    "description": "Source directory; '' = working_root.",
+                    "description": "Dir relative and only in working_root",
                     "default": ""
                 },
                 "source_filename": {
@@ -19,7 +19,7 @@ __tool_description__ = {
                 },
                 "destination_path": {
                     "type": "string",
-                    "description": "Destination directory; '' = working_root.",
+                    "description": "Dir relative and only in working_root",
                     "default": ""
                 },
                 "new_filename": {

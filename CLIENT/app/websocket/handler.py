@@ -6,7 +6,7 @@ Coordinates:
 - Message parsing and validation
 - /search command dispatch
 - File/media processing
-- Tool detection (informational only - agentic mode is enabled ONLY via the UI button)
+- Tool schema assembly (category-based discovery: the model pulls categories/tools on demand)
 - Live steering: steer=True frames go to the live agentic turn instead of submit()
 - Submitting validated turns to the ChatBus (the turn runs as a background task owned by
   the chat's channel; partial persistence on UI disconnect is the channel's capture)
@@ -35,8 +35,6 @@ from app.websocket.db_ops import save_user_message
 
 from app.websocket.file_handler import process_media_files
 from app.websocket.search_handler import handle_search_command
-
-from app.detection import detect_tool_requirement
 
 from utils.history_manager import (
     load_conversation_history as load_history_from_db,
@@ -219,9 +217,9 @@ def create_websocket_handler(
         """Stage 2: turn one validated payload into a ready-to-dispatch dict.
 
         Handles: field extraction, stop/capture reset, /search short-circuit, media file
-        processing, tool detection + auto agent-mode, user-message persistence and history
-        load/trim, role-based tool filtering. Returns the prepared dict, or None when the
-        message was fully handled by /search (caller should just `continue`).
+        processing, user-message persistence and history load/trim, role-based tool
+        filtering. Returns the prepared dict, or None when the message was fully handled
+        by /search (caller should just `continue`).
 
         Mutates ctx in place for shared per-connection state: response_in_progress, history.
         """
@@ -284,12 +282,11 @@ def create_websocket_handler(
             process_media_files(user_msg, media_files, conv_id=cid)
         )
 
-        # --- Tool detection (informational only) ---
+        # --- Tool detection removed (category-based discovery) ---
         # Agentic mode is enabled ONLY when the user presses the agent button at the
-        # prompt input window (payload.agent_mode). Detection results are kept solely to
-        # drive the "search on internet" suggestion below - they must NEVER flip
-        # agent_mode on their own.
-        requires_tools, _tool_types = detect_tool_requirement(user_msg)
+        # prompt input window (payload.agent_mode). The model discovers tools itself:
+        # it reads the category index in the prompt and pulls categories/tools on demand
+        # with request_tools / request_tools_categories.
         # --- Save user message ---
         changed_titles = []
         await asyncio.to_thread(
@@ -323,19 +320,17 @@ def create_websocket_handler(
         # ============================================================
         ollama_tools = None
         if agent_mode and tool_orchestrator:
-            # Intent-gated starter set (2026-11-20): send only the tool folders matching
-            # this message's detected intent + the request_tools escape hatch. The model
-            # discovers the rest via the catalog and pulls it on demand, so a plain "hi"
-            # no longer pays for ~63 full tool schemas. starter_tools is async — the lazy
+            # Category-based discovery (2026-12-05): the per-turn schema carries ONLY the
+            # two control-flow tools (request_tools_categories + request_tools). The model
+            # reads the category index in the prompt, lists the categories, then pulls the
+            # category it needs with its tools' descriptions. base_tools is async — the lazy
             # SERVER fetch runs directly on this loop.
-            ollama_tools = await tool_orchestrator.starter_tools(
-                api_key=ws_key, tool_types=_tool_types,
-            )
+            ollama_tools = await tool_orchestrator.base_tools(api_key=ws_key)
 
-            # Log the gated starter set actually sent to this role.
+            # Log the discovery-only schema actually sent to this role.
             if ollama_tools:
                 tool_names = [t.get("function", {}).get("name", "unknown") for t in ollama_tools]
-                logger.info(f"[ROLE] Role '{role}' starter set ({len(ollama_tools)} tools): {tool_names}")
+                logger.info(f"[ROLE] Role '{role}' discovery schema ({len(ollama_tools)} tools): {tool_names}")
             else:
                 logger.info(f"[ROLE] Role '{role}' has NO tools available (agent mode may not work)")
 
@@ -362,7 +357,6 @@ def create_websocket_handler(
             "image_paths": image_paths,
             "file_contents": file_contents,
             "media_files": media_files,
-            "requires_tools": requires_tools,
             "ollama_tools": ollama_tools,
         }
 

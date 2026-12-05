@@ -48,7 +48,7 @@ async def _handle_tools_request(ws, user_info, server_provider):
         solves the problem where server knows admin role but client-side python_exec
         defaults to "user" and blocks everything.
     """
-    from ..tool_scanner import get_client_tools_dir, scan_tool_definitions, build_tool_catalog, get_shared_utils_source, get_all_shared_sources, extract_config_constants, get_dna_data_files, get_framework_sources, get_shared_hashes
+    from ..tool_scanner import get_client_tools_dir, scan_tool_definitions, build_tool_catalog, build_category_index, get_shared_utils_source, get_all_shared_sources, extract_config_constants, get_dna_data_files, get_framework_sources, get_shared_hashes
 
     tools_dir = get_client_tools_dir()
     if not tools_dir:
@@ -77,6 +77,9 @@ async def _handle_tools_request(ws, user_info, server_provider):
     # role cannot use). Ships with the response; the CLIENT appends it to the prompt
     # so the model can discover tools without paying for their full JSON schema.
     tool_catalog = build_tool_catalog(definitions, categories)
+    # Category discovery index: category -> its tools with one-line purposes. This is
+    # what the model reads first; it then asks for a category with request_tools.
+    category_index = build_category_index(definitions, categories)
 
     # --- Shared modules: send BOTH new dict format AND legacy string format ---
     shared_sources = get_all_shared_sources(tools_dir)  # Dict with all module sources (utils, path_guard, ssrf_defense, web_interact/*)
@@ -115,13 +118,14 @@ async def _handle_tools_request(ws, user_info, server_provider):
     # verify each one before exec'ing it (fail-closed when hashes are present).
     shared_hashes = get_shared_hashes(tools_dir)
 
-    logger.info(f"[SERVER->CLIENT] Sending {len(definitions)} tool definitions (+catalog {len(tool_catalog)} chars, {len(categories)} categories) + {len(shared_sources)} shared modules + {len(config_constants)} config constants + {len(dna_data)} DNA data files + system_prompt ({len(system_prompt)} chars) + chat_prompt ({len(chat_prompt)} chars) (role={config_constants.get('CURRENT_USER_ROLE', 'N/A')}) to authenticated role={user_info.get('role') if user_info else 'unknown'}")
+    logger.info(f"[SERVER->CLIENT] Sending {len(definitions)} tool definitions (+catalog {len(tool_catalog)} chars, +category index {len(category_index)} chars, {len(categories)} categories) + {len(shared_sources)} shared modules + {len(config_constants)} config constants + {len(dna_data)} DNA data files + system_prompt ({len(system_prompt)} chars) + chat_prompt ({len(chat_prompt)} chars) (role={config_constants.get('CURRENT_USER_ROLE', 'N/A')}) to authenticated role={user_info.get('role') if user_info else 'unknown'}")
     await ws.send(json.dumps({
         "type": "tools_response",
         "definitions": definitions,
         "allowed_tools": allowed_tools,
-        "tool_categories": categories,                 # tool name -> folder (intent-gating + catalog)
+        "tool_categories": categories,                 # tool name -> folder (category discovery + catalog)
         "tool_catalog": tool_catalog,                  # compact grouped text index for the prompt
+        "tool_category_index": category_index,         # category -> tools index (discovery first step)
         "shared_utils_source": shared_utils_legacy,   # Legacy: backward compat for old clients
         "shared_sources": shared_sources,               # New: dict with ALL shared modules (incl. app.dna.* delivered from SERVER)
         "config_constants": config_constants,           # FIX (2026-01-31): constants + role for web_search etc.

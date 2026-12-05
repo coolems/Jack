@@ -65,8 +65,8 @@ def build_llama_payload(
         payload["tools"] = tools
 
     # ---- Prompt KV-cache reuse (llama.cpp only) ----
-    # With intent-gated tool schemas the per-turn prompt is no longer 63 tools every time,
-    # and the system prompt + starter-set prefix is byte-stable across turns. cache_prompt
+    # With category-discovery tool schemas the per-turn prompt is no longer 63 tools every time,
+    # and the system prompt + control-flow prefix is byte-stable across turns. cache_prompt
     # lets llama.cpp reuse the KV cache for that shared prefix, cutting repeat-turn prefill
     # latency. It never changes prompt_tokens (logical length) - it only skips recompute.
     # Sent only when the caller opts in: Strata/DeepSeek reuse this payload builder and

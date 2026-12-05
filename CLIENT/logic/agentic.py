@@ -80,16 +80,24 @@ async def agentic_mode(
     # tools enter the schema via request_tools (see react_loop._mcp_instructions_for_tools),
     # so a turn that never touches MCP pays no tokens for it.
 
-    # Tool catalog: the SERVER ships a compact grouped index (name — purpose). Appended as
-    # DATA so the model can discover every allowed tool without paying for its full JSON
-    # schema — it pulls the schema on demand with request_tools. A no-op when the SERVER
-    # shipped no catalog (legacy server / zero tools).
+    # Tool category index: the SERVER ships a compact category -> tools index. Appended as
+    # DATA so the model can discover every tool category without paying for its full JSON
+    # schema — it pulls a category's tools on demand with request_tools (after listing the
+    # categories with request_tools_categories). A no-op when the SERVER shipped no index
+    # (legacy server / zero tools).
     try:
         _orch = getattr(config, "tool_orchestrator", None)
         _catalog = _orch.get_tool_catalog() if _orch is not None else ""
         if _catalog:
             agent_system += "\n\n" + _catalog
             logger.info(f"[AGENTIC.DEBUG] +tool catalog ({len(_catalog)} chars)")
+        else:
+            # Fail loud: without the catalog the model has NO discovery data and can only
+            # guess. The orchestrator already logged the cause + attempted its fallback.
+            logger.warning(
+                "[AGENTIC.DEBUG] tool catalog EMPTY - the agent will have no category "
+                "discovery data this turn (check the SERVER tools_response)"
+            )
     except Exception as e:
         logger.debug(f"[AGENTIC.DEBUG] tool catalog unavailable (non-fatal): {e}")
 

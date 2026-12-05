@@ -27,18 +27,50 @@ def _def_name(d: Any) -> str:
     return d.get("definition", d).get("function", {}).get("name", "")
 
 
-#: The escalation escape hatch. Always present in an intent-gated starter set so the
-#: model can pull any catalogued tool's full schema on demand (see inject_tools + the
-#: react_loop request_tools intercept). A control-flow tool owned by the loop — never
-#: dispatched to ToolExecutor.
+def schemas_text(definitions: List[Dict]) -> str:
+    """Compact full-schema text for *definitions*: name, description, every parameter.
+
+    This is what the request_tools result carries, so the model sees the EXACT calling
+    contract of every tool it just loaded - no guessing from a one-line purpose. One
+    block per tool; parameters list type, required flag and description as shipped.
+    """
+    blocks: List[str] = []
+    for d in definitions:
+        func = d.get("function", d) if isinstance(d, dict) else {}
+        name = func.get("name", "")
+        if not name:
+            continue
+        lines = [f"### {name}", (func.get("description") or "").strip()]
+        params = (func.get("parameters") or {})
+        props = params.get("properties") or {}
+        required = set(params.get("required") or [])
+        if props:
+            lines.append("Parameters:")
+            for pname, pspec in props.items():
+                if not isinstance(pspec, dict):
+                    continue
+                ptype = pspec.get("type", "any")
+                req = " (required)" if pname in required else ""
+                pdesc = (pspec.get("description") or "").strip()
+                lines.append(f"- {pname} [{ptype}]{req}: {pdesc}" if pdesc
+                             else f"- {pname} [{ptype}] {req.strip()}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+#: The escalation escape hatch. Always present in the per-turn schema so the model can
+#: pull any catalogued tool's full schema on demand (see inject_tools + the react_loop
+#: request_tools intercept). A control-flow tool owned by the loop — never dispatched to
+#: ToolExecutor.
 REQUEST_TOOLS_DEFINITION = {
     "type": "function",
     "function": {
         "name": "request_tools",
         "description": (
-            "Add more tools to this turn's available schema. Call this when you need a "
-            "tool that is listed in the catalog but not available yet. Pass the exact "
-            "tool names; each tool's whole category is loaded so related tools come together."
+            "Load tools into this turn's available schema. Pass CATEGORY names from the "
+            "category index (see request_tools_categories) to load a whole category with "
+            "its tools' descriptions, or exact tool names to load single tools. Each "
+            "requested category's tools become callable immediately."
         ),
         "parameters": {
             "type": "object",
@@ -46,7 +78,7 @@ REQUEST_TOOLS_DEFINITION = {
                 "names": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Exact tool names to make available (from the catalog).",
+                    "description": "Category names or exact tool names to make available.",
                 },
             },
             "required": ["names"],
@@ -54,18 +86,23 @@ REQUEST_TOOLS_DEFINITION = {
     },
 }
 
-#: User-intent -> tool folders for the per-turn starter set. Intent names come from
-#: app.detection.detect_tool_requirement(); folders are the SERVER's on-disk tool folders
-#: (tools_response.tool_categories). Tools outside these folders are reached on demand
-#: via request_tools.
-_INTENT_CATEGORY_MAP = {
-    "web": {"web_tools", "search_tools"},
-    "browser": {"web_interact"},
-    "file": {"file_tools", "edit_tools", "search_tools", "exec_tools", "test_tools", "git_tools"},
-    "pdf": {"file_tools", "edit_tools", "exec_tools"},
-    "ocr": {"vision_tools"},
-    "calc": {"exec_tools"},
-    "time": {"time_tools"},
+#: The discovery step. Always present: the model reads the category index, decides which
+#: category it needs, then calls request_tools with that category name.
+REQUEST_TOOLS_CATEGORIES_DEFINITION = {
+    "type": "function",
+    "function": {
+        "name": "request_tools_categories",
+        "description": (
+            "List the tool categories available for this turn, each with its tools and "
+            "one-line purposes. Call this first when you need a tool you do not have yet, "
+            "then request the category you need with request_tools."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
 }
 
 #: CLIENT-local tools are never in the SERVER catalog (the SERVER does not know them).
@@ -80,7 +117,11 @@ _LOCAL_TOOL_HINTS = (
     "read_mcp_resource — list_mcp_servers returns exact requestable names. Use those schemas, "
     "not raw network calls. Prefer native job IDs and collect outputs instead of resubmitting.\n"
     "- For independent workspace reads, request grep/glob_files/read_file/list_files, then "
-    "use start_background_read and collect_background_read to overlap work."
+    "use start_background_read and collect_background_read to overlap work.\n"
+    "- Flow: request_tools_categories lists the categories; a category name in request_tools "
+    "loads that whole category; an exact tool name loads that single tool. Either way the "
+    "result carries the FULL parameter schemas of the tools loaded, so call them exactly "
+    "as documented - never guess a parameter."
 )
 
 
@@ -242,12 +283,13 @@ class RemoteToolOrchestrator:
             # Store in cache
             self._cache.set_definitions(definitions, allowed_tools)
 
-            # Tool taxonomy + catalog: the SERVER ships the per-tool folder and a compact
-            # grouped text index. The folder map drives starter_tools(); the catalog is
-            # appended to the prompt so the model can discover tools without paying for
-            # their full JSON schema.
+            # Tool taxonomy + discovery indexes: the SERVER ships the per-tool folder and
+            # the category -> tools index. The folder map drives inject_tools(); the index
+            # is appended to the prompt so the model can discover categories without
+            # paying for their full JSON schema.
             self._cache.set_categories(result.get("tool_categories", {}))
             self._cache.set_catalog(result.get("tool_catalog", ""))
+            self._cache.set_category_index(result.get("tool_category_index", ""))
 
             # FIX (2026-08-17): DNA data files from SERVER -- synced into the CLIENT's own
             # app/dna directory (NEVER working_root) so delivered app.dna.* modules read them there.
@@ -389,60 +431,38 @@ class RemoteToolOrchestrator:
         return tool_defs
 
     def get_tool_catalog(self) -> str:
-        """Compact tool index for the agent prompt (SERVER catalog + CLIENT-local hints).
+        """Category discovery index for the agent prompt (SERVER index + CLIENT-local hints).
 
-        Sync: the catalog was cached by install_from_response during lazy init, which the
-        handler's starter_tools() call has already awaited before the turn runs. Returns ''
-        when the SERVER shipped no catalog (empty tool list / legacy server)."""
-        catalog = self._cache.get_catalog()
-        return catalog + _LOCAL_TOOL_HINTS
+        Sync: the index was cached by install_from_response during lazy init, which the
+        handler's base_tools() call has already awaited before the turn runs. Returns ''
+        when the SERVER shipped no index (empty tool list / legacy server)."""
+        index = self._cache.get_category_index()
+        if not index.strip():
+            logger.warning(
+                "[TOOLS] SERVER shipped no category index - model will only see "
+                "CLIENT-local hints (legacy server or zero tools)"
+            )
+        return index + _LOCAL_TOOL_HINTS
 
-    async def starter_tools(self, api_key: str = None, tool_types: List[str] = None) -> List[Dict]:
-        """Intent-gated per-turn schema: only the folders matching the user's intent + request_tools.
+    async def base_tools(self, api_key: str = None) -> List[Dict]:
+        """The per-turn schema: ONLY the two discovery/control-flow tools.
 
-        Replaces get_ollama_tools() as the per-turn schema source. The model discovers the
-        rest via the catalog and pulls it on demand with request_tools (see inject_tools).
-        request_tools is ALWAYS present so escalation never depends on a schema the model
-        does not already have.
-        """
+        No tool schemas are sent up front. The model reads the category index in the
+        prompt, calls request_tools_categories to see the categories, then request_tools
+        with a category name to load that category's tools with their descriptions."""
         await self._ensure_initialized()
-
-        folders = set()
-        for t in (tool_types or []):
-            folders.update(_INTENT_CATEGORY_MAP.get(t, ()))
-
-        categories = self._cache.get_categories()
-        allowed = self._cache.get_allowed_tools()
-        defs = self._cache.get_definitions()
-
-        out: List[Dict] = []
-        for d in defs:
-            name = _def_name(d)
-            if allowed is not None and name not in allowed:
-                continue
-            if categories.get(name) in folders:
-                out.append(d["definition"] if "definition" in d else d)
-
-        out.extend(d for d in await self.local_definitions(api_key) if _def_name(d) == "list_mcp_servers")
-        # request_tools always rides along (the escalation escape hatch).
-        if any(_def_name(d) in READ_TOOLS for d in out):
-            out.extend([START, COLLECT])
-        out.append(REQUEST_TOOLS_DEFINITION)
-
-        logger.info(
-            f"starter_tools: intent={list(tool_types or [])} -> {len(out)} tool(s) "
-            f"({sorted(_def_name(d) for d in out)})"
-        )
-        return out
+        return [REQUEST_TOOLS_CATEGORIES_DEFINITION, REQUEST_TOOLS_DEFINITION]
 
     async def inject_tools(self, current_schema: List[Dict], names: List[str],
                            api_key: str = None) -> List[Dict]:
-        """Grow the schema to include the requested tools + their whole folder families.
+        """Grow the schema to include the requested categories / tools + their folder families.
 
-        Resolves each requested name against the cached remote definitions (adding the
-        tool's entire folder so one request pulls the neighbourhood) and the CLIENT-local
-        seams. Returns the new complete schema (remote + local + request_tools). Idempotent:
-        tools already present and request_tools are kept, never duplicated.
+        Resolves each requested name against the cached remote definitions: a CATEGORY name
+        loads that whole folder (every tool of the category, with its description), an exact
+        tool name loads that tool plus its folder family. CLIENT-local seams are resolved by
+        exact name. Returns the new complete schema (remote + local + the two control-flow
+        tools). Idempotent: tools already present and the control-flow tools are kept, never
+        duplicated.
         """
         await self._ensure_initialized()
 
@@ -493,6 +513,7 @@ class RemoteToolOrchestrator:
             _add(START)
             _add(COLLECT)
         _add(REQUEST_TOOLS_DEFINITION)
+        _add(REQUEST_TOOLS_CATEGORIES_DEFINITION)
 
         added = sorted(seen - existing)
         logger.info(

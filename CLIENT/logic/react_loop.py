@@ -1129,7 +1129,10 @@ async def run_react_loop(
                     _fn = (tc.get("function") or {}).get("name", "") if isinstance(tc, dict) else ""
                     if _fn not in schema:
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
-                                         "content": "Not executed: request the exact tool schema first."})
+                                         "content": (f"Not executed: '{_fn}' is not in this turn's schema. "
+                                                     "Call request_tools with its exact name (or its category "
+                                                     "name from request_tools_categories) to load its full "
+                                                     "schema, then re-issue the call.")})
                         continue
                     if _fn in ("start_background_read", "collect_background_read"):
                         args = tc["function"].get("arguments", {})
@@ -1139,6 +1142,13 @@ async def run_react_loop(
                         except Exception as exc:
                             content = f"Background read failed: {str(exc)[:500]}"
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": content})
+                        continue
+                    if _fn == "request_tools_categories":
+                        _new_schema = await _handle_request_tools_categories_call(tc, config, messages)
+                        if _new_schema is not None:
+                            _tools_for_est = _new_schema
+                            est_tools_tokens = await _schema_token_cost(config, _new_schema)
+                            schema = _schema_by_name(config)
                         continue
                     if _fn == "request_tools":
                         _new_schema = await _handle_request_tools_call(tc, config, messages)
@@ -1450,7 +1460,7 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     remote_names = _names(remote)
     # GATED (2026-11-20): local tools enter the schema only via request_tools. Refresh
     # (re-decide role) the local tools ALREADY present; never auto-add a brand-new local
-    # tool, or the intent-gated starter set would regrow to "everything" on iteration 1.
+    # tool, or category discovery would collapse back to "everything" on iteration 1.
     new = remote + [d for d in local if _name_of(d) in old_names and _name_of(d) not in remote_names]
 
     new_names = _names(new)
@@ -1485,6 +1495,36 @@ def _mcp_instructions_for_tools(config: Any, tool_names: List[str]) -> str:
         return ""
 
 
+async def _handle_request_tools_categories_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
+    """Intercept a request_tools_categories call: return the category index, never dispatch.
+
+    The discovery step of the category-based flow: the model asks which tool categories
+    exist, gets the SERVER-shipped category -> tools index as the tool result, and then
+    calls request_tools with the category it needs. The schema is unchanged (the two
+    control-flow tools are already in it), so None is returned.
+    """
+    tool_id = tc.get("id", "")
+    orch = getattr(config, "tool_orchestrator", None)
+    if orch is None:
+        messages.append({"role": "tool", "content": "Error: request_tools unavailable (no tool orchestrator).",
+                         "tool_call_id": tool_id})
+        return None
+    try:
+        content = orch.get_tool_catalog().strip()
+        if not content:
+            logger.warning(
+                "[AGENTIC.DEBUG] react_loop - request_tools_categories returned EMPTY "
+                "(SERVER shipped no tool_category_index)"
+            )
+            content = "No tool categories available."
+    except Exception as e:
+        logger.error(f"[AGENTIC.DEBUG] react_loop - request_tools_categories failed: {e}")
+        content = f"Error listing categories: {e}"
+    messages.append({"role": "tool", "content": content, "tool_call_id": tool_id})
+    logger.info(f"[AGENTIC.DEBUG] react_loop - request_tools_categories -> {len(content)} chars of category index")
+    return None
+
+
 async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
     """Intercept a request_tools call: grow the schema, never dispatch to ToolExecutor.
 
@@ -1504,7 +1544,7 @@ async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]
     names = args.get("names") if isinstance(args, dict) else []
     if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n.strip() for n in names):
         messages.append({"role": "tool", "tool_call_id": tool_id,
-                         "content": input_error("request_tools", "names must be a non-empty array of catalog names")})
+                         "content": input_error("request_tools", "names must be a non-empty array of category or tool names")})
         return None
 
     orch = getattr(config, "tool_orchestrator", None)
@@ -1523,13 +1563,20 @@ async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]
             current, names, api_key=getattr(config, "api_key", None),
         )
         config.ollama_tools = new_schema
-        added = sorted(_name_of(d) for d in new_schema if _name_of(d) not in current_names)
+        added_defs = [d for d in new_schema if _name_of(d) not in current_names]
+        added = sorted(_name_of(d) for d in added_defs)
         available = {_name_of(d) for d in new_schema}
-        content = f"Added tools: {added}. Requested names now callable: {sorted(set(names) & available)}."
+        content = f"Loaded {len(added)} tool(s): {added}. They are callable now."
         other = sorted(set(names) - available)
         if other:
-            content += (f" Not callable by these names: {other} (category names are not functions). "
-                        "For MCP call list_mcp_servers and request its exact requestable_tools names.")
+            content += (f" Unknown names: {other}. "
+                        "Call request_tools_categories to see the exact category and tool names.")
+        # The full calling contract of every tool that just entered the schema: the model
+        # must never guess parameters from a one-line purpose.
+        from tools.remote_tools.orchestrator import schemas_text as _schemas_text
+        _schemas = _schemas_text(added_defs)
+        if _schemas:
+            content += "\n\nFull schemas of the loaded tools:\n" + _schemas
         # MCP notes are lazy like the schemas: surface a server's own usage instructions
         # only now that its tools were actually pulled into this turn's schema.
         _mcp_notes = _mcp_instructions_for_tools(config, added)

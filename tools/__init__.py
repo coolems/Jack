@@ -20,9 +20,10 @@ _current_dir = os.path.dirname(os.path.abspath(__file__))
 # 'tools' namespace package instead of executing tools/__init__.py, and the
 # shared-source list ships utils.py itself.
 from .utils import EXCLUDED_FOLDERS
-# NOTE: tool detection lives on the CLIENT side only (CLIENT/app/detection.py).
-# The old server-side tools/tool_detection.py was removed as dead code (2026-08-23):
-# nothing in the SERVER imported it and it duplicated the client copy.
+# NOTE: tool discovery is category-based and lives on the CLIENT side only: the SERVER
+# ships the category index (tool_scanner/catalog.py) and the CLIENT's model pulls the
+# categories/tools it needs with request_tools / request_tools_categories. The old
+# regex-based intent detection was removed entirely (2026-12-05).
 
 
 # ===== COMPLETELY DYNAMIC TOOL DISCOVERY =====

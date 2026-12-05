@@ -72,6 +72,52 @@ def test_allowlist_and_uncategorized_lookup():
     asyncio.run(scenario())
 
 
+def test_category_discovery_flow():
+    """Category-based discovery: base schema carries only the two control-flow tools,
+    request_tools with a CATEGORY name loads that whole category, and the loaded tools
+    carry their FULL parameter schemas (schemas_text) so the model never guesses."""
+    from CLIENT.tools.remote_tools.orchestrator import RemoteToolOrchestrator, schemas_text
+
+    async def scenario():
+        orch = RemoteToolOrchestrator()
+        orch._initialized = True
+        orch.local_definitions = AsyncMock(return_value=[])
+        defs = [
+            {"definition": {"type": "function", "function": {"name": "read_file"}}},
+            {"definition": {"type": "function", "function": {"name": "grep"}}},
+            {"definition": {"type": "function", "function": {"name": "write_file"}}},
+        ]
+        orch._cache.set_definitions(defs, ["read_file", "grep", "write_file"])
+        orch._cache.set_categories({"read_file": "file_tools", "grep": "search_tools",
+                                    "write_file": "file_tools"})
+
+        base = await orch.base_tools()
+        assert {d["function"]["name"] for d in base} == {"request_tools", "request_tools_categories"}
+
+        grown = await orch.inject_tools(base, ["file_tools"])
+        names = {d["function"]["name"] for d in grown}
+        assert {"read_file", "write_file", "request_tools", "request_tools_categories"} <= names
+        assert "grep" not in names
+
+        # The request_tools result must carry the full calling contract of the loaded
+        # tools: name, description and every parameter with type/required/description.
+        loaded = [d for d in grown if d["function"]["name"] in ("read_file", "write_file")]
+        text = schemas_text(loaded)
+        assert "### read_file" in text and "### write_file" in text
+        assert "grep" not in text  # only the LOADED tools are described
+
+        full = {"type": "function", "function": {
+            "name": "demo_tool", "description": "Does a thing.",
+            "parameters": {"type": "object", "properties": {
+                "alpha": {"type": "string", "description": "First thing."},
+                "beta": {"type": "integer"}}, "required": ["alpha"]}}}
+        t = schemas_text([full])
+        assert "### demo_tool" in t and "Does a thing." in t
+        assert "- alpha [string] (required): First thing." in t
+        assert "- beta [integer]" in t
+    asyncio.run(scenario())
+
+
 def test_concurrent_mcp_context_and_role_filtered_discovery(monkeypatch):
     from CLIENT.tools import mcp_local
     from app.mcp.config import McpServerConfig

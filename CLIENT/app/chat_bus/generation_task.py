@@ -153,7 +153,6 @@ async def run_generation_turn(channel, channel_ws: ChannelWebSocket, *, db_path:
     image_paths = prepared["image_paths"]
     file_contents = prepared["file_contents"]
     media_files = prepared["media_files"]
-    requires_tools = prepared["requires_tools"]
     ollama_tools = prepared["ollama_tools"]
     system_prompt = prepared["system_prompt"]
     user_msg = prepared["user_msg"]
@@ -385,7 +384,7 @@ async def run_generation_turn(channel, channel_ws: ChannelWebSocket, *, db_path:
                 pass  # dead channel — the frame is buffered or dropped, never fatal
 
         # --- search suggestion for plain (non-tool) queries, same as the old handler ---
-        if not requires_tools and not agent_mode:
+        if not agent_mode:
             try:
                 await send_search_web_suggestion(sink, user_msg, "Search same question on internet")
             except Exception as ws_err:

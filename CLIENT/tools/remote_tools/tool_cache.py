@@ -35,6 +35,7 @@ class ToolCache:
         self._allowed_tools: Optional[List[str]] = None
         self._categories: Dict[str, str] = {}  # tool name -> on-disk folder
         self._catalog: str = ""                 # compact grouped text index for the prompt
+        self._category_index: str = ""          # category -> tools discovery index
         self._source_code: Dict[str, str] = {}
         self._shared_deps: Dict[str, Dict[str, str]] = {}  # tool_name -> {dep_name: source}
         self._compiled: Dict[str, Any] = {}  # name -> callable function
@@ -96,6 +97,17 @@ class ToolCache:
     def get_catalog(self) -> str:
         """Compact grouped tool index from the SERVER ('' when not delivered)."""
         return self._catalog
+
+
+    def set_category_index(self, index: str):
+        """Store the SERVER-shipped category discovery index (category -> tools)."""
+        self._category_index = index or ""
+        logger.info(f"Cache: category index stored ({len(self._category_index)} chars)")
+
+
+    def get_category_index(self) -> str:
+        """Category discovery index from the SERVER ('' when not delivered)."""
+        return self._category_index
 
 
 
@@ -285,6 +297,7 @@ class ToolCache:
 
         self._categories.clear()
         self._catalog = ""
+        self._category_index = ""
 
         self._source_code.clear()
 
@@ -314,6 +327,7 @@ class ToolCache:
             "allowed_tools": self._allowed_tools,
             "categories": len(self._categories),
             "catalog_chars": len(self._catalog),
+            "category_index_chars": len(self._category_index),
 
             "shared_modules": list(k for k, v in self._shared_sources.items() if v),
             "manifest_entries": len(self._manifests),

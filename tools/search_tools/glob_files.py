@@ -25,7 +25,7 @@ __tool_description__ = {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Directory to search (recursive); '' = whole working_root.",
+                    "description": "Dir relative and only in working_root; never inside pattern.",
                     "default": ""
                 },
                 "include_ignored": {

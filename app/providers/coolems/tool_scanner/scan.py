@@ -31,7 +31,7 @@ def scan_tool_definitions(tools_dir):
 
     Returns (definitions, allowed_tools, categories) where categories maps each tool
     name to its on-disk folder. The folder was already known in the walk loop and is
-    what powers the CLIENT's intent-gated starter sets + the catalog grouping."""
+    what powers the CLIENT's category discovery flow + the catalog grouping."""
 
     definitions = []
 
