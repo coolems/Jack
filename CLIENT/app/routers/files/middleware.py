@@ -139,6 +139,11 @@ def _safe_relative_path(base: str, rel: str):
     Uses realpath to resolve symlinks and .. sequences before the containment check.
     Returns None if the resolved path escapes *base* - and records the attempt, because a
     relative path that leaves the workspace folder is never a legitimate request.
+
+    An empty (or whitespace-only) *rel* returns *base* itself, not None: that is intentional
+    for listings and root uploads. Destructive endpoints (delete, move, rename) must
+    additionally check ``_is_working_root_base()`` to refuse a target that resolves to the
+    workspace root - containment alone includes the base.
     """
     if not rel:
         return base

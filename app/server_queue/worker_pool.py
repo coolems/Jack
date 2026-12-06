@@ -234,6 +234,7 @@ class WorkerPool:
                 model=req.model, messages=req.messages, temperature=req.temperature,
                 enable_thinking=req.enable_thinking, conv_id=req.conv_id, tools=req.tools,
                 stop_event=req.stop_event, context_window=req.context_window,
+                user_info=req.user_info,
             )
             if not delivered and req.is_cancelled():
                 await self._send(req.sink, {"type": "cancelled", "req_id": req.req_id})

@@ -107,6 +107,11 @@ def test_shared_copies_are_byte_identical():
 
 def _protocol_version(rel):
     """Read the PROTOCOL_VERSION literal from a config module without importing it."""
+    return _int_config_literal(rel, "PROTOCOL_VERSION")
+
+
+def _int_config_literal(rel, name):
+    """Read an int-literal module-level constant from a config file without importing it."""
     tree = ast.parse(_read_bytes(rel).decode("utf-8"))
     for node in tree.body:
         target_ids = []
@@ -114,12 +119,12 @@ def _protocol_version(rel):
             target_ids = [getattr(node.target, "id", None)]
         elif isinstance(node, ast.Assign):
             target_ids = [getattr(t, "id", None) for t in node.targets]
-        if "PROTOCOL_VERSION" in target_ids:
+        if name in target_ids:
             value = node.value
             if isinstance(value, ast.Constant) and isinstance(value.value, int):
                 return value.value
-            raise AssertionError(f"{rel}: PROTOCOL_VERSION is not an int literal")
-    raise AssertionError(f"{rel}: PROTOCOL_VERSION not defined at module level")
+            raise AssertionError(f"{rel}: {name} is not an int literal")
+    raise AssertionError(f"{rel}: {name} not defined at module level")
 
 
 def test_protocol_version_parity():
@@ -133,12 +138,31 @@ def test_protocol_version_parity():
         )
 
 
+def test_ocr_server_port_parity():
+    """SERVER LLAMA_OCR_SERVER_PORT and CLIENT OCR_SERVER_PORT must stay equal.
+
+    The two OCR llama-servers run on DIFFERENT machines (CLIENT loopback vs SERVER),
+    so this is a documentation/consistency contract, not a functional requirement -
+    but the fleet documents ONE side port for the dedicated OCR instance, and a
+    silent divergence would make that documentation wrong.
+    """
+    server_port = _int_config_literal("config/config.py", "LLAMA_OCR_SERVER_PORT")
+    client_port = _int_config_literal("CLIENT/client_config/config.py", "OCR_SERVER_PORT")
+    if server_port != client_port:
+        raise AssertionError(
+            "OCR server port mismatch - edit both config files together "
+            "(SERVER LLAMA_OCR_SERVER_PORT / CLIENT OCR_SERVER_PORT): "
+            f"SERVER={server_port}, CLIENT={client_port}"
+        )
+
+
 if __name__ == "__main__":
     for fn in (
         test_shared_copies_exist,
         test_role_split_copies_exist,
         test_shared_copies_are_byte_identical,
         test_protocol_version_parity,
+        test_ocr_server_port_parity,
     ):
         fn()
     print("shared SERVER/CLIENT copy checks passed")

@@ -24,12 +24,14 @@ import time
 import urllib.error
 import urllib.request
 
+from client_config import OCR_SERVER_PORT
+
 from .ocr_files import client_llama_root
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsClient.OCRLocal")
 
-# ---- local OCR config (client-side; mirrors the SERVER's dedicated OCR instance) ----
-OCR_SERVER_PORT = 5010
+# ---- local OCR config (client-side; the port is the SERVER's LLAMA_OCR_SERVER_PORT
+# mirrored through client_config - change it there, not here) ----
 OCR_CTX_SIZE = 32768
 OCR_MAX_TOKENS = 2048
 OCR_TIMEOUT = 240            # image encoding can take ~2 min on CPU

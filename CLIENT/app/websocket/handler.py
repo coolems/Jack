@@ -235,7 +235,8 @@ def create_websocket_handler(
         model = payload.model or await asyncio.to_thread(_conversation_model, cid) or model_name
         # The SERVER delivers the finished prompt (identity + tool contract); a
         # per-request override from the client wins if one is actually sent.
-        system_prompt = payload.system_prompt or get_system_prompt()
+        # The delivered default is picked per turn below (chat vs tool prompt).
+        system_prompt = payload.system_prompt or ""
         agent_mode = payload.agent_mode
         media_files = payload.media_files
         # Engine config lives in <CLIENT>/client_config/search_engines.json (single source of
@@ -335,7 +336,7 @@ def create_websocket_handler(
                 logger.info(f"[ROLE] Role '{role}' has NO tools available (agent mode may not work)")
 
         # --- Prompt for this turn (SERVER-delivered text, nothing composed here) ---
-        # Tools available -> the full delivered prompt (identity + tool contract).
+        # Tools available -> the delivered tool prompt (identity + tool contract).
         # No tools -> the delivered plain-chat prompt (identity only), so a normal
         # chat never pays for the tool contract. A per-request override wins.
         turn_prompt = system_prompt or (get_system_prompt() if ollama_tools else get_chat_prompt())

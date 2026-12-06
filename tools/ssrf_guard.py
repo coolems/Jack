@@ -352,24 +352,24 @@ def _ip_class_label(ip_obj) -> str:
     if isinstance(ip_obj, ipaddress.IPv4Address):
         if ip_obj.is_loopback:
             return "loopback"
-        for label, net in (("link-local (cloud metadata range)", _BLOCKED_NETWORKS_V4[5]),   # 169.254/16
-                           ("current-network address", _BLOCKED_NETWORKS_V4[1]),              # 0.0.0.0/8
+        for label, net in (("link-local (cloud metadata range)", ipaddress.IPv4Network('169.254.0.0/16')),
+                           ("current-network address", ipaddress.IPv4Network('0.0.0.0/8')),
                            ("private LAN", ipaddress.IPv4Network('10.0.0.0/8')),
                            ("private LAN", ipaddress.IPv4Network('172.16.0.0/12')),
                            ("private LAN", ipaddress.IPv4Network('192.168.0.0/16')),
-                           ("carrier-grade NAT", _BLOCKED_NETWORKS_V4[6]),                    # 100.64/10
-                           ("benchmark-testing range", _BLOCKED_NETWORKS_V4[7]),             # 198.18/15
-                           ("multicast", _BLOCKED_NETWORKS_V4[8]),                            # 224/4
-                           ("reserved", _BLOCKED_NETWORKS_V4[9])):                            # 240/4
+                           ("carrier-grade NAT", ipaddress.IPv4Network('100.64.0.0/10')),
+                           ("benchmark-testing range", ipaddress.IPv4Network('198.18.0.0/15')),
+                           ("multicast", ipaddress.IPv4Network('224.0.0.0/4')),
+                           ("reserved", ipaddress.IPv4Network('240.0.0.0/4'))):
             if ip_obj in net:
                 return label
         return "blocked range"
     # IPv6
     if ip_obj.is_loopback or ip_obj == ipaddress.IPv6Address("::"):
         return "loopback/unspecified"
-    for label, net in (("unique-local (private) IPv6", _BLOCKED_NETWORKS_V6[2]),   # fc00::/7
-                       ("link-local IPv6", _BLOCKED_NETWORKS_V6[3]),                # fe80::/10
-                       ("multicast IPv6", _BLOCKED_NETWORKS_V6[4])):                # ff00::/8
+    for label, net in (("unique-local (private) IPv6", ipaddress.IPv6Network('fc00::/7')),
+                       ("link-local IPv6", ipaddress.IPv6Network('fe80::/10')),
+                       ("multicast IPv6", ipaddress.IPv6Network('ff00::/8'))):
         if ip_obj in net:
             return label
     return "blocked range"

@@ -99,8 +99,9 @@ class FleetStatusHub:
     def _allowed(self, server_provider, user_info, catalog):
         try:
             return server_provider._auth_gateway.get_allowed_models(user_info, catalog)
-        except Exception:
-            return catalog
+        except Exception as e:
+            logger.warning("[FLEET-STATUS] profile filter failed (%s) - sending no models", e)
+            return []
 
     async def _safe_send(self, ws, frame) -> None:
         try:

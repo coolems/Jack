@@ -30,6 +30,15 @@ DEFAULT_ROLE_NO_KEY: str = "user"
 CLIENT_UI_PORT: int = 8000
 
 
+# --- Client-local OCR llama-server port ---
+# Side port the CLIENT's dedicated local OCR llama-server binds to (127.0.0.1 only).
+# Mirror of SERVER config/config.py LLAMA_OCR_SERVER_PORT - change ONE, change the
+# other. The two servers run on DIFFERENT machines (CLIENT loopback vs SERVER), so
+# this is a documentation/consistency contract, enforced by the parity test in
+# tools/test_tools/test_shared_copies_identical.py.
+OCR_SERVER_PORT: int = 5010
+
+
 # --- Proxy Header Trust ---
 # When True, X-Forwarded-For may override the socket address as the client identity
 # (conversations.ip_address = workspace owner). The header is client-controlled, so it

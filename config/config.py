@@ -643,9 +643,9 @@ def get_llama_server_instances() -> list["LlamaServerInstance"]:
 
     if not instances:
         _logger.warning(
-            "[CONFIG] llama_servers.json has no valid entries - using the default local instance 127.0.0.1:%d "
+            "[CONFIG] %s has no valid entries - using the default local instance 127.0.0.1:%d "
             "(the file is kept; add a {name, host, port, concurrency} entry to configure more instances)",
-            LLAMA_SERVER_PORT,
+            path, LLAMA_SERVER_PORT,
         )
         return [_default_local_instance()]
 

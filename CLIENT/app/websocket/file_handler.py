@@ -124,7 +124,9 @@ def process_media_files(
                     failed_images.append(filename)
 
             elif is_text_file(filename):
-                content = read_text_file(filepath)
+                # sanitize=True: this content goes into the model prompt and the chat
+                # bubble display only - control chars there are noise, not data.
+                content = read_text_file(filepath, sanitize=True)
                 file_contents.append({
                     "filename": filename,
                     "content": content,

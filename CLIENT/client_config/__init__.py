@@ -22,6 +22,10 @@ from .config import (
     # mirror of SERVER config/config.py CLIENT_UI_PORT - change both together) ---
     CLIENT_UI_PORT,
 
+    # --- Client-local OCR llama-server port (mirror of SERVER
+    # config/config.py LLAMA_OCR_SERVER_PORT - change both together) ---
+    OCR_SERVER_PORT,
+
     # --- Proxy Header Trust ---
     TRUST_PROXY_HEADERS,
 

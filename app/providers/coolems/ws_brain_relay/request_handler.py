@@ -105,6 +105,7 @@ async def _handle_relay_request(ws, server_provider, msg, client_relay_convs):
         tools=_filter_tools_by_profile(server_provider, _client_user_info,
                                        msg.get("tools") if msg.get("tools") else None),
         stop_event=_stop_ev,
+        user_info=_client_user_info,
     )
 
     _reg = get_registry()

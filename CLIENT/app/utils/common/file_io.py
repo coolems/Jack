@@ -204,11 +204,28 @@ def read_docx_as_text(filepath: str, max_size: int = MAX_TEXT_CONTENT_SIZE) -> s
     return "\n".join(lines)
 
 
-def read_text_file(filepath: str, max_size: int = MAX_TEXT_CONTENT_SIZE) -> str:
+def _sanitize_for_display(text: str) -> str:
+    """Drop control characters that have no display meaning (keep \\n, \\r, \\t).
+
+    Used ONLY for display/prompt consumers. Never apply it to content that can be
+    saved back to disk - it would permanently strip legitimate control characters
+    (form feeds, ESC, ...) from the file.
+    """
+    return "".join(c for c in text if ord(c) >= 32 or c in "\n\r\t")
+
+
+def read_text_file(filepath: str, max_size: int = MAX_TEXT_CONTENT_SIZE,
+                   sanitize: bool = False) -> str:
     """Read text file with encoding detection.
 
     Tries multiple encodings (UTF-8 first), then falls back to a binary decode with
     ``errors='ignore'`` when every named encoding fails.
+
+    Args:
+        sanitize: when True, control characters (except \\n, \\r, \\t) are removed for
+            display/prompt use. Default False returns the content losslessly, so a
+            read -> save round-trip (preview edit, compare view) never drops
+            legitimate control characters from the file.
 
     Raises:
         Exception: any error raised while reading is re-raised.
@@ -223,14 +240,15 @@ def read_text_file(filepath: str, max_size: int = MAX_TEXT_CONTENT_SIZE) -> str:
             try:
                 with open(filepath, "r", encoding=enc) as f:
                     content = f.read(max_size)
-                return "".join(c for c in content if ord(c) >= 32 or c in "\n\r\t")
+                return _sanitize_for_display(content) if sanitize else content
             except (UnicodeDecodeError, UnicodeError):
                 continue
 
         # Fallback: read as binary and decode with ignore
         with open(filepath, "rb") as f:
             content = f.read(max_size)
-        return content.decode("utf-8", errors="ignore")
+        decoded = content.decode("utf-8", errors="ignore")
+        return _sanitize_for_display(decoded) if sanitize else decoded
     except Exception as e:
         logger.error("Failed to read file %s: %s", filepath, e)
         raise

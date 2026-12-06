@@ -124,6 +124,7 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                     tools=_filter_tools_by_profile(server_provider, user_info,
                                                    msg.get("tools") if msg.get("tools") else None),
                     stop_event=server_stop_event,
+                    user_info=user_info,
                 )
 
                 # (2026-10 fleet) "bad luck, dude" path: no node serves this model at all.
@@ -282,7 +283,7 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                 # (2026-08-23 revive) LEGACY path: OCR on the SERVER. Kept for older clients
                 # that predate CLIENT-local OCR; the CLIENT now runs its own llama instance.
                 logger.info(f"[SERVER<-CLIENT] OCR request via Direct WS from {peer}: models={msg.get('ocr_models')}")
-                await _handle_ocr_request(ws, msg, server_provider)
+                await _handle_ocr_request(ws, msg, server_provider, user_info)
 
             elif t == "ocr_provision_request":
                 logger.info(f"[SERVER<-CLIENT] OCR provision request via Direct WS from {peer}")

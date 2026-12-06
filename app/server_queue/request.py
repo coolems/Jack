@@ -24,6 +24,10 @@ class ChatRequest:
 
     owner_key: str
     sink: Any  # FrameSink (kept untyped to avoid a circular import at module load)
+    # Profile of the submitting client (None tolerated for legacy direct calls). Threaded
+    # into run_chat_core so client-facing frames (e.g. the outage-frame model catalog)
+    # stay role-filtered exactly like the inline WS paths are.
+    user_info: Optional[dict] = None
     model: str = ""
     messages: list = field(default_factory=list)
     temperature: float = 0.7

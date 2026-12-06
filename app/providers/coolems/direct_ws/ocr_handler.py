@@ -5,12 +5,15 @@ import os
 
 from .log import logger
 
-async def _handle_ocr_request(ws, msg, server_provider):
+async def _handle_ocr_request(ws, msg, server_provider, user_info=None):
     """Handle ocr_request from a Direct WS client.
 
     Protocol:
         CLIENT -> {"type": "ocr_request", "image_base64": <b64>, "ocr_models": [names]}
         SERVER -> {"type": "ocr_response", "req_id": ..., "success": bool, "text": str}
+
+    Gated by profile (same as the provision path): only a role with a non-empty
+    'ocr_model' may run SERVER-side OCR. Fail-closed (None or not allowed -> refused).
 
     Runs on the SERVER where the local LlamaProvider can POST to llama-server with the
     model-specific exact call format (see app/providers/llama/ocr.py - the prompt must
@@ -19,6 +22,21 @@ async def _handle_ocr_request(ws, msg, server_provider):
     req_id = msg.get("req_id")
     image_base64 = msg.get("image_base64", "")
     ocr_models = list(msg.get("ocr_models") or [])
+
+    # (2026-11 review fix) Profile gate - mirrors the provision path (ocr_files_handler).
+    # Without it any authenticated client could burn SERVER GPU on the legacy OCR frame.
+    from app.auth_gateway.model_resolver import is_ocr_allowed
+
+    if not is_ocr_allowed(user_info):
+        role = (user_info or {}).get("role", "unknown")
+        logger.warning("[SERVER] OCR request DENIED for role=%s (no 'ocr_model' rights)", role)
+        await ws.send(json.dumps({
+            "type": "ocr_response",
+            "req_id": req_id,
+            "success": False,
+            "text": f"ERROR: OCR is not allowed for role '{role}'."
+        }))
+        return
 
     # (2026-08-26) Tolerate clients that send no/unknown model names: resolve the
     # OCR model basenames from profiles.json at request time. The name only matters

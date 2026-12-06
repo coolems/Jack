@@ -181,6 +181,9 @@ def register_read_endpoints(router: APIRouter):
                     "content": read_docx_as_text(safe_path),
                     "extracted": True,
                 }
+            # Lossless read: the preview Edit button saves this content back via
+            # POST /api/file-content, so stripping control chars here would
+            # permanently drop them from the file on save.
             content = read_text_file(safe_path)
             return {"content": content}
         except HTTPException:
@@ -215,6 +218,8 @@ def register_read_endpoints(router: APIRouter):
                 if os.path.splitext(safe_path)[1].lower() == ".docx":
                     content = read_docx_as_text(safe_path)
                 else:
+                    # Lossless read: DiffView's Save posts this content back, so
+                    # control chars must survive the compare round-trip.
                     content = read_text_file(safe_path)
                 return safe_path, size, raw, content
 

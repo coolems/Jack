@@ -205,16 +205,20 @@ class CoolemsServerProvider(BaseProvider):
         local = self._get_local_provider()
         ok = await local.start_server()
 
+        healthy = False
         for i in range(10):
             healthy, _, models = await local.health_check(force=True)
             if healthy:
                 logger.info(f"[SERVER] LLM healthy with {len(models)} model(s)")
                 break
             await asyncio.sleep(2 ** min(i, 3))
-        else:
+        if not healthy:
             logger.warning("[SERVER] LLM not healthy within timeout")
 
-        return ok
+        # Report the ACTUAL readiness: spawn success alone is not enough - if the
+        # health loop never saw a healthy backend, callers must know (they treat
+        # True as "ready").
+        return ok and healthy
 
     async def _ensure_dynamic_backend_healthy(self) -> bool:
         """Build the mixed llama+strata+deepseek+openai registry and wait for one healthy node.
