@@ -4,7 +4,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-from tools.test_tools._client_imports import client_app_scope
+# Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
+from tools.test_tools._client_imports import client_app_scope  # noqa: F401
 
 
 def test_midrun_question_does_not_force_an_extra_provider_call(monkeypatch):

@@ -62,16 +62,15 @@ if errorlevel 1 (
     python -m playwright install chromium
 )
 
-REM --- Kill any stale process on port 8000 before starting ---
-REM (2026-12 fast-boot) the settle delay only runs when something was ACTUALLY killed;
-REM a clean start no longer pays a fixed timeout /t 2.
-set KILLED_SOMETHING=0
-for /f "tokens=5" %%a in ('netstat -ano ^| findstr :8000 ^| findstr LISTENING') do (
-    echo [CLEANUP] Killing old process PID %%a on port 8000...
-    taskkill /PID %%a /F >nul 2>&1
-    set KILLED_SOMETHING=1
-)
-if %KILLED_SOMETHING%==1 timeout /t 2 /nobreak >nul
+REM --- Stale-process cleanup is delegated to Python (code review L6 fix) ---
+REM This launcher used to kill port occupants itself with
+REM   netstat -ano | findstr :8000 | findstr LISTENING
+REM which had two bugs: it ignored CLIENT_UI_PORT (configurable in client_config/config.py
+REM and overridable per launch via --port N / port=N), and ":8000" also substring-matched
+REM ports like 80000. The real work now lives in ONE place: entry/port_manager.py
+REM ensure_port_free(), called by code_client.py just before uvicorn binds. It matches the
+REM port as an exact FIELD (never a substring), checks TCP/TCP6 + LISTENING, retries, and
+REM verifies the socket actually freed up. No batch-side duplicate remains.
 
 REM --- Start the client application ---
 python code_client.py %*

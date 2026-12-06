@@ -26,7 +26,6 @@ import os
 import sys
 from types import ModuleType
 
-import pytest
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO_ROOT not in sys.path:

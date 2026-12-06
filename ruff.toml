@@ -5,11 +5,23 @@
 #   venv\Scripts\ruff.exe check --select F .      # ad-hoc wider probe, config still applied
 #   venv\Scripts\ruff.exe check --fix <one file>  # fix ONE file, then read `git diff`
 #
-# SCOPE POLICY (deliberate, Phase 1)
+# SCOPE POLICY (deliberate)
 #   Only rules that find DEFECTS are selected. Style/typing/import-order rules
 #   (UP006, UP045, I001, BLE001, S110, ...) exist in this repo in bulk - 2,898
 #   findings on default rules - and each is a separate, reviewable commit later.
-#   Widening the list is Phase 2; do not "fix" the noise blindly.
+#   Widening the list beyond defect-finders stays Phase 2+; do not "fix" the noise
+#   blindly.
+#
+# IMPORT HYGIENE IS NOT Phase 2 - it landed with the defect set (see [lint].select):
+#   F401 was cleaned file-by-file first (18 real dead imports removed), then enabled.
+#   The only remaining allowance is the re-export facades listed under
+#   [lint.per-file-ignores] below, where "unused" would be false by design.
+#
+# HOW TO KEEP IT CLEAN
+#   A new unused import fails `venv\Scripts\ruff.exe check .` immediately. Two correct
+#   responses: delete it, or - for an import that exists purely for its side effect or as
+#   an autouse pytest fixture - mark it `# noqa: F401` WITH a one-line reason. Do not add
+#   new entries to [lint.per-file-ignores]; that table is for structural exceptions only.
 #
 # DO NOT run `ruff format` on this repo yet: a dry run showed 304 files would be
 # rewritten (~1 MB diff), including the SERVER/CLIENT byte-identity pairs that
@@ -51,12 +63,17 @@ select = [
     "F811",   # redefinition of a live binding (dead/duplicate import or assignment)
     "F601",   # repeated key in a dict literal (silently drops a value)
     "F841",   # local assigned but never used (usually a dropped computation)
+    "F401",   # unused import -> dead code that hides real dependencies (Phase 2 closed)
     "B006",   # mutable default argument
 ]
 
 [lint.per-file-ignores]
 # Re-export facades: these imports ARE the public API, "unused" here is a lie.
-# Kept for when F401 joins the rule set in Phase 2.
+# Measured when F401 was enabled: dropping this entry surfaces 226 findings across
+# __init__.py files, of which the vast majority are genuine package facades
+# (CLIENT/client_config/__init__.py re-exports ~40 config names, CLIENT/app/utils/__init__.py
+# re-exports 20 helpers). Cleaning them means adding __all__ per facade, which is a
+# separate deliberate pass - until then the blanket ignore keeps F401 honest everywhere else.
 "__init__.py" = ["F401"]
 # Return annotations are quoted strings and the real classes are imported lazily
 # inside the function bodies to break a circular import chain, so the names are

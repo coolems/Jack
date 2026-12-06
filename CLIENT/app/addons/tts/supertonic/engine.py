@@ -14,8 +14,7 @@ Surface (used by app/addons/tts/__init__.make_engine):
 import asyncio
 import io
 import logging
-import os
-from typing import Any, Optional
+from typing import Any
 
 from app.addons.tts.supertonic.text_utils import (
     detect_language,

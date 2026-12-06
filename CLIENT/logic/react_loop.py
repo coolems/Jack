@@ -19,7 +19,6 @@ ToolCompilationError terminates the loop immediately, without retry.
 
 import json
 import logging
-import re
 import time
 from typing import List, Dict, Any, Optional
 

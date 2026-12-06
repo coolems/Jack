@@ -50,16 +50,6 @@ class EnqueueResult:
     model_key: str = ""
 
 
-class _LegacyQueueView:
-    """Read-only stand-in for the asyncio.Queue attribute kept for test/tooling compat."""
-
-    def __init__(self, queue: "RequestQueue"):
-        self._q = queue
-
-    def empty(self) -> bool:
-        return self._q.pending_count() == 0
-
-
 class RequestQueue:
     """Per-model bounded FIFOs with owner-scoped cancellation and per-user caps."""
 
@@ -78,12 +68,6 @@ class RequestQueue:
         self._cond = asyncio.Condition()
         self._stats = {"total_enqueued": 0, "total_rejected": 0, "total_served": 0}
         self._log_task: Optional[asyncio.Task] = None
-
-    # --- compatibility view ------------------------------------------------------
-
-    @property
-    def _queue(self) -> _LegacyQueueView:
-        return _LegacyQueueView(self)
 
     # --- helpers -----------------------------------------------------------------
 

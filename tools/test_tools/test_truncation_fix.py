@@ -1,6 +1,7 @@
 """Structural truncation-fix helpers (context compaction + pre-flight payload budget)."""
 
-from tools.test_tools._client_imports import client_app_scope
+# Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
+from tools.test_tools._client_imports import client_app_scope  # noqa: F401
 
 
 def test_compact_trim_injects_earlier_context_summary():

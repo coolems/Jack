@@ -25,7 +25,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 # Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
-from tools.test_tools._client_imports import client_app_scope, load_module
+from tools.test_tools._client_imports import client_app_scope, load_module  # noqa: F401
 
 OWN_IP = "10.0.0.7"
 OTHER_IP = "10.0.0.99"

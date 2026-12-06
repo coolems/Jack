@@ -10,7 +10,7 @@ import os
 import time
 
 from .constants import (CODE_DIRNAME, CUDART_ZIP_124, CUDART_ZIP_SIZE, LLAMA_BUILD,
-                        GH_RELEASE_BASE, LLAMA_ZIP_CPU, LLAMA_ZIP_CPU_SIZE,
+                        LLAMA_ZIP_CPU, LLAMA_ZIP_CPU_SIZE,
                         LLAMA_ZIP_CUDA, LLAMA_ZIP_CUDA_SIZE)
 from .downloads import DownloadBlockedBySsl, download_file, extract_flat
 from .errors import InitError

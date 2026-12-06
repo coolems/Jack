@@ -10,7 +10,7 @@ Two classes:
 Both are asyncio-safe (use asyncio.Lock). Designed as module-level singletons so they
 share state across all WebSocket handler coroutines on the same event loop.
 
-Usage in the direct WS handlers (direct_ws package, ex-ws_client_handler):
+Usage in the direct WS handlers (direct_ws package):
     # Auth time — check connection limit
     user_info = gateway.authenticate(api_key)
     max_conn = user_info.get("max_connections", 1)

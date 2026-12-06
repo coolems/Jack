@@ -13,8 +13,6 @@ are covered here:
 """
 import asyncio
 import importlib
-import os
-import shutil
 from pathlib import Path
 
 import pytest

@@ -24,10 +24,9 @@ from ..token_stats import TokenStats
 
 # Split module imports
 from .ssl_context import _create_direct_ws_ssl_context
-from .ws_client_handler import handle_direct_ws_client
+from .direct_ws import handle_direct_ws_client
 from .ws_brain_relay import connect_to_web_relay
 from .connection_enforcement import rate_limiter
-from .chat_relay import relay_chat_websocket_direct, relay_chat_websocket
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsServer")
 
@@ -98,20 +97,6 @@ class CoolemsServerProvider(BaseProvider):
                 logger.info(f"[SERVER] Local LlamaProvider initialized at {self._api_url}")
         return self._local_provider
 
-    # --- Chat relay methods (delegate to split modules) ---
-
-    async def _relay_chat_websocket_direct(self, msg: dict, ws):
-        """Delegate to chat_relay module."""
-        await relay_chat_websocket_direct(self, msg, ws)
-
-    async def _relay_chat_websocket(self, msg: dict, ws, user_info=None):
-        """Delegate to chat_relay module.
-
-             *user_info* is the RELAYED CLIENT's resolved profile; it drives
-            per-client tool-schema filtering and response routing inside relay_chat_websocket().
-        """
-        await relay_chat_websocket(self, msg, ws, user_info)
-
     # --- Direct WebSocket Server (SECURE MODE - TLS encrypted + Auth + Profile Enforcement) ---
 
     async def _run_direct_ws_server(self):
@@ -176,7 +161,7 @@ class CoolemsServerProvider(BaseProvider):
                 return
 
     async def _handle_direct_ws_client(self, ws):
-        """Delegate to ws_client_handler module."""
+        """Delegate to the direct_ws package."""
         await handle_direct_ws_client(ws, self)
 
     # --- WebSocket Relay Brain Mode ---
