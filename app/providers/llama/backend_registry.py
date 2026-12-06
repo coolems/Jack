@@ -1185,13 +1185,18 @@ class LlmBackendRegistry:
             return task  # already polling on this loop
         if task is not None and not task.done():
             logger.info("[REGISTRY] Replacing health poller bound to a different event loop")
-            task.cancel()
+            task.cancel()   # fire-and-forget; _poll_loop returns quietly on cancellation
 
         async def _poll_loop():
             while True:
-                await asyncio.sleep(interval_sec)
-                # Parallel probes: one dead/slow node must not delay the others.
-                await self.probe_all()
+                try:
+                    await asyncio.sleep(interval_sec)
+                    if self._poller_task is not asyncio.current_task():
+                        return  # replaced/stopped: never probe on a stale binding
+                    # Parallel probes: one dead/slow node must not delay the others.
+                    await self.probe_all()
+                except asyncio.CancelledError:
+                    return      # expected shutdown/replacement path
 
         self._poller_task = asyncio.create_task(_poll_loop(), name="llama-registry-health-poller")
         logger.info("[REGISTRY] Health poller started (every %ds)", interval_sec)
@@ -1200,7 +1205,8 @@ class LlmBackendRegistry:
     def stop_health_poller(self) -> None:
         task = getattr(self, "_poller_task", None)
         if task is not None and not task.done():
-            task.cancel()
+            task.cancel()   # _poll_loop swallows CancelledError - no retrieval warning
+        self._poller_task = None
 
     # --- health-change listeners (2026-11 strata outage) --------------------------
 

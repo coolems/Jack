@@ -103,9 +103,11 @@ class LlamaProvider(BaseProvider):
         messages: List[Dict],
         temperature: float = 0.7,
         enable_thinking=None,
+        context_window: Optional[int] = None,
     ) -> str:
         """Non-streaming chat completion; returns the response string. enable_thinking accepts a
-        canonical thinking level string (see chat_stream).
+        canonical thinking level string (see chat_stream). context_window: this backend's real
+        window (ctx_per_slot); used by the max_tokens clamp inside non_streaming.chat_non_streaming.
         """
         return await _chat_non_streaming(
             api_url=self._api_url,
@@ -114,6 +116,7 @@ class LlamaProvider(BaseProvider):
             messages=messages,
             temperature=temperature,
             thinking_mode=enable_thinking if isinstance(enable_thinking, str) else None,
+            context_window=context_window,
         )
 
     # ---- build_payload ----

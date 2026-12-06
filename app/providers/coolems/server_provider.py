@@ -50,11 +50,6 @@ class CoolemsServerProvider(BaseProvider):
         # asyncio task handles (replaces threads — stored properly so they can be cancelled)
         self._direct_ws_task: Optional[asyncio.Task] = None
         self._relay_brain_task: Optional[asyncio.Task] = None
-        # L5 fix: explicit idle sentinel for the inactive mode so start_all_servers()
-        # never passes an anonymous asyncio.sleep(float('inf')) coroutine into gather
-        # (those were only ever cleaned up by GC on cancel). Created in
-        # start_all_servers(), cancelled explicitly in stop_all_servers().
-        self._idle_sentinel_task: Optional[asyncio.Task] = None
 
         # (2026-09-08 multi-chat) chat request queue + worker pool over the llama backend registry.
         # Created lazily on the boot event loop by _ensure_chat_queue(); unit tests may build their own.
@@ -355,24 +350,11 @@ class CoolemsServerProvider(BaseProvider):
             )
             logger.info("[SERVER] Direct WebSocket server task started")
 
-        # 2. Await both tasks forever (until cancelled by stop_all_servers)
-        # L5 fix: the inactive mode gets an explicit, named sentinel task instead of
-        # anonymous asyncio.sleep(float('inf')) coroutines — it is tracked on self and
-        # cancelled explicitly in stop_all_servers() rather than only GC'd on cancel.
+        # 2. Fail fast when no WebSocket mode was selected; otherwise wait until an
+        #    ACTIVE server task terminates (stop_all_servers() cancels them at shutdown).
         if not self._direct_ws_task and not self._relay_brain_task:
             raise RuntimeError("start_all_servers(): no WebSocket mode selected")
 
-        if self._idle_sentinel_task and not self._idle_sentinel_task.done():
-            self._idle_sentinel_task.cancel()  # defensive: re-entry safety
-        self._idle_sentinel_task = asyncio.create_task(
-            asyncio.sleep(float('inf')), name="coolems-idle-sentinel"
-        )
-
-        # 2b. Await until an ACTIVE server task terminates (FIRST_COMPLETED).
-        #     (2026-10-11 fix) The idle sentinel must NOT be awaited: if the real
-        #     task dies (TLS init failure, port in use), gather() on
-        #     (real_task, infinite_sentinel) would hang forever with no listener.
-        #     asyncio.wait() over only the active tasks fails fast instead.
         active_tasks = [t for t in (self._direct_ws_task, self._relay_brain_task) if t is not None]
 
         try:
@@ -420,10 +402,6 @@ class CoolemsServerProvider(BaseProvider):
             tasks_to_cancel.append(self._direct_ws_task)
         if self._relay_brain_task and not self._relay_brain_task.done():
             tasks_to_cancel.append(self._relay_brain_task)
-        # L5 fix: cancel the idle sentinel explicitly (it is a real Task now,
-        # not an anonymous coroutine abandoned to GC).
-        if self._idle_sentinel_task and not self._idle_sentinel_task.done():
-            tasks_to_cancel.append(self._idle_sentinel_task)
 
         for task in tasks_to_cancel:
             logger.info(f"[SERVER] Cancelling task: {task.get_name()}")

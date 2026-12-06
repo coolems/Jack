@@ -130,6 +130,57 @@ def _thinking_policy_for(api_url: str, model: str) -> ThinkingPolicy:
     return reg.thinking_for_model(model or "")
 
 
+#: Flat estimate per attached image - llama.cpp's CLIP encoder turns a ~1600px JPEG into
+#: roughly 1-2K tokens, independent of base64 size (see _msg_chars).
+_VISION_TOKENS_PER_IMAGE = 1500
+
+
+def _msg_chars(m: dict) -> int:
+    """Prompt cost of one message: text at chars/4, images at a flat estimate.
+
+    TRUNCATION-LOOP FIX (2026-09-10): the old version did len(str(content)), which on a
+    vision message counted RAW BASE64 IMAGE BLOBS as text (~330K chars per 500KB image),
+    inflating est_prompt_tokens into the millions and driving the context guard to its floor.
+    Now each image is charged a flat VISION estimate instead. Module-level since 2026-12 so
+    non_streaming.py shares the exact estimator with chat_stream().
+    """
+    content = m.get("content", "")
+    if isinstance(content, list):
+        chars = 0
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            ptype = part.get("type")
+            if ptype == "text":
+                chars += len(str(part.get("text", "")))
+            elif ptype == "image_url":
+                chars += _VISION_TOKENS_PER_IMAGE * 4   # flat per-image estimate
+        # Ollama-style 'images' key (pre-conversion safety net) - same flat charge.
+        imgs = m.get("images")
+        if isinstance(imgs, list):
+            chars += len(imgs) * _VISION_TOKENS_PER_IMAGE * 4
+    else:
+        chars = len(str(content))
+    tcs = m.get("tool_calls")
+    if tcs:
+        try:
+            chars += len(json.dumps(tcs))
+        except (TypeError, ValueError):
+            chars += len(str(tcs))
+    return chars
+
+
+def _estimate_prompt_tokens(messages: List[Dict], tools: Optional[list]) -> int:
+    """Rough prompt token count: tool-call JSON included, images flat-charged via _msg_chars."""
+    total = sum(_msg_chars(m) for m in messages if isinstance(m, dict)) // 4
+    if tools:
+        try:
+            total += len(json.dumps(tools)) // 4
+        except Exception:
+            pass
+    return total
+
+
 def _resolve_thinking(api_url: str, model: str, thinking_mode, enable_thinking):
     """(mode, chat_template_kwargs, display) for one request - two separate decisions.
 
@@ -399,47 +450,9 @@ async def chat_stream(
     # content-only sum counted every assistant tool-call message (content="") as
     # 0 tokens, so this CONTEXT-GUARD clamp was blind to the fastest-growing part
     # of agentic history and could leave llama.cpp with no room for output.
-    def _msg_chars(m: dict) -> int:
-        # TRUNCATION-LOOP FIX (2026-09-10): the old version did len(str(content)),
-        # which on a vision message counted RAW BASE64 IMAGE BLOBS as text (~330K
-        # chars per 500KB image). That inflated est_prompt_tokens into the millions,
-        # drove the clamp below to its floor (exactly 1024 tokens of output room),
-        # cut every answer mid-sentence and made the ReAct loop re-ask forever.
-        # Now: text parts count at chars/4 like before; each image is charged a
-        # flat VISION estimate (llama.cpp's CLIP encoder turns a ~1600px JPEG into
-        # roughly 1-2K tokens, independent of the base64 size).
-        content = m.get("content", "")
-        if isinstance(content, list):
-            chars = 0
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                ptype = part.get("type")
-                if ptype == "text":
-                    chars += len(str(part.get("text", "")))
-                elif ptype == "image_url":
-                    chars += _VISION_TOKENS_PER_IMAGE * 4   # flat per-image estimate
-            # Ollama-style 'images' key (pre-conversion safety net) - same flat charge.
-            imgs = m.get("images")
-            if isinstance(imgs, list):
-                chars += len(imgs) * _VISION_TOKENS_PER_IMAGE * 4
-        else:
-            chars = len(str(content))
-        tcs = m.get("tool_calls")
-        if tcs:
-            try:
-                chars += len(json.dumps(tcs))
-            except (TypeError, ValueError):
-                chars += len(str(tcs))
-        return chars
-
-    _VISION_TOKENS_PER_IMAGE = 1500   # flat estimate per attached image (see _msg_chars)
-    est_prompt_tokens = sum(_msg_chars(m) for m in messages if isinstance(m, dict)) // 4
-    if tools:
-        try:
-            est_prompt_tokens += len(json.dumps(tools)) // 4
-        except Exception:
-            pass
+    # (2026-12) _msg_chars / _estimate_prompt_tokens moved to module level (verbatim) so
+    # non_streaming.py clamps max_tokens with the exact same estimator.
+    est_prompt_tokens = _estimate_prompt_tokens(messages, tools)
     # Reasoning tokens are billed against max_tokens too, and they are consumed first: a
     # small budget can be spent entirely on thinking, leaving an empty answer.
     _THINK_RESERVE_TOKENS = {"low": 512, "medium": 1536, "high": 4096}

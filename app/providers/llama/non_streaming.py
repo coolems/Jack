@@ -6,7 +6,7 @@ from typing import List, Dict, Optional
 
 import httpx
 
-from config import CONTEXT_WINDOW_TOKENS
+from config import CONTEXT_WINDOW_TOKENS, LLAMA_SERVER_MAX_NEW_TOKENS, LLAMA_MIN_SAFE_MAX_TOKENS
 
 from .converter import convert_messages_for_vision
 from .vision_support import make_vision_error, _looks_like_mmproj_error
@@ -24,24 +24,45 @@ async def chat_non_streaming(
     temperature: float = 0.7,
     headers: Optional[dict] = None,
     thinking_mode: Optional[str] = None,
+    context_window: Optional[int] = None,
 ) -> str:
     """One non-streaming llama.cpp completion via the shared async client pool.
 
     headers: per-request headers (Bearer auth); None keeps the plain llama.cpp request.
     thinking_mode: canonical reasoning level ("none"/"low"/"medium"/"high") translated by the
     serving node's ThinkingPolicy; None sends no thinking keys.
+    context_window: this backend's real window (ctx_per_slot from the registry); None falls back
+    to the global CONTEXT_WINDOW_TOKENS. Used only by the max_tokens clamp below.
     """
     messages = convert_messages_for_vision(messages)
 
-    from .streaming import _resolve_thinking
+    from .streaming import _resolve_thinking, _estimate_prompt_tokens
     _mode, thinking_kwargs, _display = _resolve_thinking(api_url, model, thinking_mode, False)
+
+    # ---- SAFE MAX-TOKENS (context-overflow guard), same estimator as chat_stream() ----
+    # Requesting max_tokens == full context window is what caused the b10441 tool-call-JSON
+    # failures on the streaming path; the non-streaming path used to bypass the guard entirely.
+    # Clamp exactly like streaming does: vision-aware estimate, ceiling and floor preserved.
+    window = int(context_window or CONTEXT_WINDOW_TOKENS)
+    est_prompt_tokens = _estimate_prompt_tokens(messages, None)
+    room = max(0, window - est_prompt_tokens - 512)
+    safe_max_tokens = min(
+        LLAMA_SERVER_MAX_NEW_TOKENS,
+        max(LLAMA_MIN_SAFE_MAX_TOKENS, room),
+    )
+    if safe_max_tokens < LLAMA_SERVER_MAX_NEW_TOKENS:
+        logger.warning(
+            f"[CONTEXT-GUARD] Non-streaming prompt ~{est_prompt_tokens} tokens leaves only "
+            f"{max(0, window - est_prompt_tokens)} free of {window}. Clamping max_tokens to "
+            f"{safe_max_tokens} (default {LLAMA_SERVER_MAX_NEW_TOKENS})."
+        )
 
     llama_payload = build_llama_payload(
         model=model,
         messages=messages,
         stream=False,
         temperature=temperature,
-        max_tokens=CONTEXT_WINDOW_TOKENS,
+        max_tokens=safe_max_tokens,
         thinking_kwargs=thinking_kwargs,
     )
 

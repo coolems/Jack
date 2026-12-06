@@ -98,7 +98,7 @@ def _load_tool_manifest(tool_dir: str, tool_name: str):
         with open(mpath, 'r', encoding='utf-8') as f:
             data = _json.load(f)
         if isinstance(data, dict):
-            logger.info(f"[SERVER] Loaded tool manifest for '{tool_name}' (v{data.get('version', '?')}")
+            logger.info(f"[SERVER] Loaded tool manifest for '{tool_name}' (v{data.get('version', '?')})")
             return data
     except Exception as e:
         logger.warning(f"[SERVER] Could not load tool_manifest.json in {tool_dir} for '{tool_name}': {e}")
