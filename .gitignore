@@ -124,30 +124,24 @@ certs/*
 *.p12
 *.pfx
 
-# providers/ (2026-11): every local inference runtime bundle, one folder each -
-#   providers/llama/  llama.cpp (llama-server.exe + DLLs + models/)
-# Their binaries and weights are large pre-built/third-party artifacts, so everything
-# is ignored EXCEPT the documentation and the per-model readme files. git cannot
-# re-include a file whose parent directory is ignored, so each level is kept open.
+# providers/ (2026-12 refactor): each engine keeps ALL its downloaded binaries in its own
+# code\ folder (providers/llama/code/, providers/basalt/code/) plus weights in models\.
+# Those folders are re-fetched from the internet by ZZZ_*_UPDATE.bat / the init setup, so
+# they are NEVER committed - only the launcher .bat files, downloader scripts and docs
+# stay tracked. A per-folder providers/*/code/.gitignore ("*") is the belt-and-braces copy
+# that survives even if this file changes.
 providers/*/bin/
 providers/*/downloads/
 providers/*/*.log
+providers/*/code/
 providers/llama/*
 !providers/llama/*.md
 !providers/llama/models/
 !providers/llama/update.bat
 !providers/llama/ZZZ_*.bat
 
-# providers/*/models: ignore EVERYTHING inside (model weights, projectors, temp
-# downloads...) at every level EXCEPT readme files. Covers models/<name>/... one
-# level deep (the layout used by path_utils._get_default_models_dir()).
-providers/*/models/*
-!providers/*/models/[Rr][Ee][Aa][Dd][Mm][Ee].md
-!providers/*/models/[Rr][Ee][Aa][Dd][Mm][Ee].txt
-!providers/*/models/*/
-providers/*/models/*/*
-!providers/*/models/*/[Rr][Ee][Aa][Dd][Mm][Ee].md
-!providers/*/models/*/[Rr][Ee][Aa][Dd][Mm][Ee].txt
+# providers/*/models weights are ignored by per-folder .gitignore files
+# (providers/<engine>/models/.gitignore -> '*' whitelist READMEs only).
 
 # python_exec scratch space (2026-09-18): every temp file created by executed
 # code lands here -- the folder itself stays tracked via .gitkeep, its contents never.
@@ -174,6 +168,10 @@ CLIENT/.temp/*
 config/llama_node.json
 config/.llama_node_state.json
 
+# Basalt node launcher (2026-12): per-machine node config + runtime state.
+config/basalt_node.json
+config/.basalt_node_state.json
+
 # CLIENT-local OCR runtime (2026-12): the whole CLIENT/providers/llama/ folder is
 # machine-local - the SERVER pushes every file there (llama-server.exe, DLLs,
 # GLM-OCR model, mmproj) over the secure client link on first use (see
@@ -181,19 +179,16 @@ config/.llama_node_state.json
 # re-provisioned automatically on any other PC.
 CLIENT/providers/
 
-# providers/basalt (2026-12): the second runtime, one folder per engine like llama.
-# bin/ is covered by providers/*/bin/ above and models/ by providers/*/models/*.
-# Everything else the release archive delivers (serve\ tools\ data\ docs\) is
-# rewritten by update.bat, .venv\ is this machine's, cli\ holds run configs the
-# start bat writes on every start, _backup\ the last update's copy and .temp\
-# the update's scratch. Only the .bat files, the two downloader scripts and the
-# .md docs stay tracked.
-providers/basalt/serve/
-providers/basalt/tools/
-providers/basalt/data/
-providers/basalt/docs/
-providers/basalt/.venv/
+# providers/basalt (2026-12): everything OUTSIDE code\ that the release archive / update
+# tooling writes on THIS machine - _backup\ the last update's copy, .temp\ its scratch,
+# plus the legacy flat folders from before the code\ refactor (kept locally until erased,
+# never committed). cli\ run configs are written by the start bat on every launch. Only
+# the .bat files, downloader scripts, requirements.txt and .md docs stay tracked.
 providers/basalt/cli/
 providers/basalt/_backup/
 providers/basalt/.temp/
 providers/basalt/.basalt_version
+providers/basalt/serve/
+providers/basalt/tools/
+providers/basalt/data/
+providers/basalt/docs/

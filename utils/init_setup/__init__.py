@@ -13,6 +13,7 @@ Module map:
     downloads.py   resumable HTTP download engine + flat zip extraction
     certs.py       CLIENT UI TLS certificate generation
     llama.py       llama.cpp binary install (pinned build)
+    basalt.py      Basalt provider: copy runtime files into code/, default pack downloads
     models.py      model selection menu + model/mmproj/OCR downloads
     wiring.py      config wiring (API keys, profiles, context window, client settings)
     main.py        the step-by-step init flow

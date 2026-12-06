@@ -17,16 +17,23 @@ HF_OCR_REPO = "ggml-org/GLM-OCR-GGUF"
 HF_MMPROJ_FILE = "mmproj-F16.gguf"
 MMPROJ_SIZE = 927_607_488
 
-LLAMA_BUILD = "b10441"   # PINNED build this codebase is written against (see providers/llama/ docs)
+LLAMA_BUILD = "b10441"   # PINNED build this codebase is written against (see providers/llama/code/ docs)
 GH_RELEASE_BASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_BUILD}"
+# All llama.cpp binaries live FLAT inside providers/llama/code/ (the updater uses the same URLs).
+CODE_DIRNAME = "code"    # subfolder of providers/llama holding every downloaded llama file
 # NOTE (verified 2026-09-19 via the GitHub releases API): the Windows CUDA asset is
 # versioned per CUDA toolkit - b10441 ships "cuda-12.4", NOT a bare "cuda" name (that one 404s).
 LLAMA_ZIP_CUDA = f"{GH_RELEASE_BASE}/llama-b10441-bin-win-cuda-12.4-x64.zip"
 LLAMA_ZIP_CUDA_SIZE = 250_792_863
+# CPU fallback (used only when nvidia-smi finds no NVIDIA card on the machine).
 LLAMA_ZIP_CPU = f"{GH_RELEASE_BASE}/llama-b10441-bin-win-cpu-x64.zip"
 LLAMA_ZIP_CPU_SIZE = 18_477_134
 CUDART_ZIP_124 = f"{GH_RELEASE_BASE}/cudart-llama-bin-win-cuda-12.4-x64.zip"
 CUDART_ZIP_SIZE = 391_443_627
+
+# Default init model (NO menu at init - picked automatically from the detected GPU tier).
+DEFAULT_QUANT_MIN_VRAM_GB = 8   # >= this VRAM -> DEFAULT_QUANT, below it -> smallest usable quant
+DOWNLOAD_OCR_DEFAULT = True     # GLM-OCR (+mmproj) is fetched by default on every init
 
 # (quant label, exact HF filename, size in bytes, HF repo "owner/name") - sizes verified via the HF tree API.
 QUANTS: list[tuple[str, str, int, str]] = [
@@ -57,6 +64,39 @@ OCR_FILES: list[tuple[str, int]] = [
     ("GLM-OCR-Q8_0.gguf",        950_433_408),
     ("mmproj-GLM-OCR-Q8_0.gguf", 484_403_648),
 ]
+
+# ---- Basalt provider (providers/basalt/) -----------------------------------
+# Same layout contract as llama: ALL runtime files live FLAT-ish under a "code" subfolder
+# (code/bin/basalt.exe keeps the archive's own structure), models go into "models".
+BASALT_PROVIDER_DIRNAME = "basalt"
+BASALT_GH_REPO = "jesdga95/basalt"
+BASALT_CODE_DIRNAME = CODE_DIRNAME          # "code" - same name as the llama one
+BASALT_MODELS_DIRNAME = "models"
+# Folders mirrored from a release archive into code/ (the upstream tree itself).
+BASALT_CODE_FOLDERS = ("bin", "serve", "tools", "data", "docs")
+# Default packs downloaded by init into providers/basalt/models/ (resumable, HF resolve URLs).
+# (label, repo, filename, size_bytes) - sizes verified against the HF tree API.
+BASALT_PACKS: list[tuple[str, str, str, int]] = [
+    ("qwen4-35b-a3b-nvfp4", "jesdga/Qwen4-35B-A3B-Basalt", "Qwen4-35B-A3B-NVFP4.basalt", 34_384_266_479),
+]
+
+
+def basalt_release_zip_url(tag: str) -> str:
+    """Windows x64 release-archive URL for a basalt tag like 'v0.7.0'."""
+    return f"https://github.com/{BASALT_GH_REPO}/releases/download/{tag}/basalt-{tag.lstrip('v')}-windows-x64.zip"
+
+
+# ---- Engine choice -----------------------------------------------------------
+# Init detects the GPU via nvidia-smi and decides WHICH engine to set up automatically:
+#   - RTX 5090-class card (>= BASALT_MIN_VRAM_GB VRAM) -> Basalt (its NVFP4 pack above);
+#     no llama model is downloaded on such machines.
+#   - every other NVIDIA card / CPU-only               -> llama.cpp + its default quant.
+BASALT_MIN_VRAM_GB = 24      # >= this VRAM -> Basalt path; below it -> llama path
+# Known local copies of a Basalt pack that init may reuse instead of re-downloading
+# (exact byte-size match required before anything is copied). First hit wins.
+BASALT_LOCAL_PACK_SOURCES: tuple[str, ...] = (
+    r"D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\Qwen4-35B-A3B-NVFP4.basalt",
+)
 
 # ---- ripgrep (search_tools: grep + glob_files) -------------------------------------
 # Same upstream as deepseek-harness: @vscode/ripgrep 1.18.0, whose optional platform

@@ -364,12 +364,12 @@ def _resolve_model(cfg: dict) -> str:
 def _build_cmd(cfg: dict, model_path: str) -> list:
     from .server import _find_mmproj_file, _is_mtp_model
 
-    from .path_utils import _get_llama_home
+    from .path_utils import _get_server_exe
 
-    exe = os.path.join(_get_llama_home(), "llama-server.exe")
+    exe = _get_server_exe()
     if not os.path.exists(exe):
         raise RuntimeError(
-            f"llama-server.exe not found at {exe}. Copy the providers/llama/ folder from the "
+            f"llama-server.exe not found at {exe}. Copy the providers/llama/code/ folder from the "
             f"main machine (it is gitignored, ~1.3 GB) or run ZZZ_initial_init.bat here."
         )
     mmproj = _find_mmproj_file(model_path)

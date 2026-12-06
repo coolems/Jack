@@ -6,8 +6,9 @@ title Basalt update - check GitHub for a newer release
 rem ===========================================================================
 rem  update.bat - keeps this Basalt install (a release-archive tree) current.
 rem
-rem  This folder is what basalt-vX.Y.Z-windows-x64.zip unpacks to, so the
-rem  update comes from the GitHub release archives, not from git.
+rem  The runtime tree is providers\basalt\code\ (what basalt-vX.Y.Z-windows-x64.zip
+rem  unpacks to), so the update comes from the GitHub release archives, not from
+rem  git. Only the five runtime folders inside code\ are replaced.
 rem
 rem  What it does
 rem    1. reads the version installed here: .basalt_version, else the newest
@@ -15,10 +16,10 @@ rem       docs\changelog\x.y.z.md
 rem    2. asks github.com/jesdga95/basalt for its releases
 rem    3. lists every release newer than this install and prints what changed
 rem       (release notes, markdown stripped, paged with `more`)
-rem    4. asks first; on yes it copies bin\ serve\ tools\ data\ docs\ to
+rem    4. asks first; on yes it copies code\bin\ serve\ tools\ data\ docs\ to
 rem       _backup\, downloads the release archive, checks its size and sha256,
-rem       unpacks it and mirrors those five folders in, then re-syncs .venv
-rem       from requirements.txt.
+rem       unpacks it and mirrors those five folders into code\, then re-syncs
+rem       .venv from code\requirements.txt.
 rem
 rem  Never touched by an update: models\ (the packs), .venv\, cli\ (run
 rem  configs), basalt_config.json and these .bat files.
@@ -35,16 +36,19 @@ rem ---- paths ---------------------------------------------------------------
 set "ROOT=%~dp0"
 rem Optional override: run this file from anywhere and still use another root.
 if defined BASALT_ROOT set "ROOT=%BASALT_ROOT%\"
+rem The runtime tree: code\ holds bin\ serve\ tools\ data\ docs\ and the venv link.
+set "ENGINE=%ROOT%code\"
 set "MODE=%~1"
 set "REPO=jesdga95/basalt"
 set "WORK=%ROOT%.temp\update"
 set "PS=powershell -NoProfile -ExecutionPolicy Bypass -Command"
 set "TLS=[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12"
 
-if not exist "%ROOT%bin\basalt.exe" (
+if not exist "%ENGINE%bin\basalt.exe" (
     echo.
-    echo  [X] Not a Basalt install: "%ROOT%bin\basalt.exe" is missing.
-    echo      Put update.bat in the folder that holds bin\, serve\, models\.
+    echo  [X] Not a Basalt install: "%ENGINE%bin\basalt.exe" is missing.
+    echo      Put update.bat in the folder that holds code\, cli\ and models\,
+    echo      or run ZZZ_BASALT_UPDATE.bat to mirror the release into code\.
     echo.
     pause
     exit /b 2
@@ -56,7 +60,7 @@ del /f /q "%WORK%\lv.txt" "%WORK%\status.txt" "%WORK%\newer.txt" "%WORK%\notes.t
 
 rem ---- 1. the version installed here ---------------------------------------
 echo  [1/6] reading the version installed here ...
-%PS% "$ProgressPreference='SilentlyContinue'; %TLS%; $root='%ROOT%'; $lv=''; $s=Join-Path $root '.basalt_version'; if(Test-Path $s){ $lv=((Get-Content $s -TotalCount 1) -replace '\s','') }; if($lv -notmatch '^\d+\.\d+\.\d+$'){ $lv=''; $c=@(Get-ChildItem (Join-Path $root 'docs\changelog') -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^\d+\.\d+\.\d+$' }); if($c.Count -gt 0){ $lv=($c | ForEach-Object { [version]$_.BaseName } | Sort-Object | Select-Object -Last 1).ToString() } }; if($lv){ Set-Content -LiteralPath (Join-Path $root '.temp\update\lv.txt') -Value $lv -Encoding ASCII } else { exit 3 }" >"%WORK%\detect.log" 2>&1
+%PS% "$ProgressPreference='SilentlyContinue'; %TLS%; $root='%ROOT%'; $lv=''; $s=Join-Path $root '.basalt_version'; if(Test-Path $s){ $lv=((Get-Content $s -TotalCount 1) -replace '\s','') }; if($lv -notmatch '^\d+\.\d+\.\d+$'){ $lv=''; $c=@(Get-ChildItem (Join-Path $root 'code\docs\changelog') -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -match '^\d+\.\d+\.\d+$' }); if($c.Count -gt 0){ $lv=($c | ForEach-Object { [version]$_.BaseName } | Sort-Object | Select-Object -Last 1).ToString() } }; if($lv){ Set-Content -LiteralPath (Join-Path $root '.temp\update\lv.txt') -Value $lv -Encoding ASCII } else { exit 3 }" >"%WORK%\detect.log" 2>&1
 if errorlevel 1 goto :no_version
 set "LOCALV="
 set /p LOCALV=<"%WORK%\lv.txt"
@@ -148,10 +152,10 @@ set "BK=%ROOT%_backup\basalt-%LOCALV%-%STAMP%"
 echo.
 echo  [4/6] backing up bin\ serve\ tools\ data\ docs\ to %BK%
 for %%d in (bin serve tools data docs) do (
-    robocopy "%ROOT%%%d" "%BK%\%%d" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
+    robocopy "%ENGINE%%%d" "%BK%\%%d" /E /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
     if errorlevel 8 goto :backup_failed
 )
-copy /y "%ROOT%requirements.txt" "%BK%\" >nul 2>nul
+copy /y "%ENGINE%requirements.txt" "%BK%\" >nul 2>nul
 echo         backup done.
 
 echo.
@@ -209,11 +213,11 @@ if not exist "!SRC!\docs\changelog\%NEWVER%.md" (
 echo.
 echo  [6/6] installing %NEWVER% over %LOCALV%
 for %%d in (bin serve tools data docs) do (
-    robocopy "!SRC!\%%d" "%ROOT%%%d" /MIR /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
+    robocopy "!SRC!\%%d" "%ENGINE%%%d" /MIR /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
     if errorlevel 8 goto :install_failed
 )
 for %%f in (requirements.txt LICENSE THIRD_PARTY_LICENSES README.md) do (
-    if exist "!SRC!\%%f" copy /y "!SRC!\%%f" "%ROOT%%%f" >nul
+    if exist "!SRC!\%%f" copy /y "!SRC!\%%f" "%ENGINE%%%f" >nul
 )
 > "%ROOT%.basalt_version" echo %NEWVER%
 echo         files in place.
@@ -222,7 +226,7 @@ set "PY=%ROOT%.venv\Scripts\python.exe"
 if exist "%PY%" (
     echo.
     echo  syncing .venv from requirements.txt ...
-    "%PY%" -m pip install --disable-pip-version-check --quiet -r "%ROOT%requirements.txt"
+    "%PY%" -m pip install --disable-pip-version-check --quiet -r "%ENGINE%requirements.txt"
     if errorlevel 1 (
         echo  [X] pip reported a problem. The files are updated; fix the venv with:
         echo      .venv\Scripts\pip install -r requirements.txt
@@ -352,7 +356,7 @@ exit /b 9
 :install_failed
 echo.
 echo  [X] Copying the new files failed. Restore them from the backup:
-echo      robocopy "%BK%\bin" "%ROOT%bin" /MIR  (same for serve tools data docs)
+echo      robocopy "%BK%\bin" "%ENGINE%bin" /MIR  (same for serve tools data docs)
 echo  The archive is still unpacked at %EX%
 echo.
 pause

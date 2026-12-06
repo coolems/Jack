@@ -1,6 +1,8 @@
-"""GPU detection + VRAM tier table."""
+"""GPU detection + VRAM tier table + which-engine decision."""
 
 import subprocess
+
+from .constants import BASALT_MIN_VRAM_GB
 
 
 def detect_gpu() -> tuple[str | None, int | None]:
@@ -16,6 +18,19 @@ def detect_gpu() -> tuple[str | None, int | None]:
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return None, None
+
+
+def choose_engine(gpu_name: str | None, vram_mb: int | None) -> str:
+    """Which engine init sets up on THIS machine: 'basalt' or 'llama'.
+
+    RTX 5090-class cards (>= BASALT_MIN_VRAM_GB VRAM) run Basalt with its NVFP4 pack -
+    that is the whole point of a 32 GB card. Every other card (and CPU-only machines)
+    get llama.cpp with its automatic quant pick. The decision is fully automatic -
+    init never asks about it.
+    """
+    if vram_mb is not None and vram_mb >= BASALT_MIN_VRAM_GB * 1024:
+        return "basalt"
+    return "llama"
 
 
 # GPU tiers (VRAM in MB). ctx = CONTEXT_WINDOW_TOKENS value to patch into config/config.py.

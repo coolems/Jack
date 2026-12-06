@@ -288,6 +288,11 @@ def wire_configs(ctx: dict) -> None:
     # ---- 6h. default LOCAL llama node config so ZZZ_SERVER.bat can auto-start it ----
     write_local_node_config(ctx)
 
+    # ---- 6i. default Basalt node config (only when a Basalt install exists) ----
+    from .basalt import basalt_present, write_default_node_config
+    if basalt_present():
+        write_default_node_config()
+
 
 def _read_int_from_config_py(cfg_py: str, name: str, fallback: int) -> int:
     """Read an integer constant from config/config.py (init is stdlib-only - no import)."""
