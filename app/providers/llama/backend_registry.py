@@ -786,8 +786,10 @@ class LlmBackendRegistry:
                     child = LlmBackend(_hosted_child_instance(inst, m["key"], m["ctx"]))
                     child.parent = endpoint
                     self.backends[key] = child
-                    logger.info("[REGISTRY] %s model '%s' is routable (%s)",
-                                endpoint.kind, m["id"], endpoint.label)
+                    # DEBUG: one line PER MODEL per boot (100+ with a full OpenAI account).
+                    # The fleet table below already lists every routable model ('full' sees these).
+                    logger.debug("[REGISTRY] %s model '%s' is routable (%s)",
+                                 endpoint.kind, m["id"], endpoint.label)
                 else:
                     child.ctx_per_slot = m["ctx"] or child.ctx_per_slot
                 child.model_key = m["key"]

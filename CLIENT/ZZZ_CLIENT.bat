@@ -16,7 +16,15 @@ if not exist "%~dp0venv\Scripts\python.exe" (
 )
 
 REM --- Activate virtual environment ---
-call "%~dp0venv\Scripts\activate.bat"
+REM %~dp0 ALWAYS ends with a backslash ("...\CLIENT\"), so the old quoted form
+REM "...%~dp0venv\..." produced a doubled separator that cmd rejected. Unquoted
+REM works because this path never contains spaces; activation is verified after.
+call %~dp0venv\Scripts\activate.bat
+if not defined VIRTUAL_ENV (
+    echo [ERROR] venv activation failed - expected VIRTUAL_ENV to be set.
+    pause
+    exit /b 1
+)
 echo [VENV] Activated CLIENT/venv
 
 REM --- Outbound API key (2026-10-08): read from CLIENT/client_config/.api_client_keys.json ---

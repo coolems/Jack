@@ -29,6 +29,11 @@ DEFAULT_ROLE_NO_KEY: str = "user"
 # process with the same port - change ONE, change the other.
 CLIENT_UI_PORT: int = 8000
 
+# --- Logging Verbosity (mirror of SERVER config/config.py LOG_MODE - change both together) ---
+#   "base" -> errors/minimal ONLY | "mid" -> + lifecycle events (client ready / disconnected)
+#   "full" -> everything. Env override: COOLEMS_LOG_MODE=base|mid|full. See CLIENT/app/logging_config.py.
+LOG_MODE: str = "base"
+
 
 # --- Client-local OCR llama-server port ---
 # Side port the CLIENT's dedicated local OCR llama-server binds to (127.0.0.1 only).

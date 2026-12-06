@@ -24,6 +24,7 @@ from .config import (
     PROVIDER,
     SERVER_BACKEND,
     COOLEMS_SERVER_HOST,
+    LOG_MODE,   # (2026-12 logging rework) "base" | "mid" | "full" verbosity switch
 
     # Coolems Web Relay / Direct WS Configuration (shared with CLIENT + relay)
     PROTOCOL_VERSION,   # WS protocol version -- echoed in auth_ok; enforced by the WS handshake,

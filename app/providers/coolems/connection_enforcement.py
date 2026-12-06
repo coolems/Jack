@@ -92,7 +92,9 @@ class ConnectionTracker:
             self._connections[api_key].add(conn_id)
             self._conn_map[conn_id] = (api_key, ws)
 
-        logger.info(
+        # DEBUG: fires on EVERY WS connect/disconnect (the CLIENT opens a short-lived socket
+        # per request), which drowned the lifecycle lines it duplicated. 'full' mode still sees it.
+        logger.debug(
             f"[CONN-TRACK] Registered {conn_id} for key={api_key[:8]}... "
             f"(active={len(self._connections[api_key])})"
         )
@@ -116,7 +118,8 @@ class ConnectionTracker:
                 if not conns:  # Clean up empty sets
                     del self._connections[api_key]
 
-        logger.info(f"[CONN-TRACK] Unregistered {conn_id} for key={entry[0][:8]}...")
+        # DEBUG - see register(): per-socket noise duplicating the connection lifecycle logs.
+        logger.debug(f"[CONN-TRACK] Unregistered {conn_id} for key={entry[0][:8]}...")
 
     async def unregister_all_for_key(self, api_key: str) -> int:
         """Remove ALL connections for an API key (e.g., key revoked).

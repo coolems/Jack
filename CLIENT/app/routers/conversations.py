@@ -157,8 +157,8 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
     @router.get("")
     async def list_conversations(
         request: Request,
-        sort_by: str = Query("created", regex="^(created|accessed|color|name)$"),
-        sort_order: str = Query("desc", regex="^(asc|desc)$"),
+        sort_by: str = Query("created", pattern="^(created|accessed|color|name)$"),
+        sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     ):
         """List conversations for the current client with optional sorting.
 

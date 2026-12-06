@@ -13,13 +13,21 @@ that subclasses BaseProvider or reads TokenStats does so after delivery.
 
 Pre-delivery safety net: an import that runs before delivery gets a clear pending
 placeholder for BaseProvider (annotations only - never usable for isinstance/subclassing
-pre-init) and an actionable RuntimeError for anything else.
+pre-init) and an actionable RuntimeError for anything else. The placeholder handoff is
+logged at DEBUG, not WARNING: modules like logic/config_builder.py resolve BaseProvider
+at IMPORT time on every boot, long before SERVER delivery by design, so the warning was
+guaranteed console noise on healthy boots. Real misuse still fails loudly via the
+placeholders' RuntimeError.
 """
 
 import logging
 import sys
 
 logger = logging.getLogger("COOLEMS.Provider.Factory")
+
+# One-shot flags so the pre-delivery warnings below fire ONCE per process instead of on
+# every lazy-attribute hit (they used to repeat verbatim several times per boot - log spam).
+_warned_pending = set()
 
 
 def _delivered_module(name: str):
@@ -84,10 +92,14 @@ def __getattr__(name):
         mod = _delivered_module("base")
         if mod is not None:
             return mod.BaseProvider
-        logger.warning(
-            "[PROVIDERS] BaseProvider requested before SERVER delivery -- returning pending placeholder. "
-            "This is only safe for import-time annotations."
-        )
+        if "BaseProvider" not in _warned_pending:
+            _warned_pending.add("BaseProvider")
+            # DEBUG only: import-time resolution before delivery is normal on every boot
+            # (see module docstring). COOLEMS_LOG_MODE=full still shows it when debugging.
+            logger.debug(
+                "[PROVIDERS] BaseProvider requested before SERVER delivery -- returning pending placeholder. "
+                "This is only safe for import-time annotations."
+            )
         return _PendingBaseProvider
 
     if name == "TokenStats":
@@ -97,9 +109,11 @@ def __getattr__(name):
         # Pre-delivery placeholder (same contract as BaseProvider): import-time annotation
         # binding in app.websocket.message_types must succeed before delivery runs; any real
         # use (instantiation / attribute access) raises loudly until the SERVER delivers it.
-        logger.warning(
-            "[PROVIDERS] TokenStats requested before SERVER delivery -- returning pending placeholder."
-        )
+        if "TokenStats" not in _warned_pending:
+            _warned_pending.add("TokenStats")
+            logger.debug(  # same reasoning as BaseProvider above
+                "[PROVIDERS] TokenStats requested before SERVER delivery -- returning pending placeholder."
+            )
 
         class _PendingTokenStats(_PendingBaseProvider):
             pass

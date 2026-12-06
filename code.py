@@ -67,7 +67,8 @@ if _script_dir not in sys.path:
 
 # == Logging Setup ==
 logger = logging.getLogger("COOLEMS")
-setup_logging()  # Every COOLEMS.* message (relay, llama provider, pipe drainers) is written to logs/coolems.log + errors.log.
+setup_logging()  # Mode from log=<base|mid|full> CLI arg / env COOLEMS_LOG_MODE / config.LOG_MODE;
+# every COOLEMS.* message goes to logs/coolems.log + errors.log under that mode's filter.
 # Return value (the COOLEMS logger) intentionally unused here - code.py already holds
 # its own logger and every child logger reaches it via logging.getLogger().
 

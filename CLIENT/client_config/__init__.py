@@ -15,6 +15,9 @@ from .config import (
     # --- Provider / Model (Client Side) ---
     PROVIDER,
 
+    # --- Logging Verbosity (mirror of SERVER config/config.py LOG_MODE - change both together) ---
+    LOG_MODE,           # (2026-12 logging rework) "base" | "mid" | "full" verbosity switch
+
     # --- Default Role ---
     DEFAULT_ROLE_NO_KEY,
 

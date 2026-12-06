@@ -45,7 +45,9 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
 
             msg = json.loads(raw_msg)
             t = msg.get("type", "")
-            logger.info(f"[SERVER<-CLIENT] Direct WS frame from {peer}: type={t}")
+            # DEBUG: one line per frame - every handler below already logs the meaningful
+            # ones with details; this generic trace was pure duplication ('full' mode sees it).
+            logger.debug(f"[SERVER<-CLIENT] Direct WS frame from {peer}: type={t}")
 
             # --- Rate limiting enforcement for chat requests (Fix #2) ---
             if t == "request":
