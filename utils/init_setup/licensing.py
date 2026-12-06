@@ -224,7 +224,8 @@ def run_licensing_step() -> dict:
     if saved:
         ok(f"Registration written to {STATE_FILE}")
         info("The SERVER reads this file on boot and asks coolems.com itself for license")
-        info("confirmation (immediately + every 30 min), then feeds the client badge —")
+        info("confirmation (immediately at startup + once per day while running),")
+        info("then feeds the client badge —")
         info("no manual editing needed.")
 
     # Compose the e-mail: try one-click open AND always print the full message.
