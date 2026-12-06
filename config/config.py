@@ -1,328 +1,152 @@
 """COOLEMS SERVER configuration - single source of truth for server-side values.
 
-Values are set here directly (no env-var overrides in this file). WEB_RELAY_* constants
-are mirrored in web_server_relay/index.php, a standalone PHP deploy that cannot import
-this package - keep them identical. Values consumed by CLIENT-side tools must be listed
-in app/providers/coolems/tool_scanner.extract_config_constants().NEEDED_CONSTANTS so the
-SERVER value reaches the client.
+Values are set here directly (no env-var overrides). WEB_RELAY_* constants are mirrored in
+web_server_relay/index.php (standalone PHP deploy that cannot import this package) - keep
+them identical. Values consumed by CLIENT-side tools must be listed in
+app/providers/coolems/tool_scanner/config_constants.NEEDED_CONSTANTS so the SERVER value
+reaches the client. Backend-instance loaders live in config/_instances/ and are re-exported
+at the bottom of this module (`from config import ...` keeps working unchanged).
 """
 
-import json as _json
-import logging as _logging
-import os
-from dataclasses import dataclass as _dataclass
 from typing import Optional
-from urllib.parse import urlparse
-
 
 # --- Context / Token Limits ---
-CONTEXT_WINDOW_TOKENS: int = 185000             # Total token budget for model context (fallback)
-# MUST equal the --ctx-size the deployed llama-server actually runs with (it is started from this
-# value by command_builder.py). Raising it here without a matching restart + VRAM check silently
-# desyncs client trim math / auth_ok context_window from reality - that drift caused the 2026-08-16
-# truncated tool-call crash (see plan_20260817_trace_fix.md).
-# (2026-10 fleet / 2026-11 strata) Per-backend context wins over this number: the registry reads the
-# real ctx/slot from llama_servers.json or from the backend's /props, and the worker sets
-# req.context_window from it, so a smaller node (e.g. Strata below this window) is still trimmed
-# correctly. This value is what a backend WITHOUT a reported ctx/slot, and the CLIENT's auth_ok
-# budget, see. To actually run 185000 on Strata, start Strata itself with --max-context 185000 -
-# Jack never resizes a backend it only attaches to.
+CONTEXT_WINDOW_TOKENS: int = 185000   # Fallback model context budget. MUST equal the --ctx-size the deployed llama-server runs with. Per-backend ctx/slot from *_servers.json or /props wins; this is what a backend WITHOUT reported ctx sees.
+LLAMA_MODEL_DIRS: list = []           # Extra absolute directories scanned for .gguf models (llama_server/models is always scanned too)
 
 # --- Provider / Model ---
-PROVIDER: str = "coolems_server"                        # Relay mode for server
-# Local LLM engine behind coolems_server (2026-11 strata backend, 2026-11 deepseek backend):
-#   "llama"     -> llama.cpp / llama-server on LLAMA_SERVER_PORT (config/llama_servers.json)
-#   "strata"    -> Strata's own OpenAI-compatible endpoint on STRATA_SERVER_PORT
-#                  (config/strata_servers.json). The brain NEVER spawns or kills Strata - it
-#                  attaches to whatever Strata already runs and authenticates with STRATA_API_KEY.
-#   "deepseek"  -> DeepSeek's hosted OpenAI-compatible API (config/deepseek_servers.json).
-#                  Attach-only like Strata: no process, no model loading; every request carries
-#                  a Bearer key. The payload is transformed to DeepSeek's shape and the response
-#                  back to ours (app/providers/deepseek/).
-#   "openai"    -> OpenAI's hosted API (config/openai_servers.json). Same attach-only contract
-#                  as DeepSeek: OpenAI-compatible wire, Bearer key per request, models from
-#                  GET /v1/models, reasoning via reasoning_effort (app/providers/openai/).
-#   "dynamic"   -> ALL of the above at once: the registry merges llama + strata + deepseek +
-#                  openai endpoints into one fleet and the picker lists every model any
-#                  endpoint serves (a model with no healthy node is shown disabled/gray in the
-#                  client).
-SERVER_BACKEND: str = "dynamic"                           # Local LLM engine ("llama" | "strata" | "deepseek" | "openai" | "dynamic")
+PROVIDER: str = "coolems_server"      # Relay mode for server
+SERVER_BACKEND: str = "dynamic"       # Local LLM engine: "llama" | "strata" | "deepseek" | "openai" | "dynamic" (all endpoints merged into one fleet)
 
-# --- Logging Verbosity (3 levels; app/logging_config.py reads this) ---
-#   "base" -> errors/minimal ONLY (errors.log content on console + coolems.log)
-#   "mid"  -> base + lifecycle events: client ready/connected/authenticated/disconnected,
-#             shutdown and startup banners (the messages worth seeing without noise)
-#   "full" -> EVERYTHING (every INFO/WARN/DEBUG line - debugging mode)
-# Override per-run WITHOUT editing code: env COOLEMS_LOG_MODE=base|mid|full or CLI log=<mode>.
+# --- Logging Verbosity ("base" errors only | "mid" + lifecycle events | "full" everything) ---
+# Override per-run without editing code: env COOLEMS_LOG_MODE=base|mid|full or CLI log=<mode>.
 LOG_MODE: str = "mid"
 
 # --- Coolems Distributed Provider Configuration ---
-COOLEMS_SERVER_HOST: str = "0.0.0.0"                    # Host for coolems_server listener (0.0.0.0 = all interfaces including localhost)
+COOLEMS_SERVER_HOST: str = "0.0.0.0"  # Host for coolems_server listener (0.0.0.0 = all interfaces)
 
-# --- Web Relay / Direct WS Connection Constants (shared with CLIENT + relay) ---
-# NOTE: the WEB_RELAY_* / WS_HANDSHAKE_TIMEOUT values below must stay in sync with
-# web_server_relay/index.php (single-file pure-PHP relay — standalone deploy).
-# PROTOCOL VERSION (2026-08-20): version of the COOLEMS WebSocket JSON protocol.
-# Carried in every auth frame ("protocol_version") and echoed back in auth_ok.
-# Both ends MUST agree; a mismatch is rejected with an actionable error instead of
-# silent misbehavior. Bump when adding/removing message types or changing field semantics.
-# (2026-09-08) v3: additive optional frame types queue_status / queue_start (SERVER -> CLIENT,
-# multi-chat request queue). Old clients simply ignore unknown frame types; both ends must
-# still agree on the version number itself (parity enforced by the WS handshake - ws_auth.py closes
-# the socket on a mismatch, CLIENT raises ConnectionError; tripwire:
-# tools/test_tools/test_shared_copies_identical.py).
-# (2026-09-23) v4: relays forward each client's API key + email in 'client_connected' so the BRAIN
-# authenticates every relayed client against its OWN config/.api_keys.json (same logic as direct
-# mode - a client never sends a role). auth_ok frames echo protocol_version on all paths.
+# --- Web Relay / Direct WS Connection Constants (shared with CLIENT + relay index.php) ---
+# PROTOCOL_VERSION rides every auth frame and is echoed in auth_ok; both ends MUST agree (the
+# WS handshake closes the socket on mismatch). Bump when message types or field semantics change.
 PROTOCOL_VERSION: int = 5
-
-USE_WEB_SERVER: Optional[str] = None        # Web relay address "host:port" (None = direct WS mode on LAN)
-WEB_RELAY_MAX_MESSAGE_SIZE: int = 1048576 * 10          # 10 MB max WebSocket message size
-WEB_RELAY_HEARTBEAT_INTERVAL: int = 30        # Ping interval (seconds) for keep-alive
-WEB_RELAY_HEARTBEAT_TIMEOUT: int = 10         # Timeout (s) before a dead peer is dropped
-WS_HANDSHAKE_TIMEOUT: int = 10               # Timeout (s) for the WS auth handshake (brain + client sides)
-WEB_RELAY_DEFAULT_PORT: int = 8443           # Default relay port when USE_WEB_SERVER has no explicit port
-
-# (2026-09-23) The brain->relay link is internet-facing: in relay mode the transport layer
-# FAILS CLOSED unless either full CA verification (True - Let's Encrypt etc.) or a usable
-# cert pin below is configured. No silent CERT_NONE fallback for relay connections anymore.
-WEB_RELAY_VERIFY_SSL_CERTS: bool = False      # Full CA verification of the relay TLS cert (Let's Encrypt). Keep True in production; leave False only when WEB_RELAY_CERT_PIN_FINGERPRINT is set - otherwise relay connections are refused (fail-closed)
-
-# (2026-09-01 S3) Certificate PINNING for the brain->relay link. Stronger than full CA
-# verification for a self-signed relay cert: TLS still encrypts, but trust is an EXACT
-# SHA-256 fingerprint of the relay's certificate -- any other cert (even CA-signed) fails
-# the handshake before a byte of auth data flows. Leave empty to keep the legacy
-# WEB_RELAY_VERIFY_SSL_CERTS behavior. Accepted formats: "sha256/<base64-of-DER>" or a
-# path to the relay's .pem/.crt (fingerprinted at startup). To obtain it once from a
-# trusted network:  openssl s_client -connect <relay>:<port> </dev/null | openssl x509 -outform DER | sha256sum
-WEB_RELAY_CERT_PIN_FINGERPRINT: str = ""
-
-# (2026-11-07) The LICENSE endpoint (https://coolems.com) has NO cert-pin knob on purpose.
-# It is a public CA-signed host (Let's Encrypt), so trust = the system CA bundle + hostname
-# verification (app/license_server.py::_build_ssl_context). A leaf SHA-256 pin would break
-# every license check at each ~90-day LE rotation, and issuer-level pinning is not
-# enforceable in this CPython/OpenSSL build (ssl exposes only the leaf; verify_callback is
-# unreliable — see app/providers/coolems/ssl_pinning.py header). Cert pinning stays for the
-# SELF-SIGNED relay link (WEB_RELAY_CERT_PIN_FINGERPRINT), where it is the right tool.
-COOLEMS_RECONNECT_MIN_DELAY: float = 1.0      # Min delay between reconnect attempts (seconds)
-COOLEMS_RECONNECT_MAX_DELAY: float = 30.0     # Max delay between reconnect attempts (seconds)
+USE_WEB_SERVER: Optional[str] = None              # Web relay address "host:port" (None = direct WS mode on LAN)
+WEB_RELAY_MAX_MESSAGE_SIZE: int = 1048576 * 10    # Max WebSocket message size (bytes)
+WEB_RELAY_HEARTBEAT_INTERVAL: int = 30            # Keep-alive ping interval (s)
+WEB_RELAY_HEARTBEAT_TIMEOUT: int = 10             # Timeout (s) before a dead peer is dropped
+WS_HANDSHAKE_TIMEOUT: int = 10                    # Timeout (s) for the WS auth handshake (brain + client sides)
+WEB_RELAY_DEFAULT_PORT: int = 8443                # Default relay port when USE_WEB_SERVER has no explicit port
+# The brain->relay link fails CLOSED unless full CA verification (True) or a usable cert pin is
+# configured - no silent CERT_NONE fallback. Pin format: "sha256/<base64-of-DER>" or a path to
+# the relay's .pem/.crt; stronger than CA verification for a self-signed relay cert.
+WEB_RELAY_VERIFY_SSL_CERTS: bool = False          # Full CA verification of the relay TLS cert (Let's Encrypt); keep True in production
+WEB_RELAY_CERT_PIN_FINGERPRINT: str = ""          # SHA-256 pin of the relay certificate (empty = use WEB_RELAY_VERIFY_SSL_CERTS behavior)
+COOLEMS_RECONNECT_MIN_DELAY: float = 1.0          # Min delay between relay reconnect attempts (s)
+COOLEMS_RECONNECT_MAX_DELAY: float = 30.0         # Max delay between relay reconnect attempts (s)
 
 # --- Direct WebSocket Mode (PC-to-PC encrypted, no relay server needed) ---
-COOLEMS_DIRECT_WS_PORT: int = 8080               # Port for direct WebSocket server (TLS always ON)
-COOLEMS_DIRECT_WS_CERT_PATH: str = ""            # Path to SSL cert file (leave empty for auto-generated self-signed)
-COOLEMS_DIRECT_WS_KEY_PATH: str = ""             # Path to SSL key file (leave empty for auto-generated self-signed)
-# --- Llama Server Port (single source of truth for the legacy single-instance port) ---
-# (2026-10-02 port-config fix) The port lives in EXACTLY ONE place: LLAMA_SERVER_PORT below.
-# LLAMA_URL is DERIVED from it so the two can never desync. Multi-instance setups
-# use config/llama_servers.json instead (see get_llama_server_instances()).
-LLAMA_SERVER_PORT: int = 5000                           # TCP port for auto-started llama-server (legacy single instance)
+COOLEMS_DIRECT_WS_PORT: int = 8080        # Port for direct WebSocket server (TLS always ON)
+COOLEMS_DIRECT_WS_CERT_PATH: str = ""     # SSL cert file (empty = auto-generated self-signed)
+COOLEMS_DIRECT_WS_KEY_PATH: str = ""      # SSL key file (empty = auto-generated self-signed)
 
-LLAMA_URL: str = f"http://localhost:{LLAMA_SERVER_PORT}"  # llama.cpp server base URL - DERIVED from LLAMA_SERVER_PORT (single knob)
-# The loaded model is NO LONGER hardcoded here (the old value was a dead Ollama-style
-# reference that matched nothing on disk). Source of truth for the active model:
-# config/.last_model_loaded.json - written by app/providers/llama/model_persistence.py
-# after every verified launch/switch; read back on startup (see server.start_server()).
-MODEL_NAME: str = ""  # empty = "load whatever .last_model_loaded.json says"
+# --- Llama Server (legacy single instance + spawn defaults) ---
+LLAMA_SERVER_PORT: int = 5000                       # TCP port for auto-started llama-server (fallback default when llama_servers.json is missing/corrupt)
+LLAMA_URL: str = f"http://localhost:{LLAMA_SERVER_PORT}"  # DERIVED from LLAMA_SERVER_PORT (single knob)
+MODEL_NAME: str = ""                                # Empty = load whatever config/.last_model_loaded.json says
+LLAMA_SERVER_THREADS: int = 8                       # CPU threads for auto-started llama-server
+LLAMA_SERVER_GPU_LAYERS: int = 99                   # GPU layers to offload (99 = all)
+LLAMA_SERVER_PARALLEL: int = 1                      # Default slots for a local instance without per-entry "concurrency"
+LLAMA_MAX_CONCURRENCY: int = 8                      # Hard ceiling per llama instance (1..8)
+LLAMA_SERVER_CACHE_RAM: int = 4096                  # Max RAM (MB) for KV cache (prevents OOM on tool calls)
+LLAMA_SERVER_STARTUP_WAIT_SEC: int = 2              # Sleep (s) between llama health checks
+LLAMA_SERVER_MODEL_LOAD_BUDGET_SEC: int = 240       # Model-load wait budget after /health is up (s). CLIENT MODEL_SWITCH_MAX_WAIT_SEC must stay ABOVE this value.
+LLAMA_MODEL_STATE_TTL_SEC: int = 60                 # How long the in-memory "which model is loaded" state may be trusted without an HTTP round-trip (auto-switch optimization)
+LLAMA_STREAM_STALL_TIMEOUT_SEC: int = 90            # Max silence (s) between SSE chunks before aborting the request as stalled
+LLAMA_AUTO_RESTART_ON_STALL: bool = True            # Kill + restart llama-server after a stall (self-heal)
 
-# --- Strata Backend (2026-11): SERVER_BACKEND = "strata" ---
-# Strata is a SEPARATE local app that serves an OpenAI-compatible (llama.cpp-shaped)
-# HTTP endpoint. The SERVER only talks to it over HTTP: no spawn, no kill, no model
-# loading - Strata owns the process and the model. Every request carries a Bearer token.
-# Must be the port of the Strata endpoint in config/strata_servers.json - the registry
-# probes those entries, this URL is what the relay itself talks to. Same port on both
-# sides, or the relay probes a port nothing serves (ConnectError: "Strata is not running")
-# while the registry happily reports a healthy node. 8081 = ZZZ_STRATA_CLI.bat in the
-# Strata model root (0.0.0.0, no API key); the Strata app's own endpoint is 18500.
-STRATA_SERVER_PORT: int = 8081                          # TCP port of Strata's inference endpoint
-STRATA_URL: str = f"http://localhost:{STRATA_SERVER_PORT}"  # Strata base URL - DERIVED from STRATA_SERVER_PORT (single knob)
-# Bearer token for /props, /v1/models and /v1/chat/completions (/health needs none).
-# Precedence: strata_servers.json entry 'api_key' > this value > env STRATA_API_KEY.
-# Leave empty here and put the real key in config/strata_servers.json (gitignored) or in
-# the environment - never commit a real key.
-STRATA_API_KEY: str = ""
-# NOTE: model routing uses the id Strata reports in /props (its model_alias). The CLIENT
-# picker is built from that id, so clients never send Strata's /v1/models aliases; an alias
-# sent by hand would route to a model group with no workers.
+# Dedicated OCR instance: transcribe_image can spin up its own GLM-OCR + mmproj here and keep it warm.
+LLAMA_OCR_SERVER_PORT: int = 5010          # TCP port for the dedicated OCR llama-server
+LLAMA_OCR_CTX_SIZE: int = 32768            # Context tokens for the OCR instance
+LLAMA_OCR_UNLOAD_AFTER_USE: bool = False   # True = unload right after every successful transcribe_image call; False = keep warm# --- Llama server flags / generation defaults ---
+LLAMA_SERVER_CACHE_TYPE_K: str = "q8_0"    # KV key cache quantization
+LLAMA_SERVER_CACHE_TYPE_V: str = "q8_0"    # KV value cache quantization
+LLAMA_SERVER_FLASH_ATTN: str = "on"        # Flash attention (~30% VRAM savings + speed boost)
+LLAMA_SERVER_NO_MMAP: bool = False         # Disable memory-mapped file loading
+LLAMA_SERVER_NO_WARMUP: bool = False       # Disable server warmup
+LLAMA_SERVER_JINJA: bool = False           # Disable Jinja template processing
+LLAMA_SERVER_FIT: str = "on"               # 'on' adjusts unset args to fit device memory, 'off' disables
+LLAMA_SERVER_TEMP: float = 0.6             # Generation temperature (single source of truth for default temp)
+LLAMA_SERVER_REPEAT_PENALTY: float = 1.1   # Repeat penalty for generation
+LLAMA_SERVER_MAX_NEW_TOKENS: int = 32768   # Max new tokens per request (CONTEXT-GUARD clamps it down when free context room is smaller)
+LLAMA_MIN_SAFE_MAX_TOKENS: int = 2048      # CONTEXT-GUARD floor: never clamp output below this
 
-# --- DeepSeek Backend (2026-11): SERVER_BACKEND = "deepseek" ---
-# DeepSeek is a HOSTED OpenAI-compatible API (https://api.deepseek.com). Like Strata the
-# brain only talks HTTP: no spawn, no kill, no model loading. Every request carries a Bearer
-# key; the request body is transformed to DeepSeek's shape (thinking/reasoning_effort instead
-# of chat_template_kwargs, no top_k/min_p/presence_penalty) and the SSE response back to our
-# shape (delta.reasoning_content -> {type:"thinking"} frames, usage -> TokenStats).
-# Models come from GET /models and are the routing keys (deepseek-flash, deepseek-v4-pro),
-# so the CLIENT picker lists exactly what the account serves and switching = picking another id.
-DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"      # DeepSeek API base URL (no trailing slash)
-# Bearer key for /models and /v1/chat/completions.
-# Precedence: deepseek_servers.json entry 'api_key' > this value > env DEEPSEEK_API_KEY.
-# Leave empty here and put the real key in config/deepseek_servers.json (gitignored) or in
-# the environment - never commit a real key.
-DEEPSEEK_API_KEY: str = ""
-# Output ceiling per request. DeepSeek reports max_output_tokens 393216 per model; the
-# context guard clamps it down when the prompt leaves less room (see deepseek/streaming.py).
-DEEPSEEK_MAX_NEW_TOKENS: int = 32768
+# --- MTP (Multi-Token Prediction) speculative decoding, auto-detected for MTP models ---
+LLAMA_SERVER_MTP_ENABLED: bool = True              # Auto-enable MTP for MTP models
+LLAMA_SERVER_SPEC_TYPE: str = "draft-mtp"          # Speculative decoding type
+LLAMA_SERVER_SPEC_DRAFT_N_MAX: int = 4             # Draft tokens for MTP (2-3 recommended)
+LLAMA_SERVER_SPEC_DRAFT_N_MIN: int = 0             # Min draft tokens
+LLAMA_SERVER_SPEC_DRAFT_P_SPLIT: float = 0.10      # Speculative split probability
+LLAMA_SERVER_SPEC_DRAFT_P_MIN: float = 0.3         # Min speculative prob (greedy, default=0.0)
 
-# --- OpenAI Backend (2026-11): SERVER_BACKEND = "openai" ---
-# OpenAI is a HOSTED OpenAI-compatible API (https://api.openai.com/v1). Same attach-only
-# contract as DeepSeek: no spawn, no kill, no model loading; every request carries a Bearer
-# key. Models come from GET /v1/models and are the routing keys (gpt-4o, gpt-5, o3, ...);
-# /v1/models reports no per-model metadata, so context/vision/effort come from a small
-# static table in app/providers/openai/models.py with safe defaults for unknown ids.
-# Reasoning is sent as reasoning_effort (o-series: top-level, gpt-5: text.reasoning_effort);
-# o-series models reject temperature/top_p, so the payload drops them there.
+# --- Reasoning / Thinking Mode ---
+LLAMA_SERVER_REASONING: bool = False                # Enable reasoning/thinking mode
+LLAMA_SERVER_REASONING_BUDGET: int = 256            # Token budget for reasoning
+LLAMA_SERVER_PRESERVE_THINKING: bool = False        # Preserve thinking in output
+LLAMA_THINKING_BUDGET: dict = {"low": 512, "medium": 1536, "high": 4096}  # Per-level thinking token caps; sent as chat_template_kwargs.thinking_budget only when the model's template declares it. Overridable per entry via a "thinking" block in llama_servers.json.
+
+# --- Strata Backend (SERVER_BACKEND = "strata") - attach-only OpenAI-compatible endpoint ---
+STRATA_SERVER_PORT: int = 8081                            # TCP port of Strata's inference endpoint (must match config/strata_servers.json)
+STRATA_URL: str = f"http://localhost:{STRATA_SERVER_PORT}"  # DERIVED from STRATA_SERVER_PORT (single knob)
+STRATA_API_KEY: str = ""                                  # Bearer fallback key; precedence: strata_servers.json 'api_key' > this value > env STRATA_API_KEY. Never commit a real key.
+
+# --- DeepSeek Backend (SERVER_BACKEND = "deepseek") - hosted OpenAI-compatible API ---
+DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"       # DeepSeek API base URL (no trailing slash)
+DEEPSEEK_API_KEY: str = ""                                # Bearer fallback key; precedence: deepseek_servers.json 'api_key' > this value > env DEEPSEEK_API_KEY. Never commit a real key.
+DEEPSEEK_MAX_NEW_TOKENS: int = 32768                      # Output ceiling per request (context guard clamps it down when the prompt leaves less room)
+
+# --- OpenAI Backend (SERVER_BACKEND = "openai") - hosted OpenAI-compatible API ---
 OPENAI_BASE_URL: str = "https://api.openai.com/v1"        # OpenAI API base URL (includes /v1, no trailing slash)
-# Bearer key for /models and /chat/completions.
-# Precedence: openai_servers.json entry 'api_key' > this value > env OPENAI_API_KEY.
-# Leave empty here and put the real key in config/openai_servers.json (gitignored) or in
-# the environment - never commit a real key.
-OPENAI_API_KEY: str = ""
-# Output ceiling per request; the context guard clamps it down when the prompt leaves less
-# room (see openai/streaming.py).
-OPENAI_MAX_NEW_TOKENS: int = 32768
+OPENAI_API_KEY: str = ""                                  # Bearer fallback key; precedence: openai_servers.json 'api_key' > this value > env OPENAI_API_KEY. Never commit a real key.
+OPENAI_MAX_NEW_TOKENS: int = 32768                        # Output ceiling per request (context guard clamps it down when the prompt leaves less room)
 
 # --- Chrome CDP (Browser Debugging) ---
-CHROME_CDP_PORT: int = 9222                           # Chrome DevTools Protocol debugging port
+CHROME_CDP_PORT: int = 9222                               # Chrome DevTools Protocol debugging port
 
-# --- Local CLIENT Web UI Port ---
-# HTTP port of the local CLIENT web UI. Defined in BOTH config packages on purpose:
-# SERVER root code.py launches CLIENT with it; CLIENT/entry/cli_parser.py uses it as its
-# --port default (CLIENT/client_config/config.py holds the client-side copy). Change ONE, change
-# the other - the two copies must stay equal.
+# --- Local CLIENT Web UI Port (mirror of CLIENT/client_config/config.py CLIENT_UI_PORT - change both together) ---
 CLIENT_UI_PORT: int = 8000
 
 # --- Provider Defaults ---
-PROVIDER_DEFAULT_TIMEOUT: int = 9300                    # HTTP timeout (s) for provider API calls (single source of truth)
-PROFILE_DEFAULT_RATE_LIMIT: int = 30                    # Fallback msg/sec when a profile in profiles.json has no max_rate_limit
+PROVIDER_DEFAULT_TIMEOUT: int = 9300            # HTTP timeout (s) for provider API calls (single source of truth)
+PROFILE_DEFAULT_RATE_LIMIT: int = 30            # Fallback msg/sec when a profile in profiles.json has no max_rate_limit
 
 # --- Streaming Buffer ---
-STREAM_BUFFER_SIZE_CHARS: int = 350                     # Max chars before flushing response buffer
-STREAM_BUFFER_SIZE_MSGS: int = 25                       # Max chunks before flushing buffer
-STREAM_BUFFER_TIMEOUT_SEC: float = 0.15                 # Max hold time (s) before flushing buffer
+STREAM_BUFFER_SIZE_CHARS: int = 350             # Max chars before flushing response buffer
+STREAM_BUFFER_SIZE_MSGS: int = 25               # Max chunks before flushing buffer
+STREAM_BUFFER_TIMEOUT_SEC: float = 0.15         # Max hold time (s) before flushing buffer
 
 # --- Provider Health ---
-HEALTH_CHECK_TIMEOUT: int = 5                           # HTTP timeout (s) for health checks
-HEALTH_CHECK_INTERVAL_SEC: int = 30                     # Seconds between health re-evaluations
-PROVIDER_STARTUP_TIMEOUT: int = 260                      # Max health-check attempts on startup
+HEALTH_CHECK_TIMEOUT: int = 5                   # HTTP timeout (s) for health checks
+HEALTH_CHECK_INTERVAL_SEC: int = 30             # Seconds between health re-evaluations
+PROVIDER_STARTUP_TIMEOUT: int = 260             # Max health-check attempts on startup
 
-# --- Llama Server Configuration ---
-LLAMA_SERVER_THREADS: int = 8                           # CPU threads for auto-started llama-server
-LLAMA_SERVER_GPU_LAYERS: int = 99                       # GPU layers to offload (99 = all)
-# (2026-09-08 multi-chat): the LIVE list of llama servers we create is the hand-editable
-# config/llama_servers.json (see get_llama_server_instances() below). LLAMA_SERVER_PORT now
-# only serves as the FALLBACK default when that file is missing/corrupt, so a fresh checkout
-# behaves exactly like before. Edit llama_servers.json to add more instances (other ports on
-# this machine or remote LAN machines); changes take effect on the next SERVER boot.
+# --- Chat Request Queue (FIFO per model group; free worker slots pick requests up) ---
+QUEUE_MAX_PENDING: int = 32                     # Max requests waiting PER MODEL GROUP
+QUEUE_FULL_GRACE_SEC: float = 5.0               # Wait for queue space before answering retryable "server is full"
+QUEUE_FULL_RETRY_AFTER_SEC: int = 60            # Retry-After hint sent to the client on a full-queue rejection
+QUEUE_MODEL_WAIT_SEC: int = 120                 # Model configured but ALL its nodes down -> retryable error after this
+QUEUE_STATS_LOG_INTERVAL_SEC: int = 15          # Queue-stats heartbeat interval (INFO only on change; 0 = disabled)
 
-# --- Chat Request Queue (2026-09-08 multi-chat; per-model groups 2026-10) ---
-# Every chat request lands in the FIFO queue of its MODEL GROUP; free worker slots pick them up.
-QUEUE_MAX_PENDING: int = 32                             # Max requests waiting PER MODEL GROUP (Qwen 32 + Gemma 32 ...)
-# (2026-10 fleet) A full group does NOT reject instantly: we wait this long for one of its
-# slots to free, then answer with a RETRYABLE "server is full" error. No penalty, no ban,
-# no backoff lock - the client simply resends. This wait is also the natural retry spacing.
-QUEUE_FULL_GRACE_SEC: float = 5.0                       # Max wait for queue space before answering "server is full"
-QUEUE_FULL_RETRY_AFTER_SEC: int = 60                    # Hint sent to the client (seconds) on a full-queue rejection
-QUEUE_MODEL_WAIT_SEC: int = 120                         # Model configured but ALL its nodes down -> retryable error after this
-# (2026-09-10 log-noise fix) Seconds between queue-stats CHECKS. An INFO line is logged only when the
-# snapshot CHANGES vs the previous check (first tick = baseline); unchanged idle ticks go to DEBUG and stay
-# silent by default. 0 = disabled entirely.
-QUEUE_STATS_LOG_INTERVAL_SEC: int = 15                  # Queue-stats heartbeat interval, see comment above
-# (2026-08-26) Dedicated OCR instance: the main chat server may run a non-vision model,
-# so transcribe_image can spin up its own GLM-OCR + mmproj on this side port and keep it warm.
-LLAMA_OCR_SERVER_PORT: int = 5010                      # TCP port for the dedicated OCR llama-server
-LLAMA_OCR_CTX_SIZE: int = 32768                       # Context tokens for the OCR instance (images + 4k output fit easily; keeps VRAM low)
-# (2026-08-27) After a SUCCESSFUL transcription on the dedicated OCR instance, terminate it again to
-# free its VRAM. True = unload right after every successful transcribe_image call (next use pays the
-# cold-start cost of a few seconds); False = keep the process warm so back-to-back OCR calls are instant.
-LLAMA_OCR_UNLOAD_AFTER_USE: bool = False              # Unload dedicated OCR llama-server after each successful tool use
-LLAMA_SERVER_STARTUP_WAIT_SEC: int = 2                  # Sleep (s) between llama health checks
-# (2026-09-09 switch-timeout fix) How long (s) to wait for the model to ACTUALLY LOAD after /health
-# comes up, in BOTH start_server() and the (removed) reload path. Sized for a COLD load of a ~23 GB 27B-class
-# GGUF on consumer hardware: warm loads finish in ~20-90 s, but cold page cache + MTP draft-context init
-# can need several minutes. The old hardcoded 120 s (60 x 2s) killed the new server mid-load during a
-# model switch and left the instance with no model at all. NOTE: CLIENT MODEL_SWITCH_MAX_WAIT_SEC
-# (CLIENT/client_config/config.py, 300 s) must stay ABOVE this value + port-free wait margin.
-LLAMA_SERVER_MODEL_LOAD_BUDGET_SEC: int = 240          # Model-load wait budget after /health is up (s)
-    
-# --- Llama Model State Cache (2026-08-18 AUTO-SWITCH optimization) ---
-# How long (s) the in-memory "which model is loaded" state may be trusted WITHOUT an HTTP
-# /v1/models round-trip. server.py marks it after every verified launch, so within this TTL
-# chat requests pay ZERO extra latency for the auto-switch check.
-LLAMA_MODEL_STATE_TTL_SEC: int = 60
-
-# --- Llama Streaming Stall Detection (b10441 hang fix) ---
-# If NO SSE chunk arrives from llama-server for this long, the request is
-# considered stalled (server frozen / pipe deadlock). 90s covers even a very
-# slow cold prefill of a ~50k-token prompt on consumer GPUs.
-LLAMA_STREAM_STALL_TIMEOUT_SEC: int = 90                 # Max silence (s) between SSE chunks before aborting the request
-LLAMA_AUTO_RESTART_ON_STALL: bool = True                 # Kill + restart llama-server after a stall (self-heal, like old code's auto-restart)
-
-# --- Llama Server Optimization (Qwen3.6 / MoE) ---
-# Based on research: aminrj.com, llama.cpp best practices
-# These flags dramatically improve VRAM usage and throughput for Qwen3.6
-LLAMA_SERVER_CACHE_TYPE_K: str = "q8_0"                 # KV key cache quantization q8_0 f16
-LLAMA_SERVER_CACHE_TYPE_V: str = "q8_0"                 # KV value cache quantization
-LLAMA_SERVER_FLASH_ATTN: str = "on"                     # Flash attention (~30% VRAM savings + speed boost)
-LLAMA_SERVER_PARALLEL: int = 1                          # DEFAULT slots for a LOCAL instance without "concurrency"; also OCR
-# (2026-10 fleet) Concurrency is now per instance: config/llama_servers.json "concurrency": N
-# for LOCAL entries (we spawn them with --parallel N) and discovered from each REMOTE node's
-# /props.total_slots (its node launcher owns the number). This cap is a sanity guard only.
-LLAMA_MAX_CONCURRENCY: int = 8                          # Hard ceiling per llama instance (1..8)
-LLAMA_SERVER_CACHE_RAM: int = 4096                      # Max RAM (MB) for KV cache (prevents OOM on tool calls)
-
-# --- Llama Server MTP (Multi-Token Prediction) Support ---
-# For MTP models (e.g. Qwen3.6-27B-MTP), these params enable speculative decoding
-# for >2x speedup. Auto-detected by server.py via model_utils._is_mtp_model(): first the
-# 'MTP' filename heuristic, then a header scan of the .gguf itself (baked-in MTP tensors /
-# '<arch>.nextn_predict_layers'), so files without 'MTP' in their name are handled too.
-LLAMA_SERVER_MTP_ENABLED: bool = True                          # Auto-enable MTP for MTP models
-LLAMA_SERVER_SPEC_TYPE: str = "draft-mtp"                      # Speculative decoding type
-LLAMA_SERVER_SPEC_DRAFT_N_MAX: int = 4                         # Draft tokens for MTP (2-3 recommended)
-LLAMA_SERVER_SPEC_DRAFT_N_MIN: int = 0                         # Min draft tokens (default 0)
-LLAMA_SERVER_SPEC_DRAFT_P_SPLIT: float = 0.10                  # Speculative split probability
-LLAMA_SERVER_SPEC_DRAFT_P_MIN: float = 0.3                     # Min speculative prob (greedy, default=0.0)
-
-# --- Llama Server File Loading Flags ---
-LLAMA_SERVER_NO_MMAP: bool = False           # Disable memory-mapped file loading
-LLAMA_SERVER_NO_WARMUP: bool = False         # Disable server warmup
-LLAMA_SERVER_JINJA: bool = False             # Disable Jinja template processing
-LLAMA_SERVER_FIT: str = "on"                 # Fit mode: 'on' adjusts unset args to fit device memory, 'off' disables
-
-# --- Server-Level Generation Defaults ---
-LLAMA_SERVER_TEMP: float = 0.6               # Generation temperature (single source of truth for default temp)
-LLAMA_SERVER_REPEAT_PENALTY: float = 1.1     # Repeat penalty for generation
-LLAMA_SERVER_MAX_NEW_TOKENS: int = 32768     # Max new tokens per request (CONTEXT-GUARD clamps it down when free context room is smaller)
-LLAMA_MIN_SAFE_MAX_TOKENS: int = 2048        # CONTEXT-GUARD floor: never clamp output below this. Was a hardcoded 1024, which was too small for a full multi-image answer + TASK DONE marker (2026-09-10 truncation-loop fix).
-
-# --- Reasoning / Thinking Mode ---
-LLAMA_SERVER_REASONING: bool = False         # Enable reasoning/thinking mode
-LLAMA_SERVER_REASONING_BUDGET: int = 256     # Token budget for reasoning
-LLAMA_SERVER_PRESERVE_THINKING: bool = False # Preserve thinking in output
-# Per-level reasoning token budget (2026-11-27): the level now also caps thinking tokens.
-# Sent as chat_template_kwargs.thinking_budget only when the model's template declares it
-# (ThinkingPolicy.budget); 0 disables that level's cap. Overridable per server with a
-# "thinking": {"budgets": {...}} block in config/llama_servers.json.
-LLAMA_THINKING_BUDGET: dict = {"low": 512, "medium": 1536, "high": 4096}
-
-# --- Timeouts ---
-OCR_TIMEOUT: int = 120                                  # Timeout (s) for OCR API
-
-# --- OCR ---
-OCR_MAX_TOKENS: int = 4096                              # Max tokens for OCR model
-
-# --- Web Search ---
-WEB_SEARCH_DEFAULT_MAX_RESULTS: int = 20                # Max search results returned
-WEB_SEARCH_DDGS_DEFAULT_RESULTS: int = 5                # Default DDGS results fetched
-WEB_SEARCH_WIKIPEDIA_TIMEOUT: int = 15                  # Timeout (s) for Wikipedia API
-WEB_SEARCH_DDGS_TIMEOUT: int = 20                       # Timeout (s) for DuckDuckGo HTML
-WEB_SEARCH_BING_TIMEOUT: int = 15                       # Timeout (s) for Bing HTML
-WEB_SEARCH_SEARXNG_TIMEOUT: int = 15                    # Timeout (s) for SearXNG HTML
-WEB_SEARCH_RESULT_SNIPPET_CHARS: int = 200              # Max chars per result snippet
-# One shared deadline for a whole web_search call (2026-11-06 rewrite): every enabled
-# provider runs concurrently, so the call is bounded by this instead of the sum of the
-# per-engine timeouts (the old sequential chain could run minutes on dead engines).
-WEB_SEARCH_OVERALL_DEADLINE_SEC: int = 12               # Overall web_search deadline (s)
-# Report size sent to the model; the full report spills to .temp/spill/ with a locator.
-WEB_SEARCH_OUTPUT_MAX_CHARS: int = 8000                 # Max chars of web_search output
+# --- OCR / Timeouts ---
+OCR_TIMEOUT: int = 120                          # Timeout (s) for OCR API
+OCR_MAX_TOKENS: int = 4096                      # Max tokens for OCR model# --- Web Search ---
+WEB_SEARCH_DEFAULT_MAX_RESULTS: int = 20        # Max search results returned
+WEB_SEARCH_DDGS_DEFAULT_RESULTS: int = 5        # Default DDGS results fetched
+WEB_SEARCH_WIKIPEDIA_TIMEOUT: int = 15          # Timeout (s) for Wikipedia API
+WEB_SEARCH_DDGS_TIMEOUT: int = 20               # Timeout (s) for DuckDuckGo HTML
+WEB_SEARCH_BING_TIMEOUT: int = 15               # Timeout (s) for Bing HTML
+WEB_SEARCH_SEARXNG_TIMEOUT: int = 15            # Timeout (s) for SearXNG HTML
+WEB_SEARCH_RESULT_SNIPPET_CHARS: int = 200      # Max chars per result snippet
+WEB_SEARCH_OVERALL_DEADLINE_SEC: int = 12       # One shared deadline for a whole web_search call (providers run concurrently)
+WEB_SEARCH_OUTPUT_MAX_CHARS: int = 8000         # Report size sent to the model (full report spills to .temp/spill/ with a locator)
 WEB_SEARCH_SEARXNG_INSTANCES: list = [
     "https://searx.be",
     "https://search.bus-hit.me",
@@ -333,49 +157,31 @@ WEB_SEARCH_SEARXNG_INSTANCES: list = [
 ]
 
 # --- File Handling (shipped to CLIENT tools via config_constants) ---
-FILE_EXEC_OUTPUT_TRUNCATE_CHARS: int = 10000            # Max python_exec output chars
-FILE_EXEC_ERROR_TRUNCATE_CHARS: int = 2000              # Max python_exec error chars
-FILE_EXEC_TIMEOUT: int = 300                            # Timeout (s) for python_exec (5 minutes)
+FILE_EXEC_OUTPUT_TRUNCATE_CHARS: int = 10000    # Max python_exec output chars
+FILE_EXEC_ERROR_TRUNCATE_CHARS: int = 2000      # Max python_exec error chars
+FILE_EXEC_TIMEOUT: int = 300                    # Timeout (s) for python_exec (5 minutes)
 
 # --- Image Generation (shipped to CLIENT tools via config_constants) ---
-IMAGE_SUBPROCESS_TIMEOUT: int = 300                     # Max wait (s) for image gen subprocess
-IMAGE_SUBPROCESS_TIMEOUT_OFFLOAD: int = 1800            # Max wait (s) for GPU-offloaded tiers (v21: the Qwen high tier streams a 20B MMDiT through CPU offload at every step; low tier likewise): slower warm-up + first-run multi-GB download safety net
-# (2026-09-20 user-defined tier override) Pin the image-gen model line INSTEAD of letting
-# generate_image auto-classify by probed VRAM:
-#   'auto' = classify by GPU VRAM (high / mid / low - see tools/generate_tool TIER_MODELS)
-#   'high' = Qwen/Qwen-Image fp8 + cpu offload (img2img via Qwen/Qwen-Image-Edit; needs a >= 24 GB card)
-#   'mid'  = Z-Image-Turbo fp8, ~9 guidance-free steps (~17 GB peak resident, auto-offloaded below ~18 GB)
-#   'low'  = SANA-Sprint + cpu offload (peak ~5.3 GB, resolution-clamped) - smallest model,
-#            fastest generation and the smallest download even on a big card like a 5090.
-# SAFETY: if the probed GPU has less VRAM than the pinned tier's minimum, generate_image
-# falls back to the auto-classified tier instead of OOMing (logged loudly).
+IMAGE_SUBPROCESS_TIMEOUT: int = 300             # Max wait (s) for image gen subprocess
+IMAGE_SUBPROCESS_TIMEOUT_OFFLOAD: int = 1800    # Max wait (s) for GPU-offloaded tiers (slower warm-up + multi-GB first-run download safety net)
+# Pin the image-gen model line instead of auto-classifying by probed VRAM:
+#   'auto' = classify by GPU VRAM | 'high' = Qwen-Image fp8 + cpu offload (>= 24 GB card)
+#   'mid'  = Z-Image-Turbo fp8 (~9 steps, ~17 GB peak) | 'low' = SANA-Sprint + cpu offload (~5.3 GB peak)
+# If the probed GPU has less VRAM than the pinned tier's minimum, generate_image falls back to
+# the auto-classified tier instead of OOMing (logged loudly).
 IMAGE_GEN_TIER_OVERRIDE: str = "low"
-TOOLS_BOOTSTRAP_TIMEOUT_SEC: int = 10800                # Max wait (s) for a self-unpacking tool's first-run setup (venv create + pip install + large model download; 3h safety net so slow links can finish multi-GB downloads)
+TOOLS_BOOTSTRAP_TIMEOUT_SEC: int = 10800        # Max wait (s) for a self-unpacking tool's first-run setup (venv + pip install + large model download; 3h safety net)
 
 
-# Path to the hand-editable llama server instance list (single source of truth for which
-# llama servers we create - see get_llama_server_instances()). The .example.json template is
-# shipped; bootstrap.py seeds the real file from it at first boot. Gitignored: per-machine.
-LLAMA_SERVERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llama_servers.json")
-
-# (2026-10 fleet) Extra local directories scanned for .gguf models. Profiles no longer
-# carry model folders (they authorize by FILENAME), so the scanner owns the search path:
-# llama_server/models is always scanned (flat + one subfolder deep), plus the folder of
-# the model persisted in .last_model_loaded.json, plus these optional absolute paths.
-LLAMA_MODEL_DIRS: list = []
-
-# --- Derived Helpers ---
-
+# ---------------------------------------------------------------------------
+# Derived helpers
+# ---------------------------------------------------------------------------
 
 def get_api_url() -> str:
     """Return the API URL for the currently selected provider.
 
-    coolems_server picks its local LLM engine from SERVER_BACKEND: "llama" -> LLAMA_URL,
-    "strata" -> STRATA_URL (the brain attaches to Strata, it never spawns it),
-    "deepseek" -> DEEPSEEK_BASE_URL (hosted API, attach-only),
-    "openai" -> OPENAI_BASE_URL (hosted API, attach-only),
-    "dynamic" -> LLAMA_URL (the mixed registry owns real routing; this URL is only the
-    local disk-scan/OCR primary)."""
+    coolems_server picks its local LLM engine from SERVER_BACKEND: "llama"/"dynamic" -> LLAMA_URL,
+    "strata" -> STRATA_URL, "deepseek" -> DEEPSEEK_BASE_URL, "openai" -> OPENAI_BASE_URL."""
     if PROVIDER in ("llama", "coolems_server"):
         if SERVER_BACKEND == "strata":
             return STRATA_URL
@@ -383,25 +189,18 @@ def get_api_url() -> str:
             return DEEPSEEK_BASE_URL
         if SERVER_BACKEND == "openai":
             return OPENAI_BASE_URL
-        if SERVER_BACKEND == "dynamic":
-            return LLAMA_URL
         return LLAMA_URL
     elif PROVIDER == "coolems_client":
         return ""  # Client connects via encrypted WebSocket, no local API URL needed
     raise ValueError(f"Unknown provider: {PROVIDER}")
 
 
-def get_provider_name() -> str:
-    """Return the currently selected provider name."""
-    return PROVIDER
-
-
 def set_server_backend(name: str) -> None:
     """Runtime override of the local LLM engine ("llama" | "strata" | "deepseek" | "openai" | "dynamic").
 
-    code.py calls this when the CLI names the engine explicitly, which is more specific than
-    config.SERVER_BACKEND. Both copies are updated: get_api_url() reads this module's global
-    while app code reads config.SERVER_BACKEND from the package re-export.
+    code.py calls this when the CLI names the engine explicitly. Both copies are updated:
+    get_api_url() reads this module's global while app code reads config.SERVER_BACKEND from
+    the package re-export.
     """
     global SERVER_BACKEND
     SERVER_BACKEND = name
@@ -409,699 +208,39 @@ def set_server_backend(name: str) -> None:
         import config as _pkg
         _pkg.SERVER_BACKEND = name
     except Exception:  # pragma: no cover - defensive
-        pass
-
-
-# ---------------------------------------------------------------------------
-# Llama server instances - config/llama_servers.json (2026-09-08 multi-chat)
-# ---------------------------------------------------------------------------
-
-_logger = _logging.getLogger("COOLEMS.Config")
-
-
-@_dataclass(frozen=True)
-class LlamaServerInstance:
-    """One llama-server instance to create/attach at boot.
-
-    Fields: name, host, port - endpoint identity. concurrency - None means DISCOVER from
-    /props.total_slots, an int is an upper bound. thinking - optional per-entry override of
-    what this model's thinking controls are; discovery from the endpoint's chat template is
-    the default, this pins the truth for an ambiguous or vendor-patched template, e.g.
-      "thinking": {"efforts": ["low","medium","xhigh"], "default": "medium",
-                   "toggle": true, "preserve": true, "hint": "unsloth patch"}
-    or the shorthand "thinking": ["low","medium","xhigh"]. Unstated fields stay as
-    discovered (app/providers/llama/thinking.py).
-    """
-    name: str
-    host: str
-    port: int
-    concurrency: Optional[int] = None
-    thinking: Optional[dict] = None
-
-    @property
-    def api_url(self) -> str:
-        return f"http://{self.host}:{self.port}"
-
-    @property
-    def is_local(self) -> bool:
-        """Loopback = the instance WE spawn. Everything else is attach-only."""
-        return self.host.strip().lower() in ("127.0.0.1", "localhost", "::1")
-
-
-def _parse_instance_concurrency(entry: dict, loopback: bool, index: int) -> Optional[int]:
-    """Validate one llama_servers.json 'concurrency' (alias 'parallel') value.
-
-    None on missing/bad input means "discover from /props.total_slots". A local instance with
-    None is spawned with --parallel LLAMA_SERVER_PARALLEL, after which discovery takes over.
-    An explicit int is an upper bound and the exact spawn value for a local instance.
-    """
-    raw = entry.get("concurrency", entry.get("parallel"))
-    if raw is None:
-        return None
-
-    # bool is a subclass of int in Python - reject it explicitly.
-    if isinstance(raw, bool) or not isinstance(raw, int):
-        _logger.warning(
-            "[CONFIG] llama_servers.json entry #%d has an invalid 'concurrency' (%r) - "
-            "%s", index, raw,
-            f"spawning with {LLAMA_SERVER_PARALLEL} slot(s), then discovering from /props"
-            if loopback else "will discover it from /props",
-        )
-        return None
-
-    if raw < 1:
-        _logger.warning(
-            "[CONFIG] llama_servers.json entry #%d has 'concurrency' < 1 (%r) - %s",
-            index, raw,
-            f"spawning with {LLAMA_SERVER_PARALLEL} slot(s), then discovering from /props"
-            if loopback else "will discover it from /props",
-        )
-        return None
-
-    if raw > LLAMA_MAX_CONCURRENCY:
-        _logger.warning(
-            "[CONFIG] llama_servers.json entry #%d 'concurrency' %d exceeds LLAMA_MAX_CONCURRENCY=%d - clamped",
-            index, raw, LLAMA_MAX_CONCURRENCY,
-        )
-        return LLAMA_MAX_CONCURRENCY
-
-    return raw
-
-
-def _parse_instance_ctx_per_slot(entry: dict, source: str, index: int) -> Optional[int]:
-    """Validate an optional ``ctx_per_slot`` override on a server instance entry.
-
-     Only a fallback for an endpoint whose /props reports no n_ctx: a
-    reported per-slot context always wins (backend_registry.refresh_props overwrites this).
-    Bad input is said and ignored - it must never stop a boot.
-    """
-    raw = entry.get("ctx_per_slot")
-    if raw is None:
-        return None
-    # bool is a subclass of int in Python - reject it explicitly.
-    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
-        _logger.warning(
-            "[CONFIG] %s entry #%d has an invalid 'ctx_per_slot' (%r) - ignored "
-            "(the per-slot context comes from /props)", source, index, raw
-        )
-        return None
-    return raw
-
-
-def _parse_thinking(entry: dict, source: str, index: int) -> Optional[dict]:
-    """Validate an optional 'thinking' override on a server entry.
-
-    Accepts the shorthand list ["low","medium","xhigh"] or an object
-    {efforts, default, toggle, preserve, budget, enforced, emit_only, hint}. Bad input is
-    logged and ignored, leaving thinking to chat-template discovery - a hand-edited file must
-    never stop a boot.
-    """
-    raw = entry.get("thinking")
-    if raw is None:
-        return None
-    if isinstance(raw, (list, tuple)):
-        efforts = [str(e).strip().lower() for e in raw if str(e).strip()]
-        return {"efforts": efforts} if efforts else None
-    if not isinstance(raw, dict):
-        _logger.warning("[CONFIG] %s entry #%d has an invalid 'thinking' (%r) - ignored "
-                        "(expected a list of levels or an object)", source, index, raw)
-        return None
-    out: dict = {}
-    efforts = raw.get("efforts", raw.get("values"))
-    if isinstance(efforts, (list, tuple)):
-        cleaned = [str(e).strip().lower() for e in efforts if str(e).strip()]
-        if cleaned:
-            out["efforts"] = cleaned
-    elif efforts is not None:
-        _logger.warning("[CONFIG] %s entry #%d 'thinking.efforts' is not a list (%r) - ignored",
-                        source, index, efforts)
-    for key in ("default", "hint"):
-        val = raw.get(key)
-        if isinstance(val, str) and val.strip():
-            out[key] = val.strip().lower() if key == "default" else val.strip()
-    for key in ("toggle", "preserve", "budget", "enforced", "emit_only"):
-        val = raw.get(key)
-        if isinstance(val, bool):
-            out[key] = val
-    budgets = raw.get("budgets")
-    if isinstance(budgets, dict):
-        clean: dict = {}
-        for k, v in budgets.items():
-            if isinstance(v, bool) or not isinstance(v, int) or v < 0:
-                _logger.warning("[CONFIG] %s entry #%d 'thinking.budgets.%s' is not a "
-                                "non-negative int (%r) - that level stays uncapped",
-                                source, index, k, v)
-                continue
-            clean[str(k).strip().lower()] = v
-        if clean:
-            out["budgets"] = clean
-    elif budgets is not None:
-        _logger.warning("[CONFIG] %s entry #%d 'thinking.budgets' is not an object (%r) "
-                        "- ignored (global LLAMA_THINKING_BUDGET applies)", source, index, budgets)
-    return out or None
-
-
-def _default_local_instance() -> "LlamaServerInstance":
-    """The always-present local instance (single-server behaviour).
-
-    concurrency=None: slots are discovered from /props after the spawn, which uses
-    --parallel LLAMA_SERVER_PARALLEL as a launch fallback (see ensure_started()).
-    """
-    return LlamaServerInstance("local", "127.0.0.1", LLAMA_SERVER_PORT, None)
-
-
-def _write_default_local_file(path: str) -> None:
-    """Re-create a missing llama_servers.json with the
-    default local entry. Best-effort - a write failure only costs one boot cycle.
-    """
-    try:
-        payload = _json.dumps(
-            [{"name": "local", "host": "127.0.0.1", "port": LLAMA_SERVER_PORT}],
-            indent=2,
-        ) + "\n"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(payload)
-    except OSError as e:
-        _logger.error("[CONFIG] Could not re-create %s: %s", path, e)
-
-
-def get_llama_server_instances() -> list["LlamaServerInstance"]:
-    """Fresh read + validation of config/llama_servers.json.
-
-    The file is the single source of truth for WHICH llama servers we create and is re-read
-    on every call (boot reads it once; tests may point LLAMA_SERVERS_FILE elsewhere).
-    """
-    path = LLAMA_SERVERS_FILE
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = _json.load(f)
-    except FileNotFoundError:
-        # (2026-09-09 default-local fix) always keep a local entry in the list and
-        # re-seed the missing file so it exists for hand-editing afterwards.
-        _logger.warning(
-            "[CONFIG] %s not found - recreating it with the default local instance 127.0.0.1:%d",
-            path, LLAMA_SERVER_PORT,
-        )
-        _write_default_local_file(path)
-        return [_default_local_instance()]
-    except (OSError, ValueError) as e:
-        _logger.warning(
-            "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default local instance 127.0.0.1:%d "
-            "(the corrupt file is left in place for inspection; fix it to configure more instances)",
-            path, e, LLAMA_SERVER_PORT,
-        )
-        return [_default_local_instance()]
-
-    if not isinstance(raw, list):
-        _logger.warning(
-            "[CONFIG] %s must be a JSON LIST of {name, host, port, concurrency} entries - using the default local instance 127.0.0.1:%d",
-            path, LLAMA_SERVER_PORT,
-        )
-        return [_default_local_instance()]
-
-    instances: list[LlamaServerInstance] = []
-    seen: set[tuple[str, int]] = set()
-    for i, entry in enumerate(raw):
-        if not isinstance(entry, dict):
-            _logger.warning("[CONFIG] llama_servers.json entry #%d is not an object - skipped", i)
-            continue
-        host = str(entry.get("host") or "").strip()
-        port_raw = entry.get("port")
-        name = str(entry.get("name") or "").strip()
-        if not host:
-            _logger.warning("[CONFIG] llama_servers.json entry #%d has no 'host' - skipped", i)
-            continue
-        # bool is a subclass of int in Python - reject it explicitly.
-        if isinstance(port_raw, bool) or not isinstance(port_raw, int) or not (0 < port_raw < 65536):
-            _logger.warning(
-                "[CONFIG] llama_servers.json entry #%d has an invalid 'port' (%r) - skipped", i, port_raw
-            )
-            continue
-        key = ("127.0.0.1" if host.lower() == "localhost" else host.lower(), port_raw)
-        if key in seen:
-            _logger.warning("[CONFIG] llama_servers.json duplicate host:port %s:%d - deduped", host, port_raw)
-            continue
-        seen.add(key)
-        loopback = host.lower() in ("127.0.0.1", "localhost", "::1")
-        concurrency = _parse_instance_concurrency(entry, loopback=loopback, index=i)
-        instances.append(
-            LlamaServerInstance(name or f"{host}:{port_raw}", host, port_raw, concurrency,
-                                thinking=_parse_thinking(entry, "llama_servers.json", i))
-        )
-
-    if not instances:
-        _logger.warning(
-            "[CONFIG] %s has no valid entries - using the default local instance 127.0.0.1:%d "
-            "(the file is kept; add a {name, host, port, concurrency} entry to configure more instances)",
-            path, LLAMA_SERVER_PORT,
-        )
-        return [_default_local_instance()]
-
-    return instances
-
-
-# ---------------------------------------------------------------------------
-# Strata instances - config/strata_servers.json (2026-11 strata backend)
+        pass# ---------------------------------------------------------------------------
+# Backend-instance loaders (config/_instances/ subpackage) - thin wrappers that inject
+# this module's tuning constants so the loaders stay free of circular imports. The loader
+# functions and dataclasses are also re-exported here for `from config.config import ...`.
 # ---------------------------------------------------------------------------
 
-# Path to the hand-editable Strata endpoint list. Same contract as llama_servers.json, but
-# every entry is ATTACH-ONLY: Strata starts its own inference process, so the brain only
-# probes and talks HTTP to it. Gitignored (per-machine, carries the Bearer key); the
-# .example.json template is tracked and bootstrap.py seeds the real file at first boot.
-STRATA_SERVERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "strata_servers.json")
+from ._instances.base import LlamaServerInstance  # noqa: F401,E402  (re-export for `from config.config import ...`)
+from ._instances.hosted import HostedApiServerInstance  # noqa: F401,E402
+from ._instances.llama import (LLAMA_SERVERS_FILE, get_llama_server_instances as _load_llama)  # noqa: F401,E402
+from ._instances.strata import (STRATA_SERVERS_FILE, StrataServerInstance,  # noqa: F401,E402
+                                get_strata_server_instances as _load_strata, strata_auth_headers)  # noqa: F401
+from ._instances.deepseek import (DEEPSEEK_SERVERS_FILE, DeepSeekServerInstance, deepseek_auth_headers,  # noqa: F401,E402
+                                  get_deepseek_server_instances as _load_deepseek)
+from ._instances.openai_backend import (OPENAI_SERVERS_FILE, OpenAIServerInstance, openai_auth_headers,  # noqa: F401,E402
+                                        get_openai_server_instances as _load_openai)
 
 
-@_dataclass(frozen=True)
-class StrataServerInstance(LlamaServerInstance):
-    """One endpoint to attach to at boot."""
-    api_key: Optional[str] = None
-    ctx_per_slot: Optional[int] = None
-
-    @property
-    def kind(self) -> str:
-        return "strata"
-
-    @property
-    def is_spawnable(self) -> bool:
-        """False always: owns its process, the brain only attaches."""
-        return False
+def get_llama_server_instances(path: Optional[str] = None) -> list[LlamaServerInstance]:
+    """Fresh read + validation of config/llama_servers.json (see config/_instances/llama.py)."""
+    return _load_llama(LLAMA_SERVER_PORT, LLAMA_SERVER_PARALLEL, LLAMA_MAX_CONCURRENCY, path=path)
 
 
-def strata_auth_headers(api_key: Optional[str]) -> Optional[dict]:
-    """Bearer auth headers for a endpoint, or None when no key is configured."""
-    key = (api_key or "").strip()
-    if not key:
-        return None
-    return {"Authorization": f"Bearer {key}"}
+def get_strata_server_instances(path: Optional[str] = None) -> list[StrataServerInstance]:
+    """Fresh read + validation of config/strata_servers.json (see config/_instances/strata.py)."""
+    return _load_strata(STRATA_SERVER_PORT, STRATA_API_KEY, LLAMA_SERVER_PARALLEL,
+                        LLAMA_MAX_CONCURRENCY, path=path)
 
 
-def _default_strata_instance() -> "StrataServerInstance":
-    """The always-present local endpoint (127.0.0.1:STRATA_SERVER_PORT)."""
-    return StrataServerInstance("strata", "127.0.0.1", STRATA_SERVER_PORT,
-                                concurrency=None, api_key=None)
+def get_deepseek_server_instances(path: Optional[str] = None) -> list[DeepSeekServerInstance]:
+    """Fresh read + validation of config/deepseek_servers.json (see config/_instances/deepseek.py)."""
+    return _load_deepseek(DEEPSEEK_API_KEY, LLAMA_SERVER_PARALLEL, LLAMA_MAX_CONCURRENCY, path=path)
 
 
-def _write_default_strata_file(path: str) -> None:
-    """Re-create a missing strata_servers.json with the default local entry. Best-effort."""
-    try:
-        payload = _json.dumps(
-            [{"name": "strata", "host": "127.0.0.1", "port": STRATA_SERVER_PORT, "api_key": ""}],
-            indent=2,
-        ) + "\n"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(payload)
-    except OSError as e:
-        _logger.error("[CONFIG] Could not re-create %s: %s", path, e)
-
-
-def get_strata_server_instances() -> list["StrataServerInstance"]:
-    """Fresh read + validation of config/strata_servers.json (mirror of the llama loader).
-
-    Hand-edited file, so forgiving but loud: a non-object entry, missing host or bad port is
-    skipped with a warning; duplicate host:port is deduped (first wins); a missing 'api_key'
-    falls back to config.STRATA_API_KEY, then env STRATA_API_KEY; an empty or invalid list
-    falls back to the default local endpoint, and a missing file is re-seeded with that
-    entry. Returns a non-empty list of StrataServerInstance.
-    """
-    path = STRATA_SERVERS_FILE
-    env_key = (os.environ.get("STRATA_API_KEY") or "").strip()
-    config_key = (STRATA_API_KEY or "").strip()
-
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = _json.load(f)
-    except FileNotFoundError:
-        _logger.warning(
-            "[CONFIG] %s not found - recreating it with the default local endpoint 127.0.0.1:%d",
-            path, STRATA_SERVER_PORT,
-        )
-        _write_default_strata_file(path)
-        return [_default_strata_instance()]
-    except (OSError, ValueError) as e:
-        _logger.warning(
-            "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default local endpoint 127.0.0.1:%d "
-            "(the corrupt file is left in place for inspection; fix it to configure more endpoints)",
-            path, e, STRATA_SERVER_PORT,
-        )
-        return [_default_strata_instance()]
-
-    if not isinstance(raw, list):
-        _logger.warning(
-            "[CONFIG] %s must be a JSON LIST of {name, host, port, api_key, concurrency} entries "
-            "- using the default local endpoint 127.0.0.1:%d",
-            path, STRATA_SERVER_PORT,
-        )
-        return [_default_strata_instance()]
-
-    instances: list[StrataServerInstance] = []
-    seen: set[tuple[str, int]] = set()
-    for i, entry in enumerate(raw):
-        if not isinstance(entry, dict):
-            _logger.warning("[CONFIG] strata_servers.json entry #%d is not an object - skipped", i)
-            continue
-        host = str(entry.get("host") or "").strip()
-        port_raw = entry.get("port")
-        name = str(entry.get("name") or "").strip()
-        if not host:
-            _logger.warning("[CONFIG] strata_servers.json entry #%d has no 'host' - skipped", i)
-            continue
-        # bool is a subclass of int in Python - reject it explicitly.
-        if isinstance(port_raw, bool) or not isinstance(port_raw, int) or not (0 < port_raw < 65536):
-            _logger.warning(
-                "[CONFIG] strata_servers.json entry #%d has an invalid 'port' (%r) - skipped", i, port_raw
-            )
-            continue
-        key = ("127.0.0.1" if host.lower() == "localhost" else host.lower(), port_raw)
-        if key in seen:
-            _logger.warning("[CONFIG] strata_servers.json duplicate host:port %s:%d - deduped", host, port_raw)
-            continue
-        seen.add(key)
-        loopback = host.lower() in ("127.0.0.1", "localhost", "::1")
-        concurrency = _parse_instance_concurrency(entry, loopback=loopback, index=i)
-        api_key = str(entry.get("api_key") or "").strip() or config_key or env_key or None
-        ctx_per_slot = _parse_instance_ctx_per_slot(entry, "strata_servers.json", i)
-        instances.append(
-            StrataServerInstance(name or f"{host}:{port_raw}", host, port_raw,
-                                 concurrency,
-                                 thinking=_parse_thinking(entry, "strata_servers.json", i),
-                                 api_key=api_key, ctx_per_slot=ctx_per_slot)
-        )
-
-    if not instances:
-        _logger.warning(
-            "[CONFIG] strata_servers.json has no valid entries - using the default local endpoint 127.0.0.1:%d "
-            "(the file is kept; add a {name, host, port, api_key, concurrency} entry to configure more endpoints)",
-            STRATA_SERVER_PORT,
-        )
-        return [_default_strata_instance()]
-
-    return instances
-# ---------------------------------------------------------------------------
-# DeepSeek endpoints - config/deepseek_servers.json (2026-11 deepseek backend)
-# ---------------------------------------------------------------------------
-
-# Path to the hand-editable DeepSeek endpoint list. Same contract as strata_servers.json,
-# but the host is a hosted API (https://api.deepseek.com), so an entry carries a base_url
-# instead of host/port. Every entry is ATTACH-ONLY: no process, no model loading. Gitignored
-# (per-machine, carries the Bearer key); the .example.json template is tracked and
-# bootstrap.py seeds the real file at first boot.
-DEEPSEEK_SERVERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "deepseek_servers.json")
-
-
-@_dataclass(frozen=True)
-class DeepSeekServerInstance(LlamaServerInstance):
-    """One hosted DeepSeek endpoint to attach to at boot.
-
-    base_url is the endpoint identity (host/port are derived from it so the inherited
-    api_url property still works). ctx_per_slot is the per-model context window used when
-    /models reports none. concurrency is the fan-out cap for this endpoint (DeepSeek has no
-    /props.total_slots); None means the registry default of one slot per model.
-    """
-    api_key: Optional[str] = None
-    ctx_per_slot: Optional[int] = None
-    base_url: Optional[str] = None
-    # Set by the registry when one endpoint is expanded into one routable backend per
-    # served model id (see LlmBackendRegistry). Empty on the endpoint-level entry.
-    model_id: Optional[str] = None
-
-    @property
-    def kind(self) -> str:
-        return "deepseek"
-
-    @property
-    def is_spawnable(self) -> bool:
-        """False always: a hosted API, the brain only attaches."""
-        return False
-
-    @property
-    def api_url(self) -> str:
-        return (self.base_url or f"http://{self.host}:{self.port}").rstrip("/")
-
-    @property
-    def is_local(self) -> bool:
-        """A hosted API is never loopback, even when pointed at localhost in tests."""
-        return False
-
-
-def deepseek_auth_headers(api_key: Optional[str]) -> Optional[dict]:
-    """Bearer auth headers for a DeepSeek endpoint, or None when no key is configured."""
-    key = (api_key or "").strip()
-    if not key:
-        return None
-    return {"Authorization": f"Bearer {key}"}
-
-
-def _default_deepseek_instance() -> "DeepSeekServerInstance":
-    """The always-present endpoint (DEEPSEEK_BASE_URL)."""
-    parsed = urlparse(DEEPSEEK_BASE_URL)
-    return DeepSeekServerInstance(
-        "deepseek", parsed.hostname or "api.deepseek.com",
-        parsed.port or (443 if parsed.scheme == "https" else 80),
-        concurrency=None, api_key=None, base_url=DEEPSEEK_BASE_URL,
-    )
-
-
-def _write_default_deepseek_file(path: str) -> None:
-    """Re-create a missing deepseek_servers.json with the default entry. Best-effort."""
-    try:
-        payload = _json.dumps(
-            [{"name": "deepseek", "base_url": DEEPSEEK_BASE_URL, "api_key": ""}],
-            indent=2,
-        ) + "\n"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(payload)
-    except OSError as e:
-        _logger.error("[CONFIG] Could not re-create %s: %s", path, e)
-
-
-def get_deepseek_server_instances() -> list["DeepSeekServerInstance"]:
-    """Fresh read + validation of config/deepseek_servers.json (mirror of the strata loader).
-
-    Hand-edited file, so forgiving but loud: a non-object entry or a base_url that is not an
-    http(s) URL is skipped with a warning; duplicate base_url is deduped (first wins); a
-    missing 'api_key' falls back to config.DEEPSEEK_API_KEY, then env DEEPSEEK_API_KEY; an
-    empty or invalid list falls back to the default endpoint, and a missing file is re-seeded
-    with that entry. Returns a non-empty list of DeepSeekServerInstance.
-    """
-    path = DEEPSEEK_SERVERS_FILE
-    env_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
-    config_key = (DEEPSEEK_API_KEY or "").strip()
-
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = _json.load(f)
-    except FileNotFoundError:
-        _logger.warning(
-            "[CONFIG] %s not found - recreating it with the default endpoint %s",
-            path, DEEPSEEK_BASE_URL,
-        )
-        _write_default_deepseek_file(path)
-        return [_default_deepseek_instance()]
-    except (OSError, ValueError) as e:
-        _logger.warning(
-            "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default endpoint %s "
-            "(the corrupt file is left in place for inspection; fix it to configure more endpoints)",
-            path, e, DEEPSEEK_BASE_URL,
-        )
-        return [_default_deepseek_instance()]
-
-    if not isinstance(raw, list):
-        _logger.warning(
-            "[CONFIG] %s must be a JSON LIST of {name, base_url, api_key, concurrency} entries "
-            "- using the default endpoint %s", path, DEEPSEEK_BASE_URL,
-        )
-        return [_default_deepseek_instance()]
-
-    instances: list[DeepSeekServerInstance] = []
-    seen: set[str] = set()
-    for i, entry in enumerate(raw):
-        if not isinstance(entry, dict):
-            _logger.warning("[CONFIG] deepseek_servers.json entry #%d is not an object - skipped", i)
-            continue
-        base = str(entry.get("base_url") or entry.get("url") or "").strip().rstrip("/")
-        name = str(entry.get("name") or "").strip()
-        if not base or urlparse(base).scheme not in ("http", "https") or not urlparse(base).hostname:
-            _logger.warning(
-                "[CONFIG] deepseek_servers.json entry #%d has an invalid 'base_url' (%r) - skipped "
-                "(expected e.g. %s)", i, base, DEEPSEEK_BASE_URL,
-            )
-            continue
-        if base.lower() in seen:
-            _logger.warning("[CONFIG] deepseek_servers.json duplicate base_url %s - deduped", base)
-            continue
-        seen.add(base.lower())
-        parsed = urlparse(base)
-        concurrency = _parse_instance_concurrency(entry, loopback=False, index=i)
-        api_key = str(entry.get("api_key") or "").strip() or config_key or env_key or None
-        ctx_per_slot = _parse_instance_ctx_per_slot(entry, "deepseek_servers.json", i)
-        instances.append(
-            DeepSeekServerInstance(name or parsed.hostname, parsed.hostname,
-                                  parsed.port or (443 if parsed.scheme == "https" else 80),
-                                  concurrency,
-                                  thinking=_parse_thinking(entry, "deepseek_servers.json", i),
-                                  api_key=api_key, ctx_per_slot=ctx_per_slot, base_url=base)
-        )
-
-    if not instances:
-        _logger.warning(
-            "[CONFIG] deepseek_servers.json has no valid entries - using the default endpoint %s "
-            "(the file is kept; add a {name, base_url, api_key, concurrency} entry to configure more endpoints)",
-            DEEPSEEK_BASE_URL,
-        )
-        return [_default_deepseek_instance()]
-
-    return instances
-# ---------------------------------------------------------------------------
-# OpenAI endpoints - config/openai_servers.json (2026-11 openai backend)
-# ---------------------------------------------------------------------------
-
-# Path to the hand-editable OpenAI endpoint list. Same contract as deepseek_servers.json:
-# the host is a hosted API (https://api.openai.com/v1), so an entry carries a base_url
-# instead of host/port. Every entry is ATTACH-ONLY: no process, no model loading.
-# Gitignored (per-machine, carries the Bearer key); the .example.json template is tracked
-# and bootstrap.py seeds the real file at first boot.
-OPENAI_SERVERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "openai_servers.json")
-
-
-@_dataclass(frozen=True)
-class OpenAIServerInstance(LlamaServerInstance):
-    """One hosted OpenAI endpoint to attach to at boot.
-
-    base_url is the endpoint identity (host/port are derived from it so the inherited
-    api_url property still works). ctx_per_slot is the per-model context window used when
-    the static metadata table reports none. concurrency is the fan-out cap for this
-    endpoint; None means the registry default of one slot per model.
-    """
-    api_key: Optional[str] = None
-    ctx_per_slot: Optional[int] = None
-    base_url: Optional[str] = None
-    # Set by the registry when one endpoint is expanded into one routable backend per
-    # served model id (see LlmBackendRegistry). Empty on the endpoint-level entry.
-    model_id: Optional[str] = None
-    @property
-    def kind(self) -> str:
-        return "openai"
-
-    @property
-    def is_spawnable(self) -> bool:
-        """False always: a hosted API, the brain only attaches."""
-        return False
-
-    @property
-    def api_url(self) -> str:
-        return (self.base_url or f"http://{self.host}:{self.port}").rstrip("/")
-
-    @property
-    def is_local(self) -> bool:
-        """A hosted API is never loopback, even when pointed at localhost in tests."""
-        return False
-
-
-def openai_auth_headers(api_key: Optional[str]) -> Optional[dict]:
-    """Bearer auth headers for an OpenAI endpoint, or None when no key is configured."""
-    key = (api_key or "").strip()
-    if not key:
-        return None
-    return {"Authorization": f"Bearer {key}"}
-
-
-def _default_openai_instance() -> "OpenAIServerInstance":
-    """The always-present endpoint (OPENAI_BASE_URL)."""
-    parsed = urlparse(OPENAI_BASE_URL)
-    return OpenAIServerInstance(
-        "openai", parsed.hostname or "api.openai.com",
-        parsed.port or (443 if parsed.scheme == "https" else 80),
-        concurrency=None, api_key=None, base_url=OPENAI_BASE_URL,
-    )
-
-
-def _write_default_openai_file(path: str) -> None:
-    """Re-create a missing openai_servers.json with the default entry. Best-effort."""
-    try:
-        payload = _json.dumps(
-            [{"name": "openai", "base_url": OPENAI_BASE_URL, "api_key": ""}],
-            indent=2,
-        ) + "\n"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(payload)
-    except OSError as e:
-        _logger.error("[CONFIG] Could not re-create %s: %s", path, e)
-
-
-def get_openai_server_instances() -> list["OpenAIServerInstance"]:
-    """Fresh read + validation of config/openai_servers.json (mirror of the deepseek loader).
-
-    Hand-edited file, so forgiving but loud: a non-object entry or a base_url that is not an
-    http(s) URL is skipped with a warning; duplicate base_url is deduped (first wins); a
-    missing 'api_key' falls back to config.OPENAI_API_KEY, then env OPENAI_API_KEY; an
-    empty or invalid list falls back to the default endpoint, and a missing file is re-seeded
-    with that entry. Returns a non-empty list of OpenAIServerInstance.
-    """
-    path = OPENAI_SERVERS_FILE
-    env_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
-    config_key = (OPENAI_API_KEY or "").strip()
-
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = _json.load(f)
-    except FileNotFoundError:
-        _logger.warning(
-            "[CONFIG] %s not found - recreating it with the default endpoint %s",
-            path, OPENAI_BASE_URL,
-        )
-        _write_default_openai_file(path)
-        return [_default_openai_instance()]
-    except (OSError, ValueError) as e:
-        _logger.warning(
-            "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default endpoint %s "
-            "(the corrupt file is left in place for inspection; fix it to configure more endpoints)",
-            path, e, OPENAI_BASE_URL,
-        )
-        return [_default_openai_instance()]
-
-    if not isinstance(raw, list):
-        _logger.warning(
-            "[CONFIG] %s must be a JSON LIST of {name, base_url, api_key, concurrency} entries "
-            "- using the default endpoint %s", path, OPENAI_BASE_URL,
-        )
-        return [_default_openai_instance()]
-
-    instances: list[OpenAIServerInstance] = []
-    seen: set[str] = set()
-    for i, entry in enumerate(raw):
-        if not isinstance(entry, dict):
-            _logger.warning("[CONFIG] openai_servers.json entry #%d is not an object - skipped", i)
-            continue
-        base = str(entry.get("base_url") or entry.get("url") or "").strip().rstrip("/")
-        name = str(entry.get("name") or "").strip()
-        if not base or urlparse(base).scheme not in ("http", "https") or not urlparse(base).hostname:
-            _logger.warning(
-                "[CONFIG] openai_servers.json entry #%d has an invalid 'base_url' (%r) - skipped "
-                "(expected e.g. %s)", i, base, OPENAI_BASE_URL,
-            )
-            continue
-        if base.lower() in seen:
-            _logger.warning("[CONFIG] openai_servers.json duplicate base_url %s - deduped", base)
-            continue
-        seen.add(base.lower())
-        parsed = urlparse(base)
-        concurrency = _parse_instance_concurrency(entry, loopback=False, index=i)
-        api_key = str(entry.get("api_key") or "").strip() or config_key or env_key or None
-        ctx_per_slot = _parse_instance_ctx_per_slot(entry, "openai_servers.json", i)
-        instances.append(
-            OpenAIServerInstance(name or parsed.hostname, parsed.hostname,
-                                 parsed.port or (443 if parsed.scheme == "https" else 80),
-                                 concurrency,
-                                 thinking=_parse_thinking(entry, "openai_servers.json", i),
-                                 api_key=api_key, ctx_per_slot=ctx_per_slot, base_url=base)
-        )
-
-    if not instances:
-        _logger.warning(
-            "[CONFIG] openai_servers.json has no valid entries - using the default endpoint %s "
-            "(the file is kept; add a {name, base_url, api_key, concurrency} entry to configure more endpoints)",
-            OPENAI_BASE_URL,
-        )
-        return [_default_openai_instance()]
-
-    return instances
+def get_openai_server_instances(path: Optional[str] = None) -> list[OpenAIServerInstance]:
+    """Fresh read + validation of config/openai_servers.json (see config/_instances/openai_backend.py)."""
+    return _load_openai(OPENAI_API_KEY, LLAMA_SERVER_PARALLEL, LLAMA_MAX_CONCURRENCY, path=path)

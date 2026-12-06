@@ -14,19 +14,15 @@ from .config import (
 
     # --- Provider / Model (Client Side) ---
     PROVIDER,
-
-    # --- Logging Verbosity (mirror of SERVER config/config.py LOG_MODE - change both together) ---
-    LOG_MODE,           # (2026-12 logging rework) "base" | "mid" | "full" verbosity switch
-
-    # --- Default Role ---
     DEFAULT_ROLE_NO_KEY,
 
-    # --- Local CLIENT Web UI Port (default for entry/cli_parser.py --port;
-    # mirror of SERVER config/config.py CLIENT_UI_PORT - change both together) ---
+    # --- Logging Verbosity ("base" | "mid" | "full") ---
+    LOG_MODE,
+
+    # --- Local CLIENT Web UI Port (default for entry/cli_parser.py --port) ---
     CLIENT_UI_PORT,
 
-    # --- Client-local OCR llama-server port (mirror of SERVER
-    # config/config.py LLAMA_OCR_SERVER_PORT - change both together) ---
+    # --- Client-local OCR llama-server port ---
     OCR_SERVER_PORT,
 
     # --- Proxy Header Trust ---
@@ -34,27 +30,24 @@ from .config import (
 
     # --- Coolems Client Connection Settings ---
     COOLEMS_CLIENT_SERVER_ADDRESS,
-    USE_WEB_SERVER,
-    get_connection_mode,        # (2026-09-23) 'direct' | 'web_relay' from settings.json (default direct)
-    WEB_RELAY_UI_ENABLED,       # (2026-09-23) show/hide the Internet Web Relay option in UI + force direct when off
-    get_web_relay_address,      # (2026-09-23) relay host[:port] from settings.json (or None)
+    get_connection_mode,        # 'direct' | 'web_relay' from settings.json (default direct)
+    WEB_RELAY_UI_ENABLED,       # show/hide the Internet Web Relay option in UI + force direct when off
+    get_web_relay_address,      # relay host[:port] from settings.json (or None)
     WEB_RELAY_HEARTBEAT_INTERVAL,
     WEB_RELAY_HEARTBEAT_TIMEOUT,
     WS_HANDSHAKE_TIMEOUT,
     WEB_RELAY_MAX_MESSAGE_SIZE,
     WEB_RELAY_VERIFY_SSL_CERTS,
-    WEB_RELAY_CERT_PIN_FINGERPRINT,   # (2026-09-01 S3) optional cert pin for the relay link
+    WEB_RELAY_CERT_PIN_FINGERPRINT,   # optional cert pin for the relay link
     COOLEMS_DIRECT_VERIFY_SSL_CERTS,
     COOLEMS_SERVER_CERT_PATH,
-    COOLEMS_RECONNECT_MIN_DELAY,
-    COOLEMS_RECONNECT_MAX_DELAY,
     COOLEMS_DIRECT_WS_PORT,
     WEB_RELAY_DEFAULT_PORT,
 
-    # --- Protocol Versioning (2026-08-20) ---
+    # --- Protocol Versioning ---
     PROTOCOL_VERSION,
-    CHAT_BACKGROUND_FRAME_BUFFER,   # (2026-09-08 multi-chat) background frame buffer per chat
-    CHAT_STEER_QUEUE_MAX,           # (2026-10-23 live steering) max queued mid-run user messages
+    CHAT_BACKGROUND_FRAME_BUFFER,   # background frame buffer per chat
+    CHAT_STEER_QUEUE_MAX,           # max queued mid-run user messages
 
     # --- ask_user_question ---
     QUESTION_TIMEOUT_DEFAULT_SEC,
@@ -77,10 +70,9 @@ from .config import (
 
     # --- Model Switch Timing (CLIENT side) ---
     MODEL_SWITCH_PHASE1_TIMEOUT,
-    MODEL_SWITCH_PROGRESS_LOG_SEC,
     MODEL_SWITCH_CLIENT_BUDGET_SEC,
 
-    # --- Backend-outage resilience (2026-11-19 Strata OOM / engine restart) ---
+    # --- Backend-outage resilience ---
     BACKEND_RESUME_POLL_SEC,
     BACKEND_RESUME_MAX_WAIT_SEC,
     BACKEND_OFFER_SWITCH_AFTER_SEC,
@@ -93,6 +85,7 @@ from .config import (
     BOOTSTRAP_RETRY_MAX_DELAY,
     BOOTSTRAP_PROGRESS_LOG_SEC,
     BOOTSTRAP_ATTEMPT_TIMEOUT,
+
     # --- Provider Defaults ---
     PROVIDER_DEFAULT_TIMEOUT,
     PROVIDER_DEFAULT_TEMPERATURE,
@@ -103,14 +96,12 @@ from .config import (
     AGENTIC_TOKEN_WARNING_THRESHOLD,
     AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION,
     AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
-    AGENTIC_ITERATION_TIMEOUT_SEC,
     AGENTIC_TOOL_OUTPUT_MAX_CHARS,
     AGENTIC_MAX_TOOL_ARGS_CHARS,
     AGENTIC_TRUNCATION_RESUME_THINKING,
 
     # --- Database ---
     DB_PATH,
-
 
     # --- File Handling ---
     FILE_MAX_SIZE_BYTES,
@@ -125,7 +116,7 @@ from .config import (
     get_provider_name,
     max_history_tokens,
     estimate_tokens,
-    # (2026-08-20) live readers -- prefer these over bare name imports for values the
+    # Live readers -- prefer these over bare name imports for values the
     # SERVER updates at runtime (context window, model).
     get_context_window,
     set_context_window,   # adopt the SERVING model's window from a stats frame
@@ -134,12 +125,12 @@ from .config import (
     _save_settings,
     _resolve_client_server_address,
     get_server_address_list,
-    # (2026-09-01 sticky failover) known-good server memory
+    # Known-good server memory (sticky failover)
     get_good_server,
     _remember_good_server,
-    # (2026-10-02) Runtime tab - python_exec dialog behavior (live reader)
+    # Runtime tab - consent dialog behavior + image gen defaults (live reader)
     get_runtime_settings,
-    # (2026-11-07) consent card kinds + their settings.json key pairs. Exported so the
+    # Consent card kinds + their settings.json key pairs. Exported so the
     # settings endpoints and the UI stay driven by ONE list (CONSENT_KINDS) instead of
     # per-file hardcoded copies. 'desktop' = Computer Use (tools/computer_use/*).
     CONSENT_KINDS,

@@ -127,14 +127,35 @@ def _int_config_literal(rel, name):
     raise AssertionError(f"{rel}: {name} not defined at module level")
 
 
+SERVER_RELAY_CONSTANTS_FILE = "web_server_relay/zzz_manage_server_relay.py"
+
+
+def _relay_manager_protocol_version():
+    """Resolve the PROTOCOL_VERSION the relay manager imports from config.config."""
+    tree = ast.parse(_read_bytes(SERVER_RELAY_CONSTANTS_FILE).decode("utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "config.config":
+            names = {a.name for a in node.names}
+            if "PROTOCOL_VERSION" in names:
+                return _protocol_version("config/config.py")
+    raise AssertionError(f"{SERVER_RELAY_CONSTANTS_FILE}: no 'from config.config import PROTOCOL_VERSION' found")
+
+
 def test_protocol_version_parity():
-    """SERVER and CLIENT must agree on the WS protocol version (handshake enforces it)."""
-    versions = {rel: _protocol_version(rel) for rel in CONFIG_FILES}
+    """SERVER and CLIENT must agree on the WS protocol version (handshake enforces it).
+
+    The relay manager (standalone deploy) carries its own copy too, so all three are checked.
+    """
+    versions = {
+        "config/config.py": _protocol_version("config/config.py"),
+        "CLIENT/client_config/config.py": _protocol_version("CLIENT/client_config/config.py"),
+        SERVER_RELAY_CONSTANTS_FILE: _relay_manager_protocol_version(),
+    }
     unique = set(versions.values())
     if len(unique) != 1:
-        detail = "\n".join(f"  {rel}: {versions[rel]}" for rel in CONFIG_FILES)
+        detail = "\n".join(f"  {rel}: {versions[rel]}" for rel in versions)
         raise AssertionError(
-            "PROTOCOL_VERSION mismatch - bump both config files together:\n" + detail
+            "PROTOCOL_VERSION mismatch - bump all copies together:\n" + detail
         )
 
 

@@ -24,7 +24,7 @@ from .config import (
     PROVIDER,
     SERVER_BACKEND,
     COOLEMS_SERVER_HOST,
-    LOG_MODE,   # (2026-12 logging rework) "base" | "mid" | "full" verbosity switch
+    LOG_MODE,   # "base" | "mid" | "full" verbosity switch
 
     # Coolems Web Relay / Direct WS Configuration (shared with CLIENT + relay)
     PROTOCOL_VERSION,   # WS protocol version -- echoed in auth_ok; enforced by the WS handshake,
@@ -36,9 +36,7 @@ from .config import (
     WS_HANDSHAKE_TIMEOUT,
     WEB_RELAY_DEFAULT_PORT,
     WEB_RELAY_VERIFY_SSL_CERTS,
-    WEB_RELAY_CERT_PIN_FINGERPRINT,   # (2026-09-01 S3) optional cert pin for the relay link
-    # (2026-11-07) No LICENSE cert pin: the license endpoint is CA-verified by design
-    # (app/license_server.py::_build_ssl_context) — see config/config.py for the reasoning.
+    WEB_RELAY_CERT_PIN_FINGERPRINT,   # optional cert pin for the relay link
     COOLEMS_RECONNECT_MIN_DELAY,
     COOLEMS_RECONNECT_MAX_DELAY,
 
@@ -51,7 +49,7 @@ from .config import (
     LLAMA_URL,
     MODEL_NAME,
 
-    # Strata backend (SERVER_BACKEND = "strata", 2026-11)
+    # Strata backend (SERVER_BACKEND = "strata") - loaders live in config/_instances/
     STRATA_URL,
     STRATA_SERVER_PORT,
     STRATA_API_KEY,
@@ -60,7 +58,7 @@ from .config import (
     get_strata_server_instances,
     strata_auth_headers,
 
-    # DeepSeek backend (SERVER_BACKEND = "deepseek", 2026-11)
+    # DeepSeek backend (SERVER_BACKEND = "deepseek")
     DEEPSEEK_BASE_URL,
     DEEPSEEK_API_KEY,
     DEEPSEEK_MAX_NEW_TOKENS,
@@ -69,7 +67,7 @@ from .config import (
     get_deepseek_server_instances,
     deepseek_auth_headers,
 
-    # OpenAI backend (SERVER_BACKEND = "openai", 2026-11)
+    # OpenAI backend (SERVER_BACKEND = "openai")
     OPENAI_BASE_URL,
     OPENAI_API_KEY,
     OPENAI_MAX_NEW_TOKENS,
@@ -99,7 +97,7 @@ from .config import (
     HEALTH_CHECK_INTERVAL_SEC,
     PROVIDER_STARTUP_TIMEOUT,
 
-    # --- Chat Request Queue (2026-09-08 multi-chat; per-model groups 2026-10) ---
+    # --- Chat Request Queue (FIFO per model group) ---
     QUEUE_MAX_PENDING,
     QUEUE_STATS_LOG_INTERVAL_SEC,
     QUEUE_FULL_GRACE_SEC,
@@ -111,7 +109,7 @@ from .config import (
     LLAMA_SERVER_GPU_LAYERS,
     LLAMA_SERVER_PORT,
 
-    # Llama server instance list (hand-editable config/llama_servers.json, 2026-09-08)
+    # Llama server instance list (hand-editable config/llama_servers.json)
     LLAMA_SERVERS_FILE,
     LLAMA_MODEL_DIRS,
     LlamaServerInstance,
@@ -187,17 +185,13 @@ from .config import (
     FILE_EXEC_ERROR_TRUNCATE_CHARS,
     FILE_EXEC_TIMEOUT,
 
-    # Image Generation (shipped to CLIENT tools via config_constants).
-    # IMAGE_GEN_TIER_OVERRIDE re-exported 2026-09-22: generate_image.py imports it
-    # from 'config' at module level (server local-dev path) but the package __init__
-    # only exported IMAGE_SUBPROCESS_TIMEOUT -- every server-side import of the tool
-    # died with ImportError until this line existed.
+    # Image Generation (shipped to CLIENT tools via config_constants). generate_image.py
+    # imports IMAGE_GEN_TIER_OVERRIDE from 'config' at module level - keep it exported.
     IMAGE_GEN_TIER_OVERRIDE,
     IMAGE_SUBPROCESS_TIMEOUT,
 
     # Derived helpers
     get_api_url,
-    get_provider_name,
     set_server_backend,
 )
 
