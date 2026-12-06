@@ -2,7 +2,7 @@
 
 Coordinates:
 - Connection setup and cleanup
-- API key authentication with max-connections enforcement
+- First-frame authentication ({"type":"auth",...}) - credentials never ride in the URL
 - Message parsing and validation
 - /search command dispatch
 - File/media processing
@@ -45,6 +45,10 @@ from utils.history_manager import (
 
 logger = logging.getLogger("COOLEMS")
 ws_logger = logging.getLogger("COOLEMS.WebSocket")
+
+# (2026-10-05 M3 fix) how long an accepted-but-unauthenticated socket may stay silent
+# before its missing first auth frame closes it. Generous enough for slow devices.
+AUTH_FRAME_TIMEOUT = 10.0
 
 
 def _conversation_model(conv_id: str) -> str | None:
@@ -120,32 +124,68 @@ def create_websocket_handler(
     from app.websocket.connections import register_connection, unregister_connection
 
     async def _authenticate_and_setup(websocket, conv_id):
-        """Stage 1: authenticate + per-connection setup.
+        """Stage 1: accept + first-frame auth + per-connection setup.
 
         Returns a context dict on success; None if the client was rejected or closed
-        during auth (the connection is already handled by authenticate_websocket).
+        during auth (the connection is already handled/closed here).
+
+        SECURITY (2026-10-05, review item M3): credentials arrive in the FIRST FRAME
+        ({"type": "auth", "key": ..., "email": ...}), never in the handshake URL. The
+        socket is accepted unconditionally so a rejection can carry an actionable
+        reason frame before closing with 4001/4003 (mirrors the SERVER direct-WS
+        protocol). Query params are deliberately NOT consulted for authentication.
         """
         # authenticate_websocket / release_websocket_session are imported at factory level
         # (see create_websocket_handler) so the finally-block of websocket_chat can also see them.
-        email_param = websocket.query_params.get("email", "").strip()
-        authenticated, ws_key, ws_session_id = await authenticate_websocket(websocket, api_keys, email=email_param)
+        await websocket.accept()
+
+        try:
+            raw_first = await asyncio.wait_for(websocket.receive_text(), timeout=AUTH_FRAME_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning("[WS] Auth frame timeout - closing socket")
+            try:
+                await websocket.close(code=4008, reason="Authentication timed out.")
+            except Exception:
+                pass
+            return None
+        except Exception:  # includes WebSocketDisconnect - socket died before auth arrived
+            logger.debug("[WS] Socket closed before the auth frame arrived")
+            return None
+
+        try:
+            first_frame = json.loads(raw_first)
+        except json.JSONDecodeError:
+            first_frame = None
+        if not isinstance(first_frame, dict) or first_frame.get("type") != "auth":
+            logger.warning("[WS] First frame was not an auth frame - rejecting")
+            try:
+                await send_error(
+                    websocket,
+                    "First message must be {\"type\": \"auth\", \"key\": ..., \"email\": ...}.",
+                    code=400,
+                )
+                await websocket.close(code=4001, reason="Missing auth frame.")
+            except Exception:
+                pass
+            return None
+
+        authenticated, ws_key, ws_session_id = await authenticate_websocket(
+            websocket, api_keys,
+            key=str(first_frame.get("key", "") or ""),
+            email=str(first_frame.get("email", "") or ""),
+        )
         if not authenticated:
             # Connection already closed by authenticate_websocket
             return None
 
         if not is_workspace_id(conv_id):
-            try:
-                await websocket.accept()
-                await send_error(
-                    websocket, "This workspace ID is out of date. Reload the page and reopen the workspace.", code=409
-                )
-                await websocket.close(code=1008)
-            finally:
-                if ws_key:
-                    release_websocket_session(ws_key, session_id=ws_session_id)
+            await send_error(
+                websocket, "This workspace ID is out of date. Reload the page and reopen the workspace.", code=409
+            )
+            await websocket.close(code=1008)
+            if ws_key:
+                release_websocket_session(ws_key, session_id=ws_session_id)
             return None
-
-        await websocket.accept()
 
         client_ip = get_ws_client_ip(websocket)
 

@@ -93,7 +93,7 @@ def wire_configs(ctx: dict) -> None:
         except (json.JSONDecodeError, OSError):
             warn("config/.api_keys.json unreadable - rewriting from scratch")
             entries = []
-        real = [e for e in entries if isinstance(e, dict) and not _is_placeholder_key(e)]
+        n_real = sum(1 for e in entries if isinstance(e, dict) and not _is_placeholder_key(e))
         changed = False
         kept = [e for e in entries if isinstance(e, dict) and (not _is_placeholder_key(e))]
         if len(kept) != len(entries):
@@ -103,7 +103,7 @@ def wire_configs(ctx: dict) -> None:
             changed = True
         if changed:
             write_json(server_path, kept)
-            ok("config/.api_keys.json: API key installed" + (f" (+{len(real)} existing real key(s) kept)" if real else ""))
+            ok("config/.api_keys.json: API key installed" + (f" (+{n_real} existing real key(s) kept)" if n_real else ""))
         else:
             ok("config/.api_keys.json: already in sync - untouched")
 

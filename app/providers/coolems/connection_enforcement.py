@@ -39,6 +39,9 @@ from typing import Dict, Optional, Set, Tuple
 
 logger = logging.getLogger("COOLEMS.Provider.ConnectionEnforcement")
 
+# H1 hardening (2026-11-16): log lines identify keys by sha256 prefix, never raw slices.
+from app.logging_config import key_fingerprint
+
 
 # ---------------------------------------------------------------------------
 # Connection Tracker
@@ -95,7 +98,7 @@ class ConnectionTracker:
         # DEBUG: fires on EVERY WS connect/disconnect (the CLIENT opens a short-lived socket
         # per request), which drowned the lifecycle lines it duplicated. 'full' mode still sees it.
         logger.debug(
-            f"[CONN-TRACK] Registered {conn_id} for key={api_key[:8]}... "
+            f"[CONN-TRACK] Registered {conn_id} for key={key_fingerprint(api_key)} "
             f"(active={len(self._connections[api_key])})"
         )
         return conn_id
@@ -119,7 +122,7 @@ class ConnectionTracker:
                     del self._connections[api_key]
 
         # DEBUG - see register(): per-socket noise duplicating the connection lifecycle logs.
-        logger.debug(f"[CONN-TRACK] Unregistered {conn_id} for key={entry[0][:8]}...")
+        logger.debug(f"[CONN-TRACK] Unregistered {conn_id} for key={key_fingerprint(entry[0])}")
 
     async def unregister_all_for_key(self, api_key: str) -> int:
         """Remove ALL connections for an API key (e.g., key revoked).
@@ -254,7 +257,7 @@ class TokenBucketLimiter:
                 return True
             else:
                 logger.debug(
-                    f"[RATE-LIMIT] Key={api_key[:8]}... rejected "
+                    f"[RATE-LIMIT] Key={key_fingerprint(api_key)} rejected "
                     f"(tokens={bucket.tokens:.2f}/{max_rate_limit})"
                 )
                 return False

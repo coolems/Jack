@@ -401,8 +401,15 @@ class APIMiddleware:
 
 # ---------- WebSocket Authentication (CLIENT - minimal) ----------
 
-async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str = "") -> tuple:
-    """Validate API key on a WebSocket connection.
+async def authenticate_websocket(websocket: WebSocket, api_keys=None, key: str = "", email: str = "") -> tuple:
+    """Validate API key + email carried by a WebSocket's FIRST AUTH FRAME.
+
+    SECURITY (2026-10-05, review item M3): credentials NEVER travel in the handshake URL
+    any more (?api_key=/&email= were removed - they leaked into proxy logs, browser history
+    and uvicorn access traces exactly like the HTTP ?api_key= case fixed on 2026-10-05).
+    The socket is accepted unconditionally; the client must send
+    {"type": "auth", "key": ..., "email": ...} as its first frame (see handler.py), and
+    this function validates those EXPLICIT values only. Query params are never read.
 
     CLIENT does NOT enforce max-connections or role-based restrictions locally.
     That is handled by SERVER via the coolems_client/coolems_server WebSocket protocol.
@@ -414,13 +421,12 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
 
     Returns:
         (True, key, session_id) if authenticated
-        (False, None, None) if rejected
+        (False, None, None) if rejected (connection closed with 4001/4003)
     """
+    host = websocket.client.host if websocket.client else "unknown"
+
     # SETUP MODE: no real API key configured yet -> refuse every WebSocket connection.
     if _is_local_mode():
-        client = websocket.client
-        host = client.host if client else "unknown"
-
         is_localhost = False
         try:
             is_localhost = _is_loopback_host(host) and _is_local_host_header(
@@ -442,21 +448,24 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
             )
         return False, None, None
 
-    # Extract key from query params
-    key = websocket.query_params.get("api_key", "").strip()
-
-    if not email:
-        email = websocket.query_params.get("email", "").strip()
+    key = (key or "").strip()
+    email = (email or "").strip()
 
     if not key:
         await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
-        logger.warning(f"WebSocket rejected: missing API key from {websocket.client.host if websocket.client else 'unknown'}")
+        logger.warning(f"WebSocket rejected: missing API key in auth frame from {host}")
         return False, None, None
 
     # Basic local validation (real auth happens on SERVER)
     if not is_api_key_valid(key):
         await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
-        logger.warning(f"WebSocket rejected: invalid API key from {websocket.client.host if websocket.client else 'unknown'}")
+        logger.warning(f"WebSocket rejected: invalid API key in auth frame from {host}")
+        return False, None, None
+
+    # Email is MANDATORY
+    if not email:
+        await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
+        logger.warning(f"WebSocket rejected: missing email in auth frame from {host}")
         return False, None, None
 
     # (2026-09-29) remember the UI-presented key IN MEMORY for outbound provider auth.
@@ -465,12 +474,6 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
         _npk(key)
     except Exception:
         pass
-    
-    # Email is MANDATORY
-    if not email:
-        await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
-        logger.warning(f"WebSocket rejected: missing email from {websocket.client.host if websocket.client else 'unknown'}")
-        return False, None, None
 
     # Role from LOCAL key entry (display/logging only).
     # Permission enforcement happens on the SERVER — it filters model lists and

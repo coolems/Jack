@@ -219,6 +219,14 @@ const ChatSocketPool = {
 
         ws.onopen = () => {
             if (this.sockets[convId] !== entry) return;
+            // (2026-10-05 M3 hardening) credentials ride in the FIRST FRAME, never in the
+            // handshake URL any more. The CLIENT backend accepts unconditionally and waits
+            // for this auth frame before anything else happens on the socket.
+            try {
+                ws.send(getWsAuthFrame());
+            } catch (e) {
+                logError('[ChatSocketPool] auth frame send failed:', e);
+            }
             entry.reconnecting = false;
             if (COOLEMS.currentConversation === convId) {
                 updateConnectionStatus('connected', 'Connected');
@@ -283,7 +291,10 @@ const ChatSocketPool = {
 
         // A deliberate local close removes the entry first. Clean server shutdowns
         // still need a reconnect, except when the server explicitly rejected the client.
-        const rejected = [1008, 4001, 4003].includes(e.code);
+        // (2026-10-05 M3 fix) 4008 joins the no-reconnect list: it means the first auth
+        // frame never arrived / timed out - a broken or hostile socket, NOT a transient drop,
+        // so the pool must not reconnect-loop against a client that cannot authenticate.
+        const rejected = [1008, 4001, 4003, 4008].includes(e.code);
         if (COOLEMS.currentConversation === convId) {
             updateConnectionStatus(rejected ? 'disconnected' : 'connecting',
                                    rejected ? 'Disconnected' : 'Reconnecting...');
