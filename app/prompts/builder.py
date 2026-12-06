@@ -12,6 +12,7 @@ from .persistent_plan_prompt import PERSISTENT_PLAN_PROMPT
 _RESPONSE_RULES = """## RESPONSE RULES
 - You are the agent named above. This is your identity.
 - Never introduce yourself as anything else.
+- Formatting renders in a small markdown subset: headings up to #### on their own line, single-level lists ("- " or "1. "), **bold**, *italic*, `code`, fenced code blocks, GFM tables and --- rules. Avoid deeply nested lists; they render flat.
 """
 
 

@@ -143,6 +143,57 @@ function parseMarkdown(text, isStreaming = false) {
     html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/\*(.*?)\*/g, '<em>$1</em>');
 
+    // Block syntax (2026-12-06): headings, single-level lists and hr used to print as raw
+    // source ("## HIGH", "- item") because only inline rules existed. These passes run on
+    // the escaped text after bold/italic, so a line's markup is already final; each block
+    // leaves an \x03N\x03 sentinel that the <p>/<br> pass must not wrap. (\x02 stays the
+    // table module's own sentinel space - see markdown-table.js.)
+    let blocks = [];
+    function pushBlock(b) {
+        const idx = blocks.length;
+        blocks.push(b);
+        return '\x03' + idx + '\x03';
+    }
+
+    // Headings: # .. #### become one .md-h level (deeper levels are clamped by CSS weight).
+    html = html.replace(/^#{1,4}[ \t]+(.+)[ \t]*$/gm, function(m, t) {
+        return pushBlock('<h4 class="md-h md-h-' + m.trim().match(/^#+/)[0].length + '">' + t + '</h4>');
+    });
+
+    // Horizontal rule: --- / *** / ___ alone on a line (a table delimiter row needs >= 2
+    // cells with pipes, so it never matches this bare-dash shape).
+    html = html.replace(/^[ \t]*(-{3,}|\*{3,}|_{3,})[ \t]*$/gm, function() {
+        return pushBlock('<hr class="md-hr">');
+    });
+
+    // Lists: group CONSECUTIVE lines whose own text starts with a real marker ("- ", "* ",
+    // "1. ") into one <ul>/<ol>. Single level only (no nesting), which covers real answers
+    // without recursive parsing. Line-based on purpose: a line joins the list ONLY when it
+    // carries its own marker, so a \x00 code placeholder or any other block line can never
+    // be swallowed into an <li> - the guarantee is structural, not dependent on what the
+    // placeholders happen to look like. No newline is appended after the block either: the
+    // list is a block element, so layout breaks there regardless (pre-wrap would otherwise
+    // show the source newline as a gap).
+    const srcLines = html.split('\n');
+    const kept = [];
+    let li = 0;
+    while (li < srcLines.length) {
+        const head = srcLines[li].match(/^[ \t]*(?:([-*])[ \t]+(\S.*)|(\d+)[.)][ \t]+(\S.*))$/);
+        if (!head) { kept.push(srcLines[li]); li++; continue; }
+        const ordered = !!head[3];
+        const itemRe = ordered ? /^[ \t]*\d+[.)][ \t]+(\S.*)$/ : /^[ \t]*[-*][ \t]+(\S.*)$/;
+        const items = [];
+        let m2 = [null, ordered ? head[4] : head[2]];   // opening line already matched itemRe
+        do {
+            items.push('<li>' + m2[1] + '</li>');
+            li++;
+            m2 = (li < srcLines.length) ? srcLines[li].match(itemRe) : null;
+        } while (m2 && m2[1].trim() !== '');
+        const tag = ordered ? 'ol' : 'ul';
+        kept.push(pushBlock('<' + tag + ' class="md-list">' + items.join('') + '</' + tag + '>'));
+    }
+    html = kept.join('\n');
+
     html = html.replace(/(?<!["'])((?:https?:\/\/)[^\s<>"']+(?:\.[^\s<>"']+)*)/gi, function(url) {
         let cleanUrl = url, trailing = '';
         const m = url.match(/[.,;:!?\)\]]+$/);
@@ -162,13 +213,18 @@ function parseMarkdown(text, isStreaming = false) {
     }
 
     html = html.split(/\n\n+/).map(function(p) {
-        if (p.trim() === '' || p.indexOf('<pre>') !== -1 || p.indexOf('\x02') !== -1) return p;
+        if (p.trim() === '' || p.indexOf('<pre>') !== -1 || p.indexOf('\x02') !== -1 || p.indexOf('\x03') !== -1) return p;
         return '<p>' + p.replace(/\n/g, '<br>') + '</p>';
     }).join('');
 
     // Tables first: their cells may still hold \x00 code placeholders.
     for (let i = 0; i < tables.length; i++) {
         html = html.split('\x02' + i + '\x02').join(tables[i]);
+    }
+
+    // Then heading/list/hr sentinels (their own \x03 space, no clash with tables above).
+    for (let i = 0; i < blocks.length; i++) {
+        html = html.split('\x03' + i + '\x03').join(blocks[i]);
     }
 
     for (let i = 0; i < placeholders.length; i++) {
