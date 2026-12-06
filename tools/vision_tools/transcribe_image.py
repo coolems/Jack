@@ -1,6 +1,11 @@
 """Transcribe image function - extracts text from images using OCR model
 
 UPDATED
+  - Auto-normalization (2026-11-09): non-standard/multi-frame images (MPO depth
+    photos, multi-frame containers, exotic modes like CMYK/P, oversized scans) are
+    converted to a clean single-frame PNG before being sent to the OCR backend,
+    which otherwise hangs/timeouts on them. Plain JPEG/PNG/BMP/GIF/TIFF pass
+    through untouched; conversion failures fall back to the original bytes.
   - Optional `image_base64` parameter: when the caller already has the raw pixels
     (e.g. an image just uploaded in this chat turn), they are used DIRECTLY -- no
     disk read needed at all.
@@ -85,6 +90,69 @@ def get_working_root_safe() -> str:
         return get_working_root()
     except Exception as e:
         raise RuntimeError(str(e))
+
+
+# Formats that plain, single-frame images ship in and need NO normalization.
+_OCR_SAFE_FORMATS = {"JPEG", "PNG", "BMP", "GIF", "TIFF"}
+# Longest-side cap for OCR input: keeps huge phone photos well inside what the
+# OCR backend can chew without timing out, while staying far above any text size.
+_OCR_MAX_SIDE_PX = 4096
+
+
+def _normalize_for_ocr(image_base64: str) -> tuple[str, str]:
+    """Normalize raw base64 image data into an OCR-friendly payload.
+
+    Smartphone cameras sometimes emit MPO (multi-picture) containers even under a
+    .jpeg/.jpg extension; these hang the OCR backend and cause hard timeouts. This
+    helper detects such payloads and converts them to a clean single-frame PNG
+    (RGB, metadata stripped, longest side capped). Plain safe formats pass through
+    unchanged. On ANY problem the original bytes are returned untouched so the
+    happy path is never broken by the safety net itself.
+
+    Returns:
+        Tuple of (possibly_converted_base64, human_readable_note_or_empty_string).
+    """
+    try:
+        import io
+        from PIL import Image, ImageOps
+
+        raw = base64.b64decode(image_base64)
+        img = Image.open(io.BytesIO(raw))
+        fmt = (img.format or "").upper()
+
+        needs_convert = False
+        reason = ""
+        if fmt not in _OCR_SAFE_FORMATS:
+            needs_convert = True
+            reason = f"non-standard format '{fmt}'"
+        elif getattr(img, "n_frames", 1) > 1:
+            needs_convert = True
+            reason = f"multi-frame {fmt} container ({getattr(img, 'n_frames', '?')} frames)"
+        elif img.mode not in ("RGB", "L"):
+            needs_convert = True
+            reason = f"exotic color mode '{img.mode}'"
+        elif max(img.size) > _OCR_MAX_SIDE_PX:
+            needs_convert = True
+            reason = f"oversized dimensions {img.width}x{img.height}"
+
+        if not needs_convert:
+            return image_base64, ""
+
+        # Flatten transparency/EXIF orientation onto white, then keep it simple RGB.
+        img = ImageOps.exif_transpose(img)
+        frame = img.convert("RGBA") if "A" in img.getbands() else img.convert("RGB")
+        if max(frame.size) > _OCR_MAX_SIDE_PX:
+            frame.thumbnail((_OCR_MAX_SIDE_PX, _OCR_MAX_SIDE_PX), Image.LANCZOS)
+        buf = io.BytesIO()
+        frame.save(buf, format="PNG")
+        logger.info(f"[OCR] Normalized image for OCR ({reason}) -> single-frame PNG {frame.width}x{frame.height}")
+        note = (f"[Image auto-normalized before OCR: {reason}; converted to a clean "
+                f"single-frame PNG {frame.width}x{frame.height}px.]\n\n")
+        return base64.b64encode(buf.getvalue()).decode("utf-8"), note
+    except Exception as e:
+        # Safety net must never break transcription of otherwise-fine images.
+        logger.warning(f"[OCR] Normalization skipped (keeping original bytes): {e}")
+        return image_base64, ""
 
 
 def transcribe_image(filename: str = "", image_base64: str = "") -> str:
@@ -182,6 +250,13 @@ def transcribe_image(filename: str = "", image_base64: str = "") -> str:
                         image_base64 = base64.b64encode(f.read()).decode('utf-8')
                 except Exception as e:
                     return f"Error: Could not read image file: {str(e)}"
+
+        # ---- AUTO-NORMALIZATION (2026-11-09): make pixels OCR-safe ----
+        # MPO/multi-frame/exotic/oversized inputs are converted to a clean
+        # single-frame PNG here, transparently, before hitting the provider.
+        image_base64, normalize_note = _normalize_for_ocr(image_base64)
+        if normalize_note:
+            source_note += normalize_note
 
         # ---- Run OCR through the active provider (SERVER-side delegation) ----
         try:

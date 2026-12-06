@@ -151,7 +151,9 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vision": "%VISION%",
 >> "%CFG%" echo     "fit-max-tokens": true,
 >> "%CFG%" echo     "max-running": %MAX_RUNNING%,
->> "%CFG%" echo     "temperature": %TEMPERATURE%
+>> "%CFG%" echo     "temperature": %TEMPERATURE%,
+>> "%CFG%" echo     "repetition-penalty": 1.1,
+>> "%CFG%" echo     "penalty-last-n": 512
 >> "%CFG%" echo   }],
 >> "%CFG%" echo   "engine": {
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
