@@ -56,6 +56,24 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
         logger.info(f"Stop requested for conversation {conv_id}: no active generation - nothing to stop")
         return {"status": "ok", "message": "No active generation - already stopped"}
 
+    @router.post("/api/abort-python-exec/{conv_id}")
+    async def abort_python_exec(conv_id: str):
+        """Abort the RUNNING python_exec of one conversation (UI Abort button).
+
+        Sets the live abort event registered by RemoteToolOrchestrator for THIS chat's
+        python_exec call; its poll loop notices within ~0.25 s and kills the child tree
+        like a timeout would. Honest result either way: ok when something was aborted,
+        409 when no python_exec is running for that chat right now."""
+        from tools.remote_tools import pyexec_abort
+
+        if pyexec_abort.signal(conv_id):
+            logger.info(f"Abort requested for conversation {conv_id} (running python_exec)")
+            return {"status": "ok", "message": "Python execution aborted"}
+        logger.info(f"Abort requested for conversation {conv_id}: no running python_exec")
+        return JSONResponse(status_code=409,
+                            content={"status": "error",
+                                     "message": "No python_exec is running for this workspace"})
+
     # ===== CONSENT CARD DECISION ENDPOINT (2026-09-24) ============================
     # FALLBACK transport of a consent-card decision. The PRIMARY path since 2026-11-15 is
     # the 'exec_approval_decision' frame on the chat's own WebSocket (app/websocket/

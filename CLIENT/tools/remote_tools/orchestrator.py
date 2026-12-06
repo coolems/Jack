@@ -687,14 +687,16 @@ class RemoteToolOrchestrator:
 
     @staticmethod
     def _call_pyexec_with_context(func, arguments, websocket=None, conversation_id: str = None,
-                                  loop=None, cycle=None):
+                                  loop=None, cycle=None, abort_event=None):
         """Run a python_exec tool call with the chat's relay context registered.
 
         tools.exec_tools.python_exec reads it (threading.local on a sys.modules anchor) to relay
         out-of-sandbox socket attempts to the UI approval card. Set/restored on THIS thread
         sync calls run via asyncio.to_thread, so chats never cross wires; *loop* must be captured
         on the event-loop thread first. Missing args -> no context. *cycle* is this turn's
-        CycleRecorder, so relay cards become its rows.
+        CycleRecorder, so relay cards become its rows. *abort_event* (USER ABORT button,
+        2026-12-07) rides the SAME context dict: the tool's poll loop checks it every tick and
+        kills the child like a timeout would.
         """
         import sys as _sys, types as _types, threading as _threading
 
@@ -709,7 +711,8 @@ class RemoteToolOrchestrator:
             local.context = {"websocket": websocket,
                              "conversation_id": conversation_id,
                              "loop": loop,
-                             "cycle": cycle}
+                             "cycle": cycle,
+                             "abort_event": abort_event}
         else:
             local.context = None
         try:
@@ -817,9 +820,22 @@ class RemoteToolOrchestrator:
                 # Capture the running loop HERE (on the event-loop thread): the
                 # helper itself runs in a worker thread and cannot see it.
                 _net_loop = asyncio.get_running_loop()
-                result = await asyncio.to_thread(
-                    self._call_pyexec_with_context, func, arguments,
-                    websocket, conversation_id, _net_loop, cycle)
+                # USER ABORT BUTTON (2026-12-07): one live abort event per chat for the
+                # duration of this python_exec call; POST /api/abort-python-exec/{conv_id}
+                # sets it and the tool's poll loop kills the child like a timeout would.
+                # AUDIT FIX: register ONLY when the context bridge will actually carry it
+                # (_call_pyexec_with_context builds the dict only with websocket + conv id +
+                # loop) - otherwise the endpoint could answer ok while nothing listens.
+                from .pyexec_abort import register as _pa_register, unregister as _pa_unregister
+                _abort_ev = (_pa_register(conversation_id)
+                             if (conversation_id and websocket is not None) else None)
+                try:
+                    result = await asyncio.to_thread(
+                        self._call_pyexec_with_context, func, arguments,
+                        websocket, conversation_id, _net_loop, cycle, _abort_ev)
+                finally:
+                    if conversation_id and _abort_ev is not None:
+                        _pa_unregister(conversation_id, _abort_ev)
             elif tool_name.startswith("cua_"):
                 # COMPUTER USE (2026-11-07): the per-app grant lives on the
                 # tools._consent channel, keyed by conversation id. Set it for the

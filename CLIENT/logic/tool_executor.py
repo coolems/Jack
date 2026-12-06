@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Dict, Any
 
-from client_config import MODEL_NAME, AGENTIC_TOOL_OUTPUT_MAX_CHARS
+from client_config import MODEL_NAME, AGENTIC_TOOL_OUTPUT_MAX_CHARS, FILE_EXEC_TIMEOUT
 from app.providers import BaseProvider
 # The loop-history frames format a tool's input for the UI (app.turn_log.format_args) and
 # carry the file identity for the tool's row line (tool_target) plus the workspace file the
@@ -129,6 +129,19 @@ def result_is_error(result: Any) -> bool:
         return False
     lowered = head[:12].lower()
     return lowered.startswith("error:") or lowered.startswith("error ")
+
+
+def _pyexec_timeout_arg(tool_args: Dict) -> float:
+    """The model-supplied python_exec timeout as a number, or None when absent/bad.
+
+    Display-only helper for the tool_start frame ('timeout Ns' on the running strip);
+    the TOOL itself stays the single source of truth and re-validates its own argument."""
+    raw = (tool_args or {}).get("timeout") if isinstance(tool_args, dict) else None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 # ============================================================
@@ -511,6 +524,15 @@ class ToolExecutor:
                 # so the duration shown is the real execution time, not a frame arrival time.
                 "started_at": exec_start,
                 "conv_id": conversation_id or "",
+                # USER ABORT + TIMEOUT DISPLAY (2026-12-07): python_exec only - the strip
+                # shows "timeout Ns" next to 'running' and an Abort button that posts
+                # /api/abort-python-exec/{conv_id}. The value mirrors what the tool itself
+                # resolves (the model's timeout arg, else FILE_EXEC_TIMEOUT). KNOWN LIMIT:
+                # this reads the CLIENT mirror of FILE_EXEC_TIMEOUT; the TOOL prefers the
+                # SERVER-shipped constant first. Both default to 300 - display-only either way.
+                **({"timeout_sec": (_pyexec_timeout_arg(tool_args) or FILE_EXEC_TIMEOUT)}
+                   if tool_name == "python_exec" else {}),
+                **({"abortable": True} if tool_name == "python_exec" else {}),
             }))
 
         # ============================================================
