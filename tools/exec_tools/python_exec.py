@@ -13,7 +13,7 @@ __tool_description__ = {
     "type": "function",
     "function": {
         "name": "python_exec",
-        "description": "Execute Python code (calculations, data processing, git, subprocess). stdin is closed; output truncated ~10 KB.",
+        "description": "Execute Python code (calculations, data processing, git, subprocess). stdin is closed; output truncated ~10 KB. PARALLELISM: for repetitive independent tasks (file scanning, compilation checks, bulk reads, URL checks) use concurrent.futures.ThreadPoolExecutor inside the code -- it works in the sandbox and turns sequential walks into parallel ones. ProcessPoolExecutor/multiprocessing are BLOCKED. Only use sequential code when steps genuinely depend on each other.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -31,6 +31,19 @@ __tool_description__ = {
         }
     }
 }
+
+# PARALLELISM CONTRACT (2026-12-05):
+#   concurrent.futures.ThreadPoolExecutor is ALLOWED inside the sandbox and works
+#   for I/O-bound parallel work (file scans, compilation checks, bulk reads, URL
+#   checks). ProcessPoolExecutor and multiprocessing are BLOCKED by the sandbox
+#   audit hook (they spawn unsandboxed child processes). Use ThreadPoolExecutor
+#   for repetitive independent tasks; only use sequential code when steps
+#   genuinely depend on each other's output.
+#
+#   The sandbox does NOT block concurrent.futures imports or ThreadPoolExecutor.
+#   Only multiprocessing (which spawns unsandboxed child processes) is blocked.
+#   The parent already uses threading internally (stdin feed, stdout/stderr drain,
+#   consent relay) -- user code threads are safe alongside them.
 
 import json
 import logging
@@ -832,6 +845,8 @@ def _format_timeout(exc, effective_timeout):
     parts.append(
         "How to fix it:\n"
         "  - Reduce the work per call (smaller input, fewer iterations) and split the task.\n"
+        "  - Use concurrent.futures.ThreadPoolExecutor for independent repetitive work "
+        "(file scans, compilation checks, bulk reads) -- it is allowed in the sandbox.\n"
         "  - Remove blocking waits: stdin is CLOSED in python_exec (input() raises), and\n"
         "    non-loopback network access needs explicit user consent.\n"
         "  - Add progress prints/flush so the next failure shows how far it got.\n"
@@ -1179,6 +1194,13 @@ def python_exec(code, timeout=None):
             timeout: Optional timeout in seconds. Defaults to the configured value
                 (FILE_EXEC_TIMEOUT, typically 300). On expiry the process is killed and a
                 TIMEOUT message with any partial output is returned.
+
+        PARALLELISM IN SANDBOX:
+            concurrent.futures.ThreadPoolExecutor is ALLOWED and works inside the sandbox.
+            Use it for repetitive independent tasks (file scanning, compilation checks,
+            bulk reads, URL checks) to turn sequential walks into parallel ones.
+            ProcessPoolExecutor and multiprocessing are BLOCKED by the sandbox audit hook.
+            Only use sequential code when steps genuinely depend on each other's output.
 
     """
 

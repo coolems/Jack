@@ -311,7 +311,7 @@ def load_conversation_history(
         cursor = conn.cursor()
         cursor.execute(
             "SELECT role, content, media_urls, file_contents "
-            "FROM messages WHERE conversation_id = ? ORDER BY timestamp",
+            "FROM messages WHERE conversation_id = ? ORDER BY timestamp, rowid",
             (conv_id,),
         )
         rows = cursor.fetchall()

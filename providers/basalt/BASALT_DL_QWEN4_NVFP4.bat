@@ -1,31 +1,33 @@
 @echo off
 setlocal EnableExtensions
-title Basalt pack download - Qwen4-35B-A3B Uncensored NVFP4
+title Basalt pack download - Qwen4-35B-A3B Basalt NVFP4
 color 0B
 
 rem ===========================================================================
-rem  Standalone, resumable download of the Shockem Qwen4-35B-A3B-Uncensored
+rem  Standalone, resumable download of the official jesdga Qwen4-35B-A3B-Basalt
 rem  NVFP4 pack. The worker runs fully detached (no console, no job object), so
 rem  it is not tied to this window or to the Jack UI. This window only watches
 rem  it: closing it or pressing Ctrl+C stops the watch, never the download.
 rem
-rem    BASALT_DL_QWEN4_UNCENSORED.bat            start or resume, then watch
-rem    BASALT_DL_QWEN4_UNCENSORED.bat status     one status line, exit
-rem    BASALT_DL_QWEN4_UNCENSORED.bat stop       stop the worker, resume later
-rem    BASALT_DL_QWEN4_UNCENSORED.bat clean      delete the .parts folder
+rem    BASALT_DL_QWEN4_NVFP4.bat            start or resume, then watch
+rem    BASALT_DL_QWEN4_NVFP4.bat status     one status line, exit
+rem    BASALT_DL_QWEN4_NVFP4.bat stop       stop the worker, resume later
+rem    BASALT_DL_QWEN4_NVFP4.bat clean      delete the .parts folder
 rem
-rem  Pack: https://huggingface.co/Shockem/Qwen4-35B-A3B-Uncensored-NVFP4-Basalt
-rem  42.24 GiB (45,358,982,945 bytes), .basalt format v2.
+rem  Pack: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt
+rem  32.02 GiB (34,384,266,479 bytes), .basalt format v2,
+rem  NVFP4 routed experts, int8 dense rows, IQ4_NL n-gram table,
+rem  DFlash 2 drafter inside.
 rem ===========================================================================
 
-set "URL=https://huggingface.co/Shockem/Qwen4-35B-A3B-Uncensored-NVFP4-Basalt/resolve/main/Qwen4-35B-A3B-Uncensored-NVFP4.basalt"
-set "DEST=D:\AI\ZZ_models\qwen4-35b-a3b-uncensored"
-set "NAME=Qwen4-35B-A3B-Uncensored-NVFP4.basalt"
+set "URL=https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/main/Qwen4-35B-A3B-NVFP4.basalt"
+set "DEST=D:\AI\ZZ_models\Basalt070_qwen4_nvfp4"
+set "NAME=Qwen4-35B-A3B-NVFP4.basalt"
 set "HERE=%~dp0"
 set "PY=%HERE%.venv\Scripts\python.exe"
 set "MGR=%HERE%pack_manager.py"
 set "DL=%HERE%pack_downloader.py"
-set "SIZE_GIB=42.24"
+set "SIZE_GIB=32.02"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=run"
 
@@ -35,7 +37,7 @@ if not exist "%DL%" echo [x] missing %DL%& goto fail
 if not exist "%DEST%" mkdir "%DEST%" 2>nul
 
 echo ==============================================================
-echo  Basalt pack : Qwen4-35B-A3B Uncensored  NVFP4   %SIZE_GIB% GiB
+echo  Basalt pack : Qwen4-35B-A3B Basalt NVFP4   %SIZE_GIB% GiB
 echo  target      : %DEST%\%NAME%
 echo  engine      : %HERE%bin\basalt.exe
 echo  action      : %ACTION%
@@ -74,8 +76,8 @@ goto afterclean
 echo [i] keeping the .parts folder - you can delete it later with: %~nx0 clean
 :afterclean
 echo.
-echo [i] next step:  ZZZ_BASALT_CLI_QWEN4_UNCENSORED.bat check
-echo                ZZZ_BASALT_CLI_QWEN4_UNCENSORED.bat
+echo [i] next step:  ZZZ_BASALT_CLI_QWEN4_NVFP4.bat check
+echo                ZZZ_BASALT_CLI_QWEN4_NVFP4.bat
 goto end_ok
 
 :stopped

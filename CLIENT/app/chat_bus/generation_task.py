@@ -190,7 +190,13 @@ async def run_generation_turn(channel, channel_ws: ChannelWebSocket, *, db_path:
         if not text.strip():
             return
         try:
-            save_user_message(db_path, conv_id, text, auto_title=False, is_steer=True)
+            # Blocking sqlite write -> worker thread, same rule as every other DB call
+            # in the codebase (websocket/handler.py wraps save_user_message the same way).
+            # get_db_connection() opens a FRESH per-call connection, so running in a
+            # worker thread is safe.
+            await asyncio.to_thread(
+                save_user_message, db_path, conv_id, text, auto_title=False, is_steer=True
+            )
         except Exception as e:
             logger.error(f"[CHATBUS] Failed to persist steering message for conv={conv_id}: {e}")
 

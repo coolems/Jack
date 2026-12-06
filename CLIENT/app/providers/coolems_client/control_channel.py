@@ -190,14 +190,33 @@ class ControlChannel:
 
         try:
             await self._ws.send(json.dumps({"type": req_type, "req_id": req_id, **kwargs}))
-            return await asyncio.wait_for(fut, timeout=timeout)
-        except (asyncio.TimeoutError, Exception):
+        except Exception as e:
+            # A SEND failure means the transport is gone -- force reconnect next call.
             self._pending.pop(req_id, None)
             if not fut.done():
                 fut.cancel()
-            # A send failure means the transport is gone -- force reconnect next call.
             self._dead = True
-            logger.warning(f"[CONTROL] Request {req_type} failed (req_id={req_id[:8]}...)")
+            logger.warning(f"[CONTROL] Send for {req_type} failed (req_id={req_id[:8]}...): {type(e).__name__}: {e}")
+            return None
+
+        try:
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except asyncio.TimeoutError:
+            # Only the RESPONSE timed out -- the socket and reader loop are fine,
+            # so keep the channel alive (no _dead) and let the next call reuse it.
+            self._pending.pop(req_id, None)
+            if not fut.done():
+                fut.cancel()
+            logger.warning(f"[CONTROL] Request {req_type} timed out after {timeout}s (req_id={req_id[:8]}...) -- channel kept alive")
+            return None
+        except Exception as e:
+            # The future was failed by the reader loop (transport died) or another
+            # protocol-level error -- treat the channel as dead, reconnect next call.
+            self._pending.pop(req_id, None)
+            if not fut.done():
+                fut.cancel()
+            self._dead = True
+            logger.warning(f"[CONTROL] Request {req_type} failed (req_id={req_id[:8]}...): {type(e).__name__}: {e}")
             return None
 
 

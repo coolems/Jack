@@ -129,6 +129,9 @@ def _load_engine_config_from_json() -> list:
       1. <CWD>/client_config/search_engines.json       - normal CLIENT run (CWD = CLIENT dir)
       2. <local_ai>/CLIENT/client_config/...           - SERVER-side layout
     """
+    # Bind before the try: if os.getcwd() raises (deleted CWD), the except handler
+    # below must still be able to log the candidate list without a NameError.
+    candidates: list = []
     try:
         import json as _json
 

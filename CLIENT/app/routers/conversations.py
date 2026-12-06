@@ -570,7 +570,15 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
         A steer has no bubble to index, so it is removed by the time window the cut starts at.
         """
         current_ip = get_client_ip(request)
-        message_index = data.get("message_index", 0)
+        # Type-check BEFORE any DB work: a non-integer (e.g. "abc") would otherwise raise
+        # TypeError in the bounds comparison below and surface as an unhandled 500.
+        try:
+            message_index = int(data.get("message_index", 0))
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=400,
+                detail="message_index must be an integer",
+            )
 
         conn = get_db_connection()
         try:
