@@ -245,7 +245,6 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
 
         # Start periodic stop_events cleanup task
         chat_bus.start_cleanup()
-        logger.info("ChatBus stale-session cleanup task started (runs every 10 minutes)")
 
         # ===== MCP external servers =====
         # Built from CLIENT/client_config/mcp_servers.json. Nothing is enabled by default, so this

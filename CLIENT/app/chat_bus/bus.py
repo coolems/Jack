@@ -411,7 +411,7 @@ class ChatBus:
                     logger.debug(f"[CHATBUS] cleanup tick failed: {e}")
 
         self._cleanup_task = asyncio.create_task(_loop(), name="chat-bus-cleanup")
-        logger.info("[CHATBUS] Stale-channel cleanup task started (10 min interval)")
+        logger.info(f"[CHATBUS] Stale-channel cleanup task started (interval={interval_sec}s)")
 
     def stop_cleanup(self) -> None:
         if self._cleanup_task is not None and not self._cleanup_task.done():

@@ -289,7 +289,7 @@ class CoolemsServerProvider(BaseProvider):
         from .fleet_status import get_hub
         reg.add_health_change_listener(lambda snapshot: get_hub().broadcast(self, snapshot))
 
-        pool = WorkerPool(reg, queue)
+        pool = WorkerPool(reg, queue, self)
         pool.start()
         set_worker_pool(pool)
         self._worker_pool = pool
