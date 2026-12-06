@@ -278,9 +278,13 @@ class CoolemsServerProvider(BaseProvider):
 
         # (2026-10 fleet) Boot ran on a temporary asyncio.run() loop, so the registry's
         # health poller died with it and capacities were frozen at boot values. Refresh
-        # /health + /props HERE on the serving loop and move the poller onto this loop
-        # BEFORE sizing the worker pool (workers are one per discovered slot).
-        await reg.probe_all()
+        # HERE on the serving loop and move the poller onto this loop BEFORE sizing the
+        # worker pool (workers are one per discovered slot).
+        # (2026-12 fast-boot) reuse_boot=True consumes start_all()'s stored verdicts
+        # instead of paying a SECOND full fleet round-trip: the boot httpx pool died
+        # with its temporary loop, so dead endpoints would each cost their connect
+        # timeout AGAIN here (~5 s with blackholes). Poller keeps doing real probes.
+        await reg.probe_all(reuse_boot=True)
         reg.log_fleet_table(reg.registry_title() + " (serving loop)")
         reg.start_health_poller(interval_sec=HEALTH_CHECK_INTERVAL_SEC)
 

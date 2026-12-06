@@ -1,0 +1,51 @@
+# Scratch helper round 2: clean up t_start artifact + move verdict recording after sync.
+import io, sys
+
+def swap(path, old, new):
+    with io.open(path, encoding="utf-8") as f:
+        src = f.read()
+    n = src.count(old)
+    if n != 1:
+        print(f"FAIL {path}: match count {n} for snippet starting {old[:60]!r}")
+        sys.exit(1)
+    with io.open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(src.replace(old, new))
+    print(f"OK   {path}: replaced 1 occurrence")
+
+BR = r"C:\Transfer\GitHub\Jack\app\providers\llama\backend_registry.py"
+
+swap(BR,
+"""        t_start = time.monotonic()
+        oks = await asyncio.gather(*(self._start_one(b) for b in targets))
+        results = list(zip(targets, oks))
+        # Remember every boot verdict so the serving-loop hand-off can reuse them.
+        now_mono = time.monotonic()
+        for b, ok in results:
+            self._boot_verdicts[b.key] = (now_mono, bool(ok))
+        del t_start
+""",
+"""        oks = await asyncio.gather(*(self._start_one(b) for b in targets))
+        results = list(zip(targets, oks))
+""")
+
+swap(BR,
+"""        # Hosted model children are expanded AFTER the endpoints answered.
+        if self.endpoints:
+            self.sync_hosted_models()
+
+        self.log_fleet_table(self.registry_title())
+""",
+"""        # Hosted model children are expanded AFTER the endpoints answered.
+        if self.endpoints:
+            self.sync_hosted_models()
+
+        # Remember every boot verdict so the serving-loop hand-off can reuse them
+        # instead of paying a second full fleet round-trip on its own fresh loop.
+        now_mono = time.monotonic()
+        for b, ok in results:
+            self._boot_verdicts[b.key] = (now_mono, bool(ok))
+
+        self.log_fleet_table(self.registry_title())
+""")
+
+print("ROUND 2 APPLIED")

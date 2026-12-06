@@ -32,7 +32,7 @@ CLIENT_UI_PORT: int = 8000
 # --- Logging Verbosity (mirror of SERVER config/config.py LOG_MODE - change both together) ---
 #   "base" -> errors/minimal ONLY | "mid" -> + lifecycle events (client ready / disconnected)
 #   "full" -> everything. Env override: COOLEMS_LOG_MODE=base|mid|full. See CLIENT/app/logging_config.py.
-LOG_MODE: str = "base"
+LOG_MODE: str = "mid"
 
 
 # --- Client-local OCR llama-server port ---
@@ -613,7 +613,7 @@ BACKEND_PROBE_TIMEOUT_SEC: float = 5.0     # (s) ceiling for ONE reachability/ca
 # exhausted startup fails with ONE clean, actionable message.
 BOOTSTRAP_MAX_WAIT_SEC: int = 1800          # total wait budget for SERVER delivery at startup (30 min)
 BOOTSTRAP_RETRY_INITIAL_DELAY: float = 2.0  # first retry delay after a failed attempt (s)
-BOOTSTRAP_RETRY_MAX_DELAY: float = 15.0     # backoff cap between retries (s)
+BOOTSTRAP_RETRY_MAX_DELAY: float = 5.0      # backoff cap between retries (s) - fast-boot: a lower cap means less dead time when the SERVER finally comes up mid-backoff
 BOOTSTRAP_PROGRESS_LOG_SEC: int = 30        # seconds between "waiting for SERVER" progress logs
 BOOTSTRAP_ATTEMPT_TIMEOUT: float = 60.0     # per-attempt ceiling so a hung handshake never blocks the wait loop
 

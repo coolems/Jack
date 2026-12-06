@@ -142,22 +142,51 @@ async def init_provider_and_app(provider_name: str, api_url: str):
         agent = None
 
     # Test provider health
-    is_healthy, error_msg, models = await provider.health_check(force=True)
-    if is_healthy:
-        if provider_name == "coolems_server":
+    # (2026-12 fast-boot) The forced re-probe used to cost a full extra round-trip right
+    # after start_server() had ALREADY verified health internally (the dynamic fleet's
+    # start_all probes every endpoint; the llama path waits for /health in its loop).
+    # Reuse the boot result instead of probing again - models are read from the live state.
+    # (2026-12 audit M2) Visibility restored WITHOUT any new network call: the persisted
+    # last-loaded-model report is back on every successful non-dynamic start, checked
+    # against the local provider's cached model list only when one is already available.
+    if start_result and provider_name == "coolems_server":
+        import config as _cfg_boot
+        if getattr(_cfg_boot, "SERVER_BACKEND", "llama") == "dynamic":
+            from app.providers.llama.backend_registry import get_registry as _get_reg
+            _reg = _get_reg()
+            models = sorted({b.model_label or b.model_key
+                             for b in (_reg.backends.values() if _reg else []) if b.healthy}) if _reg else []
+            logger.info(f"[SERVER] === Available {_cfg_boot.SERVER_BACKEND} models on startup ({len(models)}): {models} ===")
+        else:
+            # Direct backend (llama/strata/deepseek/openai): the health loop inside
+            # _ensure_llm_healthy already logged "[SERVER] LLM healthy with N model(s)".
+            # Report the persisted last-loaded model against that same healthy state.
+            logger.info("[SERVER] Provider health check PASSED during startup.")
+            _last_model = _get_last_model_name()
+            if _last_model:
+                try:
+                    _local = provider._get_local_provider()
+                    _models = await _local.get_models_list() or []
+                    _avail = sorted({m.get("name", "") for m in _models if isinstance(m, dict)}
+                                    - {""})
+                except Exception as e:
+                    logger.debug("Last-loaded-model startup report skipped: %s", e)
+                    _avail = []  # never let logging break the boot
+                if not _avail:
+                    logger.warning("Last loaded model '%s' availability unknown at startup "
+                                   "(model list unavailable)", _last_model)
+                elif _last_model in _avail:
+                    logger.info(f"Last loaded model '{_last_model}' is available")
+                else:
+                    logger.warning(f"Last loaded model '{_last_model}' not found in available "
+                                   f"models: {_avail}")
+    elif not start_result:
+        is_healthy, error_msg, models = await provider.health_check(force=True)
+        if is_healthy:
             backend = config.SERVER_BACKEND
             logger.info(f"[SERVER] === Available {backend} models on startup ({len(models)}): {models} ===")
         else:
-            logger.info(f"Provider health check PASSED. Available models: {models}")
-            # 2026-08-23: report which persisted model (source of truth) is available.
-            _last_model = _get_last_model_name()
-            if models and _last_model:
-                logger.info(f"Last loaded model '{_last_model}' is available")
-            elif models:
-                _missing = _last_model if _last_model else "(none recorded)"
-                logger.warning(f"Last loaded model '{_missing}' not found in available models: {models}")
-    else:
-        logger.warning(f"Provider health check FAILED: {error_msg}")
+            logger.warning(f"Provider health check FAILED: {error_msg}")
 
     return provider, tool_orchestrator, agent, _get_last_model_name()
 

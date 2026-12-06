@@ -161,6 +161,39 @@ async def _run_relay_async(provider_obj, final_api_url):
 
 
 
+async def _wait_port_listening(host: str, port: int, timeout: float = 5.0) -> bool:
+    """Poll until something accepts TCP connections on host:port (fast-boot).
+
+    Replaces the fixed pre-launch sleep: the relay binds within milliseconds once its
+    task runs, so we return as soon as the port answers instead of always paying a
+    constant delay. Returns False when the deadline passes without a listener.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port), timeout=0.25)
+            writer.close()
+            return True
+        except (OSError, asyncio.TimeoutError):
+            await asyncio.sleep(0.05)
+    return False
+
+
+async def _wait_client_alive(client_proc, timeout: float = 3.0) -> bool:
+    """Wait until the CLIENT process either dies or proves it survived `timeout` seconds.
+
+    Fast-boot version of the old fixed sleep(3): returns the instant Popen exits
+    (crash detected immediately) and only waits out the full window when still alive.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while client_proc.poll() is None and loop.time() < deadline:
+        await asyncio.sleep(0.1)
+    return client_proc.poll() is None
+
+
 async def _run_relay_with_client_async(provider_obj, final_api_url):
     """Run just relay + launch CLIENT as subprocess for local UI."""
     from config import CLIENT_UI_PORT  # single source of truth (config/config.py); mirrors code_client.py --port default; unrelated to the WS relay port
@@ -174,8 +207,13 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
     # Start relay task
     relay_task = asyncio.create_task(provider_obj.start_all_servers(), name="relay-server")
 
-    # Wait a moment for relay to be ready, then launch CLIENT subprocess
-    await asyncio.sleep(2)  # Give relay time to bind port
+    # (2026-12 fast-boot) Wait for the relay port to ACTUALLY listen instead of a fixed
+    # sleep(2): bind takes ms once the task runs, so this usually costs ~0 s and never
+    # races a slow TLS context creation. Falls back to launching anyway after 5 s.
+    import config as _cfg_wait
+    if not await _wait_port_listening(_cfg_wait.COOLEMS_SERVER_HOST, _cfg_wait.COOLEMS_DIRECT_WS_PORT):
+        logger.warning("Relay port %s did not answer within 5 s - launching CLIENT anyway "
+                       "(it retries its own connection)", _cfg_wait.COOLEMS_DIRECT_WS_PORT)
 
     client_script = os.path.join(_script_dir, "CLIENT", "code_client.py")
     venv_python = os.path.join(_script_dir, "CLIENT", "venv", "Scripts", "python.exe")
@@ -202,9 +240,9 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
 
         logger.info("Local CLIENT process started (PID: %s)", client_proc.pid)
 
-        # Verify CLIENT is still alive after a few seconds
-        await asyncio.sleep(3)
-        if client_proc.poll() is not None:
+        # Verify CLIENT is still alive (2026-12 fast-boot: returns immediately on crash,
+        # only waits out the window while it stays alive).
+        if not await _wait_client_alive(client_proc):
             logger.error(f"CLIENT crashed immediately with code {client_proc.returncode}")
             logger.info("Relay server still running. Start CLIENT manually.")
         else:

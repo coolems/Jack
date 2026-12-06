@@ -54,7 +54,7 @@ SERVER_BACKEND: str = "dynamic"                           # Local LLM engine ("l
 #             shutdown and startup banners (the messages worth seeing without noise)
 #   "full" -> EVERYTHING (every INFO/WARN/DEBUG line - debugging mode)
 # Override per-run WITHOUT editing code: env COOLEMS_LOG_MODE=base|mid|full or CLI log=<mode>.
-LOG_MODE: str = "base"
+LOG_MODE: str = "mid"
 
 # --- Coolems Distributed Provider Configuration ---
 COOLEMS_SERVER_HOST: str = "0.0.0.0"                    # Host for coolems_server listener (0.0.0.0 = all interfaces including localhost)

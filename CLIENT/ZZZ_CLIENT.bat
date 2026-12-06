@@ -36,14 +36,10 @@ REM the client starts in SETUP MODE with its UI immediately available (the only
 REM place a key can be entered before anything else works).
 
 REM --- Auto-install requirements if a hard dependency is missing (first run or new package added) ---
+REM (2026-12 fast-boot) ONE interpreter spawn instead of three: httpx + playwright + jinja2
+REM checked together (jinja2 needed since the 2026-01-31 main-page split).
 set DEPS_OK=1
-python -c "import httpx" >nul 2>&1
-if errorlevel 1 set DEPS_OK=0
-python -c "import playwright" >nul 2>&1
-if errorlevel 1 set DEPS_OK=0
-REM jinja2 (2026-01-31 main-page split): GET / renders static/main_page via Jinja2Templates,
-REM so an existing venv built before that split must still get it installed here.
-python -c "import jinja2" >nul 2>&1
+python -c "import httpx, playwright, jinja2" >nul 2>&1
 if errorlevel 1 set DEPS_OK=0
 
 if %DEPS_OK%==0 (
@@ -67,11 +63,15 @@ if errorlevel 1 (
 )
 
 REM --- Kill any stale process on port 8000 before starting ---
+REM (2026-12 fast-boot) the settle delay only runs when something was ACTUALLY killed;
+REM a clean start no longer pays a fixed timeout /t 2.
+set KILLED_SOMETHING=0
 for /f "tokens=5" %%a in ('netstat -ano ^| findstr :8000 ^| findstr LISTENING') do (
     echo [CLEANUP] Killing old process PID %%a on port 8000...
     taskkill /PID %%a /F >nul 2>&1
+    set KILLED_SOMETHING=1
 )
-timeout /t 2 /nobreak >nul
+if %KILLED_SOMETHING%==1 timeout /t 2 /nobreak >nul
 
 REM --- Start the client application ---
 python code_client.py %*
