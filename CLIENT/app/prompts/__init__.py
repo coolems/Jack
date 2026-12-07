@@ -23,13 +23,14 @@ _CHAT_PROMPT: str = ""
 #: text; voice-ui.js parses it and forces that language on the TTS.
 RESPONSE_LANG_RULE = (
     "## RESPONSE LANGUAGE TAG\n"
-    "Start EVERY final answer with the tag [LANG:xx] on its own first line, "
+    "CRITICAL. Start EVERY final answer with the tag [LANG:xx] on its own first line this, "
     "where xx is the ISO 639-1 code (two lowercase letters) of the language you "
     "actually wrote the answer in - whatever it is (any language, no fixed "
     "list). Pick the code that is most accurate for the answer's language; do "
     "not worry about whether the current text-to-speech voices support it - "
     "the tag is a fact about the answer and the voices adapt to it over time. "
     "Use the same language as the user's message unless they ask otherwise."
+    "Do not translate LANG  in any other language. it is a regex marker"
 )
 
 
