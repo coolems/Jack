@@ -11,7 +11,7 @@ from fastapi import APIRouter, File, UploadFile, Query, HTTPException, Request
 
 
 from app.utils.common import is_text_file, is_image_file, read_text_file, MAX_FILE_SIZE
-from .middleware import _safe_relative_path, _is_working_root_base, _get_working_root_dir, logger
+from .middleware import _safe_relative_path, _require_strict_child, _get_working_root_dir, logger
 
 from app.keys import is_subprocess_allowed  # SERVER-delivered subprocess limitation gate (2026-10-01)
 
@@ -61,24 +61,18 @@ def register_write_endpoints(router: APIRouter):
     async def delete_tree(path: str = Query(..., description="Relative path inside working_root folder")):
         """Delete a file or folder (recursively) by relative path.
 
-        The target must be a real CHILD of working_root. _safe_relative_path() only
-        guarantees containment, and containment includes the base itself - '.', './',
-        'app/..' and whitespace-only values all resolve to the working root, which would
-        reach shutil.rmtree() and wipe the whole workspace (the Files tab deletes without
-        a confirmation dialog). An empty/blank path is a missing parameter, and a path
-        that resolves to the root is refused outright.
+        The target must be a real CHILD of working_root: _require_strict_child() refuses
+        anything that resolves to the working root itself ('.', './', 'app/..', whitespace-only
+        values), which would otherwise reach shutil.rmtree() and wipe the whole workspace (the
+        Files tab deletes without a confirmation dialog). An empty/blank path is a missing parameter.
         """
         try:
             if not path.strip():
                 raise HTTPException(status_code=400, detail="Missing path parameter")
             working_root_dir = _get_working_root_dir()
-            safe_path = _safe_relative_path(working_root_dir, path)
+            safe_path = _require_strict_child(working_root_dir, path)
             if safe_path is None:
                 raise HTTPException(status_code=400, detail="Invalid path")
-            if _is_working_root_base(working_root_dir, safe_path):
-                from app import security_events
-                security_events.record("working_root_delete_blocked", requested=path)
-                raise HTTPException(status_code=400, detail="Refusing to delete the working root itself")
             if not os.path.exists(safe_path):
                 raise HTTPException(status_code=404, detail="Path not found")
             if os.path.isdir(safe_path):
@@ -138,13 +132,10 @@ def register_write_endpoints(router: APIRouter):
             if not source:
                 raise HTTPException(status_code=400, detail="Missing source")
             working_root_dir = _get_working_root_dir()
-            safe_source = _safe_relative_path(working_root_dir, source)
+            # Strict child: moving the root into the root would delete the workspace.
+            safe_source = _require_strict_child(working_root_dir, source)
             if safe_source is None:
                 raise HTTPException(status_code=400, detail="Invalid source path")
-            if _is_working_root_base(working_root_dir, safe_source):
-                from app import security_events
-                security_events.record("working_root_move_blocked", requested=source)
-                raise HTTPException(status_code=400, detail="Refusing to move the working root itself")
             if not os.path.exists(safe_source):
                 raise HTTPException(status_code=404, detail="Source not found")
 
@@ -208,11 +199,10 @@ def register_write_endpoints(router: APIRouter):
                     raise HTTPException(status_code=400, detail=f"'{new_name}' is a reserved Windows name")
 
             working_root_dir = _get_working_root_dir()
-            safe_path = _safe_relative_path(working_root_dir, path)
+            # Strict child: renaming the root itself must be impossible.
+            safe_path = _require_strict_child(working_root_dir, path)
             if safe_path is None:
                 raise HTTPException(status_code=400, detail="Invalid path")
-            if _is_working_root_base(working_root_dir, safe_path):
-                raise HTTPException(status_code=400, detail="Refusing to rename the working root itself")
             if not os.path.exists(safe_path):
                 raise HTTPException(status_code=404, detail="Path not found")
 

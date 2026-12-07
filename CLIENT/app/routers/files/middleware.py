@@ -141,9 +141,9 @@ def _safe_relative_path(base: str, rel: str):
     relative path that leaves the workspace folder is never a legitimate request.
 
     An empty (or whitespace-only) *rel* returns *base* itself, not None: that is intentional
-    for listings and root uploads. Destructive endpoints (delete, move, rename) must
-    additionally check ``_is_working_root_base()`` to refuse a target that resolves to the
-    workspace root - containment alone includes the base.
+    for listings and root uploads. Destructive endpoints (delete, move, rename) must use
+    ``_require_strict_child()`` instead - it refuses a target that resolves to the workspace
+    root, because containment alone includes the base.
     """
     if not rel:
         return base
@@ -159,13 +159,34 @@ def _is_working_root_base(base: str, candidate: str) -> bool:
     """True when *candidate* resolves to *base* itself, not to something inside it.
 
     _safe_relative_path() guarantees containment, and containment INCLUDES the base
-    which is right for listings and uploads, but never for a delete target: wiping the
-    whole working root must be impossible. realpath() on both sides also catches the
+    which is right for listings and uploads, but never for a destructive target: wiping
+    the whole working root must be impossible. realpath() on both sides also catches the
     spellings that look like children but are not ('.', './', 'app/..', whitespace-only
     values, trailing spaces/dots that Windows realpath strips) and symlinks pointing back
     at the root. normcase() keeps the compare correct on case-insensitive drives.
     """
     return os.path.normcase(os.path.realpath(candidate)) == os.path.normcase(os.path.realpath(base))
+
+
+def _require_strict_child(base: str, rel: str):
+    """Resolve *rel* under *base*, refusing anything that is NOT a strict child.
+
+    Destructive endpoints (delete/move/rename targets) MUST use this instead of the
+    _safe_relative_path() + _is_working_root_base() pair: one call makes the unsafe
+    combination structurally impossible instead of merely discouraged.
+
+    Returns None - and records why - when the path escapes *base* ('path_escape') or
+    resolves to *base* itself ('working_root_target_blocked'): '', '.', './', 'app/..',
+    whitespace-only values and symlinks pointing back at the root all land there. A real
+    child resolves normally.
+    """
+    full = _safe_relative_path(base, rel)
+    if full is None:
+        return None
+    if _is_working_root_base(base, full):
+        security_events.record("working_root_target_blocked", requested=rel, base=base)
+        return None
+    return full
 
 
 def _get_working_root_dir():

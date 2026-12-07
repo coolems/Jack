@@ -123,7 +123,8 @@ def test_move_refuses_the_workspace_root_as_source(routes, workspace, quiet_secu
 
     assert err.value.status_code == 400
     assert (workspace / "docs").is_dir()
-    assert "working_root_move_blocked" in [event["kind"] for event in quiet_security.recent(10)]
+    # The strict-child guard records the refusal under its single event kind.
+    assert "working_root_target_blocked" in [event["kind"] for event in quiet_security.recent(10)]
 
 
 def test_move_refuses_a_path_outside_the_workspace(routes, workspace, quiet_security):
