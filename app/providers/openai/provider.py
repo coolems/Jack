@@ -190,7 +190,7 @@ class OpenAIProvider(BaseProvider):
         if entry is not None:
             return entry["thinking"]
         from .models import metadata_for
-        return OpenAIThinkingPolicy.from_model(metadata_for(model))
+        return OpenAIThinkingPolicy.from_model(metadata_for(model), model_id=model or "")
 
     def _model_context(self, model: str) -> int:
         """Context window of this model; registry value wins, else the static table,

@@ -67,7 +67,8 @@ def _policy_for(api_url: str, model: str) -> DeepSeekThinkingPolicy:
     except Exception:  # pragma: no cover - defensive
         pass
     return DeepSeekThinkingPolicy.from_model(
-        {"effort": {"supported_levels": list(DEEPSEEK_EFFORTS), "default_level": "high"}})
+        {"effort": {"supported_levels": list(DEEPSEEK_EFFORTS), "default_level": "high"}},
+        model_id=model or "")
 
 
 def _msg_chars(m: dict) -> int:

@@ -1,17 +1,11 @@
-"""OpenAI thinking policy - the hosted API's own vocabulary, from the static model table.
+"""OpenAI thinking policy - thin re-export over the per-family modules in thinking_effort/.
 
-OpenAI exposes reasoning as reasoning_effort (low/medium/high). Every reasoning
-family (o-series, gpt-5, gpt-6) takes a TOP-LEVEL reasoning_effort - verified against
-api.openai.com; a nested text.format body is rejected ("Unknown parameter: 'text'").
-Non-reasoning models (gpt-4o, gpt-4.1) take no reasoning key at all.
-
-So the canonical UI levels map onto OpenAI's spellings here:
-  none   -> no reasoning_effort key (OpenAI has no off switch; the model keeps its own)
-  low    -> low
-  medium -> medium
-  high   -> high
-The UI still sees the canonical levels through ThinkingPolicy.describe(), so the picker
-needs no change; only the wire shape differs.
+The actual mechanisms live in ONE file per model family under openai/thinking_effort/
+(gpt.py for gpt-4o..gpt-6, o_series.py for o1/o3/o4-mini), so families never get merged
+into one default and a new family is added by adding ONE module there. This shim keeps
+the historical import paths working: OpenAIThinkingPolicy, OPENAI_EFFORTS and
+thinking_body keep their names; the level mapping now comes from the family module
+detected via wire_profiles.family_for(model_id).
 """
 
 from __future__ import annotations
@@ -19,16 +13,12 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence
 
 from ..llama.thinking import ThinkingPolicy, normalize_mode
-
-# OpenAI's effort levels, cheapest first.
-OPENAI_EFFORTS = ("low", "medium", "high")
-
-# Canonical level -> OpenAI effort spelling (identity for the shared levels).
-_LEVEL_TO_EFFORT = {"low": "low", "medium": "medium", "high": "high"}
+from .thinking_effort import OPENAI_EFFORTS, detect
+from .thinking_effort.gpt import _LEVEL_TO_EFFORT as GPT_LEVEL_MAP
 
 
 class OpenAIThinkingPolicy(ThinkingPolicy):
-    """Thinking capability of one OpenAI model, read from its static metadata row.
+    """Thinking capability of one OpenAI model, built through its family module.
 
     placement is kept for shape compatibility; reasoning_effort is always sent
     top-level, so only "top" is meaningful. No token-budget knob exists, so budget
@@ -40,11 +30,11 @@ class OpenAIThinkingPolicy(ThinkingPolicy):
         self.placement = "top"
 
     def map(self, mode: str) -> Optional[str]:
-        """OpenAI's spelling for a canonical level, or None when it has none."""
+        """This family's spelling for a canonical level, or None when it has none."""
         mode = self.normalize(mode)
         if not mode or mode == "none":
             return None
-        wanted = _LEVEL_TO_EFFORT.get(mode)
+        wanted = GPT_LEVEL_MAP.get(mode)  # identity maps shared by every family today
         if wanted and wanted in self.efforts:
             return wanted
         if not self.efforts:
@@ -64,23 +54,19 @@ class OpenAIThinkingPolicy(ThinkingPolicy):
         return normalize_mode(mode)
 
     @classmethod
-    def from_model(cls, meta: dict, override: Optional[dict] = None) -> "OpenAIThinkingPolicy":
+    def from_model(cls, meta: dict, override: Optional[dict] = None,
+                   model_id: str = "") -> "OpenAIThinkingPolicy":
         """Build from one static metadata row ({efforts, default, placement}).
 
-        No efforts means the model says nothing about reasoning: still display-capable
-        (reasoning models stream reasoning_content), but no effort levels are sent.
+        The family module (detected from model_id via wire_profiles) owns the build;
+        no model id means the generic GPT builder. No efforts means the model says
+        nothing about reasoning: still display-capable, but no effort levels are sent.
         """
-        meta = meta or {}
-        supported = [str(e).strip().lower() for e in (meta.get("efforts") or [])
-                     if str(e).strip()]
-        ordered = [e for e in OPENAI_EFFORTS if e in supported]
-        ordered += [e for e in supported if e not in ordered]
-        default = str(meta.get("default") or "").strip().lower()
-        hint = "" if ordered else "this model reports no effort levels - no " \
-                                  "reasoning_effort is sent"
-        policy = cls(toggle=False, efforts=ordered, default=default, budget=False,
-                     source="openai", hint=hint, placement=meta.get("placement") or "top")
-        return cls.from_override(override, policy) if override else policy
+        mod = detect(model_id) if model_id else None
+        policy = (mod.build if mod else _gpt().build)(meta, override)
+        return cls(toggle=policy.toggle, efforts=policy.efforts, default=policy.default,
+                   budget=False, source=policy.source, hint=policy.hint,
+                   placement=getattr(policy, "placement", "top"))
 
     def levels(self) -> List[str]:
         """Canonical levels to offer: every level this model can be told."""
@@ -116,20 +102,22 @@ class OpenAIThinkingPolicy(ThinkingPolicy):
 def thinking_body(policy: ThinkingPolicy, mode: str) -> Dict:
     """The OpenAI body keys for one canonical level; {} sends no reasoning keys.
 
-    No level (or 'none') means the model keeps its own default, which is exactly what
-    an un-set picker should do. reasoning_effort is always sent top level.
+    Routed through the family module that owns this policy's source ('openai-o-series'
+    vs 'openai-gpt'); an unknown source keeps the classic top-level shape.
     """
-    if not hasattr(policy, "placement"):
-        return {}
-    mode = policy.normalize(mode)
-    if not mode or mode == "none":
-        return {}
-    effort = policy.map(mode)
-    if not effort:
-        return {}
-    return {"reasoning_effort": effort}
+    if getattr(policy, "source", "") == "openai-o-series":
+        from .thinking_effort.o_series import thinking_body as o_body
+        return o_body(policy, mode)
+    from .thinking_effort.gpt import thinking_body as gpt_body
+    return gpt_body(policy, mode)
 
 
 def effort_levels(policy: ThinkingPolicy) -> Sequence[str]:
     """The model's own effort spellings (for logs)."""
     return tuple(policy.efforts)
+
+
+def _gpt():
+    """Lazy import of the GPT family module (used when no model id is known)."""
+    from . import thinking_effort
+    return thinking_effort._load("gpt")

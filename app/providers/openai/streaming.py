@@ -73,7 +73,7 @@ def _policy_for(api_url: str, model: str) -> OpenAIThinkingPolicy:
         "efforts": list(profile.efforts) or list(OPENAI_EFFORTS),
         "default": profile.default_effort or "medium",
         "placement": profile.reasoning_placement,
-    })
+    }, model_id=model or "")
 
 
 def _msg_chars(m: dict) -> int:

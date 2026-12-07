@@ -22,8 +22,17 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional, Sequence
 
-# Canonical levels the UI can offer, cheapest first.
+# Canonical levels the UI can offer, cheapest first. A fifth tier exists only when the
+# model itself declares one: some templates (Qwen4/Basalt) go above 'high' with 'xhigh'.
 MODES = ("none", "low", "medium", "high")
+
+# Extra canonical tier offered ONLY when the policy's own effort vocabulary contains it.
+_EXTRA_MODES = ("xhigh",)
+
+# A model whose template declares an 'off' effort level (Qwen4/Basalt: xhigh/high/low/off)
+# turns thinking off by that word alone - sending enable_thinking=false ALONGSIDE it is a
+# conflict its encoder refuses with HTTP 400 ("conflict thinking settings").
+_OFF_EFFORT = "off"
 
 # Anything the wire may carry for a mode (bools, aliases, hand-written requests).
 # '' is deliberately absent: an empty value means "no instruction", not "disable".
@@ -31,12 +40,12 @@ _ALIASES = {
     "off": "none", "false": "none", "no": "none", "disabled": "none",
     "on": "medium", "auto": "medium", "true": "medium", "enabled": "medium",
     "think": "medium", "default": "medium",
-    "xhigh": "high", "highest": "high", "max": "high", "extra": "high",
+    "highest": "xhigh", "max": "xhigh", "extra": "xhigh",
     "minimal": "low", "brief": "low", "short": "low",
 }
 
 # Ranking of known effort spellings, cheapest first. Unknown spellings keep template order.
-_EFFORT_RANK = ("none", "low", "medium", "high", "xhigh")
+_EFFORT_RANK = ("none", "off", "low", "medium", "high", "xhigh")
 
 _IN_TUPLE_RE = re.compile(
     r"(?:resolved_)?reasoning_effort\s+not\s+in\s*\(\s*([^)]*?)\)", re.IGNORECASE)
@@ -60,7 +69,7 @@ def normalize_mode(value) -> str:
     if value is None:
         return ""
     raw = str(value).strip().lower()
-    if raw in MODES:
+    if raw in MODES or raw in _EXTRA_MODES:
         return raw
     return _ALIASES.get(raw, "")
 
@@ -116,7 +125,12 @@ class ThinkingPolicy:
     @property
     def can_disable(self) -> bool:
         """True when we can genuinely ask this model NOT to think."""
-        return bool(self.toggle or "none" in self.efforts)
+        return bool(self.toggle or self._off_effort or "none" in self.efforts)
+
+    @property
+    def _off_effort(self) -> str:
+        """The model's 'off' effort spelling ('' when it has none)."""
+        return _OFF_EFFORT if _OFF_EFFORT in self.efforts else ""
 
     @property
     def can_display(self) -> bool:
@@ -135,6 +149,10 @@ class ThinkingPolicy:
         for mode in ("low", "medium", "high"):
             if self.map(mode) is not None:
                 out.append(mode)
+        # The model's own top tier ('xhigh') becomes a real UI level ABOVE 'high'.
+        for extra in _EXTRA_MODES:
+            if extra in self.efforts and "high" in out:
+                out.append(extra)
         if not out:
             if self.toggle:
                 out = ["none", "medium"]
@@ -150,14 +168,21 @@ class ThinkingPolicy:
         mode = normalize_mode(mode)
         if not mode or mode == "none" or not self.efforts:
             return None
-        if mode in self.efforts:
+        # 'off' is an effort LEVEL of its own (Qwen4/Basalt), never a spelling for a
+        # canonical level - it would be a conflict next to enable_thinking:true.
+        pool = [e for e in self.efforts if e != _OFF_EFFORT]
+        if not pool:
+            return None
+        if mode in pool:
             return mode
-        if mode == "high" and "xhigh" in self.efforts:
-            return "xhigh"          # Qwen3.8: 'high' is not a template value
-        ranked = [e for e in _EFFORT_RANK if e in self.efforts and e != "none"]
-        ranked += [e for e in self.efforts if e not in ranked and e != "none"]
+        ranked = [e for e in _EFFORT_RANK if e in pool and e != "none"]
+        ranked += [e for e in pool if e not in ranked and e != "none"]
         if not ranked:
             return None
+        # 'high' means the top tier when the model HAS one ('xhigh'); without any top tier it
+        # answers with the second-strongest level (a 3+ tier ladder like low/medium/xhigh).
+        if mode == "high" and len(ranked) >= 3:
+            return ranked[-2] if "xhigh" not in ranked else "xhigh"
         if mode == "high":
             return ranked[-1]
         want = {"low": 0, "medium": 1}[mode]
@@ -204,8 +229,13 @@ class ThinkingPolicy:
         if not mode or not self.supported:
             return {}
         kw: Dict = {}
+        off_effort = self._off_effort
         if mode == "none":
-            if self.toggle:
+            # An 'off' effort level wins over the toggle: pairing enable_thinking:false
+            # WITH reasoning_effort is a conflict a strict encoder refuses (HTTP 400).
+            if off_effort:
+                kw["reasoning_effort"] = off_effort
+            elif self.toggle:
                 kw["enable_thinking"] = False
             elif "none" in self.efforts:
                 kw["reasoning_effort"] = "none"
@@ -352,19 +382,27 @@ class ThinkingPolicy:
 
     @classmethod
     def from_props(cls, props: dict, model_name: str = "") -> "ThinkingPolicy":
-        """Build from a /props response ({chat_template, chat_template_caps, ...}).
+        """Build from a /props response ({chat_template, chat_template_caps, basalt, ...}).
 
-        No template text means nothing was learned (no /props, a build that does not expose it, a
-        node still loading): returns none() - send no keys, offer no levels. Guessing a kwarg
-        here is the mistake this class exists to prevent.
+        A Basalt node announces itself with a `basalt` key and its dialect decides how thinking
+        is controlled, so those nodes are routed to their per-family mechanism module in
+        app/providers/basalt/thinking_effort/ (one file per supported model, never merged).
+        Everything else keeps reading the GGUF template text; no readable template there means nothing was
+        learned - returns none(), send no keys, offer no levels. Guessing a kwarg is the mistake
+        this class exists to prevent.
         """
         if not isinstance(props, dict):
             return cls.none()
+        name = model_name or str(props.get("model_alias")
+                                 or props.get("model_path") or "")
+        if isinstance(props.get("basalt"), dict):
+            from ..basalt.thinking_effort import detect
+            policy = detect(props, model_name=name)
+            if policy is not None:
+                return policy
         template = props.get("chat_template")
         if not isinstance(template, str) or not template.strip():
             return cls.none()
-        name = model_name or str(props.get("model_alias")
-                                 or props.get("model_path") or "")
         return cls.from_template(template,
                                  caps=props.get("chat_template_caps") or {},
                                  model_name=name)
