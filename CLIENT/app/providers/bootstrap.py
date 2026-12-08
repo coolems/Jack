@@ -34,6 +34,8 @@ import logging
 import os
 import time
 
+from app.logging_config import lifecycle
+
 logger = logging.getLogger("COOLEMS.Provider.Bootstrap")
 
 # (2026-10-05 KEY-DRIFT DX) One-shot diagnostics for the auth-rejection loop: how many
@@ -58,6 +60,19 @@ _status = {
     "budget_sec": 0.0,          # total wait budget for this run
     "remaining_sec": 0.0,       # seconds left in the budget (0 when done/failed)
 }
+
+#: The auth_ok frame of the LAST successful bootstrap connection. Boot already paid for it,
+#: and it carries what the rest of the boot needs (allowed_models, context_window, role),
+#: so the caller never has to open a second connection just to ask "which models?".
+_last_auth: dict = {}
+
+
+def last_auth() -> dict:
+    """Copy of the auth_ok payload that authenticated the successful bootstrap ({} if none).
+
+    Read-only snapshot: callers must not mutate bootstrap state through it.
+    """
+    return dict(_last_auth)
 
 
 
@@ -249,6 +264,10 @@ async def _bootstrap_fetch_once() -> dict | None:
             # Apply auth-derived config (context_window -> CONTEXT_WINDOW_TOKENS) exactly
             # like every other auth path does - single mutation point in the coolems shell.
             apply_auth_info(auth_resp, context="bootstrap")
+            # Keep the frame: allowed_models/role/context_window are what the rest of the
+            # boot needs, so no second connection is opened to ask again.
+            _last_auth.clear()
+            _last_auth.update(auth_resp)
 
             # Request tools (full response includes framework_sources + shared_hashes).
             await ws.send(json.dumps({"type": "tools_request"}))
@@ -355,7 +374,8 @@ async def bootstrap_framework() -> dict | None:
         budget = float(BOOTSTRAP_MAX_WAIT_SEC)
 
     target = _target_display()
-    logger.info(f"[BOOTSTRAP] Waiting for COOLEMS SERVER at {target} to deliver tools/DNA (budget: {int(budget)}s)")
+    lifecycle(logger, "[BOOTSTRAP] Waiting for COOLEMS SERVER at %s to deliver tools/DNA (budget: %ds)",
+              target, int(budget))
 
     # One-time startup diagnostic (2026-10-05 KEY-DRIFT DX): show WHICH outbound key will be
     # presented so "SERVER rejects auth" is diagnosable from the CLIENT log alone - no key
@@ -402,9 +422,10 @@ async def bootstrap_framework() -> dict | None:
             _auth_reject_count = 0
             _key_mismatch_hint_printed = False
             waited = time.monotonic() - (deadline - budget)
-            logger.info(
-                f"[BOOTSTRAP] SERVER delivered tools/DNA on attempt {attempt}"
-                + (f" after waiting {waited:.0f}s" if waited >= 2 else "")
+            lifecycle(
+                logger,
+                "[BOOTSTRAP] SERVER delivered tools/DNA on attempt %d%s", attempt,
+                (f" after waiting {waited:.0f}s" if waited >= 2 else ""),
             )
             _status["phase"] = "ready"
             _status["remaining_sec"] = 0.0

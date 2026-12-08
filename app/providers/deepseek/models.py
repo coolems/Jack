@@ -58,6 +58,6 @@ async def fetch_models(api_url: str, headers: Optional[dict] = None) -> List[Dic
     if resp.status_code != 200:
         raise RuntimeError(f"DeepSeek /models returned HTTP {resp.status_code}")
     models = parse_models(resp.json())
-    logger.info("[DEEPSEEK] Serving %d model(s): %s", len(models),
-                ", ".join(m["id"] for m in models) or "(none)")
+    logger.debug("[DEEPSEEK] Serving %d model(s): %s", len(models),
+                 ", ".join(m["id"] for m in models) or "(none)")
     return models

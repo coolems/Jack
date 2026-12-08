@@ -97,15 +97,26 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                 # returns immediately, so this connection can carry further frames (stop,
                 # health checks, or another chat's request) while generation runs in the
                 # worker pool. Frames come back over THIS socket via the request's sink.
-                from app.server_queue import ChatRequest, DirectWsSink, get_queue
+                from app.server_queue import ChatRequest, DirectWsSink, wait_queue
                 from app.providers.llama.backend_registry import get_registry
 
-                queue = get_queue()
+                # The port is bound before the queue/worker warm-up exists, so an early
+                # request WAITS for it instead of being told the server is broken.
+                queue = await wait_queue()
                 if queue is None:
                     logger.error("[SERVER] Request queue not initialized - cannot accept chat requests")
+                    # Server-side failure (the warm-up never published a queue): refund the
+                    # rate-limit token and mark the frame retryable, so the CLIENT raises
+                    # BackendUnavailableError and RESUMES this turn instead of losing it.
+                    await rate_limiter.refund(
+                        authenticated_api_key,
+                        user_info.get("max_rate_limit", PROFILE_DEFAULT_RATE_LIMIT),
+                    )
                     await ws.send(json.dumps({
                         "type": "error",
                         "message": "Server request queue unavailable (internal error). Please retry.",
+                        "retryable": True,
+                        "retry_after_sec": 30,
                     }))
                     continue
 

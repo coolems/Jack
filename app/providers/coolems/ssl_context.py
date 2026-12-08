@@ -12,8 +12,40 @@ import ssl as ssl_mod
 logger = logging.getLogger("COOLEMS.Provider.CoolemsServer")
 
 
+def _config_dir() -> str:
+    """The project config/ directory (where the generated pair is written)."""
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         "..", "..", "..", "config"))
+
+
+def _existing_cert_is_usable(cert_file: str, key_file: str) -> bool:
+    """True when a previously generated self-signed pair can be reused as-is.
+
+    Generating an RSA-2048 key costs ~1 s of pure CPU on EVERY boot, and the pair is
+    written into config/ precisely so it can be reused (a stable certificate also keeps
+    clients that pin it working across restarts). Reused only when the files exist, parse,
+    and are not about to expire - an expired certificate would be rejected by clients, so
+    that case regenerates.
+    """
+    if not (os.path.isfile(cert_file) and os.path.isfile(key_file)):
+        return False
+    try:
+        with open(key_file, "rb") as fh:
+            if b"PRIVATE KEY" not in fh.read():
+                return False
+        # stdlib decode: no third-party dependency on the reuse path (and it also proves
+        # the PEM is parseable before we hand it to load_cert_chain).
+        info = ssl_mod._ssl._test_decode_cert(cert_file)  # noqa: SLF001 - stdlib helper
+        not_after = datetime.datetime.strptime(
+            info["notAfter"], "%b %d %H:%M:%S %Y %Z"
+        ).replace(tzinfo=datetime.timezone.utc)
+    except Exception:  # unreadable/unknown format - fall through to regeneration
+        return False
+    return not_after - datetime.datetime.now(datetime.timezone.utc) > datetime.timedelta(days=7)
+
+
 def _create_direct_ws_ssl_context(cert_path="", key_path=""):
-    """Create SSL context for direct WebSocket connections. Auto-generates self-signed cert if not provided."""
+    """Create SSL context for direct WebSocket connections. Reuses the generated pair if valid."""
 
     ctx = ssl_mod.create_default_context(ssl_mod.Purpose.CLIENT_AUTH)
 
@@ -22,7 +54,16 @@ def _create_direct_ws_ssl_context(cert_path="", key_path=""):
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
         return ctx
 
-    logger.warning("[SERVER] No SSL certificates provided - generating self-signed certificate")
+    config_dir = _config_dir()
+    cert_file = os.path.join(config_dir, "coolems_direct_ws_cert.pem")
+    key_file = os.path.join(config_dir, "coolems_direct_ws_key.pem")
+
+    if _existing_cert_is_usable(cert_file, key_file):
+        ctx.load_cert_chain(certfile=cert_file, keyfile=key_file)
+        logger.info(f"[SERVER] Reusing the existing self-signed TLS pair: {cert_file}")
+        return ctx
+
+    logger.info("[SERVER] No usable self-signed certificate - generating one")
 
     from cryptography import x509
     from cryptography.x509.oid import NameOID
@@ -75,7 +116,7 @@ def _create_direct_ws_ssl_context(cert_path="", key_path=""):
             unique_sans.append(san)
 
     cert_san_list = x509.SubjectAlternativeName(unique_sans)
-    logger.info(f"[SERVER] SSL cert SANs: {[str(s.value) for s in unique_sans]}")
+    logger.debug("[SERVER] SSL cert SANs: %s", [str(s.value) for s in unique_sans])
 
     cert = (x509.CertificateBuilder()
             .subject_name(subject)
@@ -89,10 +130,6 @@ def _create_direct_ws_ssl_context(cert_path="", key_path=""):
 
     cert_pem = cert.public_bytes(Encoding.PEM)
     key_pem = key.private_bytes(Encoding.PEM, PrivateFormat.TraditionalOpenSSL, NoEncryption())
-
-    config_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "config")
-    cert_file = os.path.join(config_dir, "coolems_direct_ws_cert.pem")
-    key_file = os.path.join(config_dir, "coolems_direct_ws_key.pem")
 
     with open(cert_file, "wb") as f:
         f.write(cert_pem)

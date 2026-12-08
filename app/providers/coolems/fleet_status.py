@@ -22,12 +22,17 @@ class FleetStatusHub:
         self._relay_ws: list = []    # relay sockets (their clients live on ws._relay_client_keys)
         self._broadcasting = False
         self._rerun = False
+        # Signature of the catalog last PUSHED. The poller heartbeat fires every 30 s even
+        # when nothing changed; re-sending an identical 100-model frame to every socket is
+        # pure traffic (and it used to force a full catalog rebuild first).
+        self._last_sent_sig = None
 
     # --- subscription ----------------------------------------------------------
 
     def register_direct(self, ws, user_info) -> None:
         if not any(w is ws for w, _ in self._direct):
             self._direct.append((ws, user_info))
+            self._last_sent_sig = None   # a new subscriber must receive the next push
 
     def unregister_direct(self, ws) -> None:
         self._direct = [(w, u) for w, u in self._direct if w is not ws]
@@ -35,6 +40,7 @@ class FleetStatusHub:
     def register_relay(self, ws) -> None:
         if not any(w is ws for w in self._relay_ws):
             self._relay_ws.append(ws)
+            self._last_sent_sig = None   # a new subscriber must receive the next push
 
     def unregister_relay(self, ws) -> None:
         self._relay_ws = [w for w in self._relay_ws if w is not ws]
@@ -63,17 +69,19 @@ class FleetStatusHub:
     async def _broadcast_once(self, server_provider, snapshot) -> None:
         if not self.has_subscribers():
             return
-        from .model_catalog import build_model_catalog, invalidate_cache
-        # The registry fires this right after a health flip; a catalog cached up to
-        # _CATALOG_TTL_SEC earlier would still carry the OLD served/online_slots state,
-        # and the push would be a no-op for the UI (its catalog signature would match
-        # what the picker already shows). Force a fresh build for every push.
-        invalidate_cache()
+        from .model_catalog import build_model_catalog
+        # No forced rebuild: build_model_catalog's cache is keyed by the REGISTRY state, so a
+        # health flip, a slot change or a busy change produces a fresh catalog by itself.
         try:
             catalog = await build_model_catalog(server_provider, None)
         except Exception as e:  # pragma: no cover - a scan failure must not kill the poller
             logger.warning("[FLEET-STATUS] catalog build failed: %s", e)
             return
+
+        signature = self._catalog_signature(catalog)
+        if signature == self._last_sent_sig:
+            return  # nothing the picker draws has changed - keep the wire quiet
+        self._last_sent_sig = signature
 
         for ws, user_info in list(self._direct):
             await self._safe_send(ws, {
@@ -95,6 +103,19 @@ class FleetStatusHub:
                         "type": "fleet_status",
                         "models": self._allowed(server_provider, user_info, catalog),
                     }, cid)
+
+    @staticmethod
+    def _catalog_signature(catalog) -> tuple:
+        """Stable fingerprint of the pushed payload (served/slots/busy/ids)."""
+        out = []
+        for e in catalog or ():
+            out.append((
+                e.get("name"), e.get("model_key"), bool(e.get("served")),
+                int(e.get("online_slots") or 0), bool(e.get("loaded")),
+                tuple((s.get("name"), bool(s.get("healthy")), int(s.get("slots") or 0),
+                       int(s.get("busy") or 0)) for s in (e.get("served_by") or ())),
+            ))
+        return tuple(out)
 
     def _allowed(self, server_provider, user_info, catalog):
         try:

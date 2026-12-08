@@ -16,6 +16,7 @@ from config import PROVIDER_DEFAULT_TIMEOUT, PROVIDER as CONFIG_PROVIDER, PROFIL
 import config
 from app.providers import get_provider
 from app.provider_manager import ProviderManager
+from app.logging_config import is_verbose, lifecycle
 
 logger = logging.getLogger("COOLEMS.Initialization")
 
@@ -93,13 +94,13 @@ async def init_provider_and_app(provider_name: str, api_url: str):
 
     ProviderManager.set_provider(provider)
 
-    logger.info(f"Provider initialized: {provider.name} (api_url={provider.api_url})")
+    lifecycle(logger, "Provider initialized: %s (api_url=%s) - starting backend server(s)...",
+              provider.name, provider.api_url)
 
     # AUTO-START the local LLM server
-    logger.info("Starting provider server(s)...")
     start_result = await provider.start_server()
     if start_result:
-        logger.info("Provider server started successfully.")
+        lifecycle(logger, "Provider server ready.")
     else:
         logger.warning("Provider startup had issues - may still work if already running.")
 
@@ -135,20 +136,31 @@ async def init_provider_and_app(provider_name: str, api_url: str):
     if provider_name == "coolems_server":
         tool_orchestrator = None  # Not used in headless server mode
         agent = None
-        logger.info("ToolOrchestrator and Agent skipped (headless server mode)")
+        logger.debug("ToolOrchestrator and Agent skipped (headless server mode)")
     else:
         # For llama mode with UI - these would be needed if tools/logic were present
         tool_orchestrator = None  # Tools are in CLIENT/ folder now
         agent = None
 
     # Test provider health
+    # (2026-12 boot speed) The dynamic fleet is discovered AFTER the port is bound, so a
+    # "no backend healthy" answer here is the NORMAL state of a fast boot, not a failure.
+    if getattr(provider, "_fleet_discovery_pending", False):
+        lifecycle(logger, "[SERVER] Backend fleet discovery deferred until the port is bound "
+                          "(boot keeps the relay's time-to-listening under a second)")
+        return provider, None, None, _get_last_model_name()
+
     is_healthy, error_msg, models = await provider.health_check(force=True)
     if is_healthy:
         if provider_name == "coolems_server":
             backend = config.SERVER_BACKEND
-            logger.info(f"[SERVER] === Available {backend} models on startup ({len(models)}): {models} ===")
+            # The count is the operator signal; the full id list is debugging detail (the
+            # fleet table already lists what each node serves).
+            lifecycle(logger, "[SERVER] Available %s models on startup: %d%s",
+                      backend, len(models),
+                      f" {models}" if is_verbose() else "")
         else:
-            logger.info(f"Provider health check PASSED. Available models: {models}")
+            lifecycle(logger, "Provider health check PASSED with %d model(s)", len(models))
             # 2026-08-23: report which persisted model (source of truth) is available.
             _last_model = _get_last_model_name()
             if models and _last_model:
@@ -235,5 +247,5 @@ def resolve_provider_and_url(cli_provider: str = None):
             f"For client providers, use the CLIENT/ folder."
         )
 
-    logger.info(f"Resolved provider: {provider_name}, API URL: {api_url}")
+    logger.debug("Resolved provider: %s, API URL: %s", provider_name, api_url)
     return provider_name, api_url

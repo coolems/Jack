@@ -30,9 +30,10 @@ DEFAULT_ROLE_NO_KEY: str = "user"
 CLIENT_UI_PORT: int = 8000
 
 # --- Logging Verbosity (mirror of SERVER config/config.py LOG_MODE - change both together) ---
-#   "base" -> errors/minimal ONLY | "mid" -> + lifecycle events (client ready / disconnected)
-#   "full" -> everything. Env override: COOLEMS_LOG_MODE=base|mid|full. See CLIENT/app/logging_config.py.
-LOG_MODE: str = "base"
+#   "min"  -> ERRORS ONLY | "med" -> + WARNINGS + lifecycle events (server connected/ready)
+#   "full" -> everything. Env override: COOLEMS_LOG_MODE=min|med|full. Legacy: base=min, mid=med.
+#   See CLIENT/app/logging_config.py.
+LOG_MODE: str = "min"
 
 
 # --- Client-local OCR llama-server port ---

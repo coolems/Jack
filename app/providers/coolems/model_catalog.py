@@ -19,27 +19,32 @@ from app.providers.llama.thinking import ThinkingPolicy
 logger = logging.getLogger("COOLEMS.Provider.ModelCatalog")
 
 
-# TTL cache for the UNFILTERED catalog: build_model_catalog runs on every auth handshake
-# and health/models frame, and rebuilding it re-probes llama.cpp /v1/models (a refused
-# connect costs ~2 s on this machine) plus re-scans the model dirs - pure churn when many
-# connections open per turn. The profile filter is applied per-call on top of the cached
-# list (in-memory, no I/O). The cache remembers WHICH server_provider built it, so a
-# catalog built without one can never be served to a caller that has one.
-_CATALOG_TTL_SEC = 5.0
-_catalog_cache: dict = {"ts": 0.0, "provider": None, "catalog": None}
+# Cache for the UNFILTERED catalog: build_model_catalog runs on every auth handshake and on
+# every fleet_status push, and each build walks the disk + the whole backend registry. The
+# profile filter is applied per-call on top of the cached list (in-memory, no I/O).
+#
+# The cache is keyed by (server_provider, REGISTRY STATE SIGNATURE) with a TTL on top: a
+# health flip, a slot/busy change or a model change invalidates it by construction, so the
+# hub no longer has to force a rebuild on every push, while the TTL still bounds staleness
+# of the parts the signature cannot see (a new .gguf on disk).
+_CATALOG_TTL_SEC = 60.0
+_catalog_cache: dict = {"ts": 0.0, "provider": None, "sig": None, "catalog": None}
 
 
-def invalidate_cache() -> None:
-    """Drop the TTL cache so the next build re-reads disk + the registry.
+def _registry_signature():
+    """Everything the catalog copies out of the registry, as a cheap comparable tuple.
 
-    Called by the fleet_status hub right before a health-transition push: the registry
-    has just flipped a backend healthy/unhealthy, and a catalog cached moments earlier
-    would still show the OLD state - the push would carry a stale snapshot and the UI
-    (which compares catalog signatures) would rightly treat it as 'already current' and
-    skip its rebuild, delaying the update until the next heartbeat.
+    ~120 entries of scalars - microseconds, and no I/O. Two builds with the same signature
+    produce the same catalog, which is what makes the cached list safe to reuse.
     """
-    _catalog_cache["ts"] = 0.0
-    _catalog_cache["catalog"] = None
+    reg = get_registry()
+    if reg is None:
+        return None
+    return tuple(
+        (key, bool(b.healthy), b.model_key, int(b.capacity), int(b.busy),
+         b.ctx_per_slot, b.model_label)
+        for key, b in reg.backends.items()
+    )
 
 
 async def _build_unfiltered_catalog(server_provider) -> List[dict]:
@@ -49,15 +54,34 @@ async def _build_unfiltered_catalog(server_provider) -> List[dict]:
     caller sees (the list used to be rebuilt per call, so aliasing would be a new hazard).
     """
     now = time.monotonic()
+    signature = _registry_signature()
     cached = _catalog_cache["catalog"]
     if (cached is not None and _catalog_cache["provider"] is server_provider
+            and _catalog_cache["sig"] == signature
             and (now - _catalog_cache["ts"]) < _CATALOG_TTL_SEC):
+        # Shallow copy per entry: callers mutate their copy (served/online_slots math is
+        # already baked in, but the picker adds UI fields), never our shared list.
         return [dict(e) for e in cached]
     catalog = await _build_unfiltered_catalog_now(server_provider)
     _catalog_cache["ts"] = time.monotonic()
     _catalog_cache["provider"] = server_provider
+    _catalog_cache["sig"] = signature
     _catalog_cache["catalog"] = catalog
     return [dict(e) for e in catalog]
+
+
+async def _local_model_list(local) -> List[dict]:
+    """The local engine's model list, without a /v1/models round trip when it can skip one.
+
+    Only the llama engine takes *probe_loaded*: that probe fills a per-file "loaded" flag
+    which this module derives from registry health instead, and on a down node it costs the
+    whole connect timeout right inside the auth handshake. The hosted/Strata engines list
+    their ENDPOINT instead of a disk, so their listing stays as it was.
+    """
+    try:
+        return await local.get_models_list(probe_loaded=False)
+    except TypeError:  # engine without the flag (Strata / DeepSeek / OpenAI listing)
+        return await local.get_models_list()
 
 
 async def _build_unfiltered_catalog_now(server_provider) -> List[dict]:
@@ -65,8 +89,7 @@ async def _build_unfiltered_catalog_now(server_provider) -> List[dict]:
     disk_models = []
     if server_provider is not None:
         try:
-            local = server_provider._get_local_provider()
-            disk_models = await local.get_models_list()
+            disk_models = await _local_model_list(server_provider._get_local_provider())
         except Exception as e:  # pragma: no cover - disk scan must never break auth/models
             logger.warning("[CATALOG] local model scan failed: %s", e)
 

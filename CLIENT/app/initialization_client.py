@@ -16,6 +16,7 @@ from client_config import PROVIDER_DEFAULT_TIMEOUT, DB_PATH
 import client_config as config  # module alias: allows reassigning config.MODEL_NAME after SERVER health check
 from app.providers import get_provider
 from app.provider_manager import ProviderManager
+from app.logging_config import lifecycle
 
 logger = logging.getLogger("COOLEMS.Initialization")
 
@@ -155,11 +156,9 @@ async def init_provider_and_app(provider_name: str, api_url: str):
     from tools.remote_tools.tool_fetcher import ToolFetcher
     tool_orchestrator._fetcher = ToolFetcher(provider)
 
-    # Log provider info
-    logger.info(f"Provider initialized: {provider.name} (WebSocket relay to SERVER)")
-
-    # No local server startup needed - we connect to remote SERVER via WebSocket
-    logger.info("[CLIENT] No local LLM server needed — all requests routed through SERVER")
+    # Log provider info (one line: the rest of this block is the same fact restated)
+    lifecycle(logger, "Provider initialized: %s at %s (relay to SERVER; OCR stays remote)",
+              provider.name, provider.api_url)
 
     # Set OCR models (delegated to remote server)
     ProviderManager.set_ocr_models([config.MODEL_NAME])
@@ -169,7 +168,6 @@ async def init_provider_and_app(provider_name: str, api_url: str):
             _pm_mod2.ProviderManager.set_ocr_models([config.MODEL_NAME])
     except Exception as e:
         logger.warning(f"[INIT] Could not mirror OCR models into delivered ProviderManager ({type(e).__name__}: {e})")
-    logger.info("Coolems client mode: OCR delegated to remote SERVER")
 
     # ── STEP 5: agent — DNA modules were installed from the SAME response in step 2 ──
     import types as _types
@@ -197,17 +195,34 @@ async def init_provider_and_app(provider_name: str, api_url: str):
         ) from e
 
     # Log provider capabilities
-    logger.info(f"Provider capabilities: name={provider.name}, api_url={provider.api_url}")
+    logger.debug("Provider capabilities: name=%s, api_url=%s", provider.name, provider.api_url)
 
-    # Test SERVER connection health and auto-select model
-    is_healthy, error_msg, models = await provider.health_check(force=True)
-    if is_healthy:
-        logger.info(f"SERVER connection OK. Available models: {models}")
-        if models:
-            config.MODEL_NAME = models[0]
-            logger.info(f"Using SERVER model: {config.MODEL_NAME}")
+    # ── STEP 6: SERVER status + model choice WITHOUT a second connection ──
+    # bootstrap_framework() already authenticated on its own socket and handed us the
+    # auth_ok frame (allowed_models / role / context_window). Re-connecting just to ask
+    # "are you there, which models?" cost ~2.3 s of boot and returned the same data
+    # (measured 2026-12). The live check stays as the fallback for an auth frame that
+    # carried no model list (older SERVER), so nothing is silently assumed.
+    from app.providers.bootstrap import last_auth as _last_auth
+    _auth = _last_auth()
+    models = [m for m in (_auth.get("allowed_models") or []) if m]
+    if models:
+        lifecycle(logger, "SERVER connection OK (%d model(s) available, authenticated during boot)",
+                  len(models))
+        config.MODEL_NAME = models[0]
+        lifecycle(logger, "Using SERVER model: %s", config.MODEL_NAME)
+        # Boot already proved reachability: let the UI startup skip its own probe.
+        provider.boot_verified = True
     else:
-        logger.error(f"SERVER connection FAILED: {error_msg}")
+        is_healthy, error_msg, models = await provider.health_check(force=True)
+        if is_healthy:
+            lifecycle(logger, "SERVER connection OK (%d model(s) available)", len(models))
+            if models:
+                config.MODEL_NAME = models[0]
+                lifecycle(logger, "Using SERVER model: %s", config.MODEL_NAME)
+            provider.boot_verified = True
+        else:
+            logger.error(f"SERVER connection FAILED: {error_msg}")
 
     return provider, tool_orchestrator, agent, config.MODEL_NAME, DB_PATH
 

@@ -329,8 +329,8 @@ class DeepSeekProvider(BaseProvider):
                 "vision": m["vision"],
                 "thinking": m["thinking"].describe(),
             })
-        logger.info("[DEEPSEEK] Serving %d model(s): %s", len(out),
-                    ", ".join(m["name"] for m in out) or "(none)")
+        logger.debug("[DEEPSEEK] Serving %d model(s): %s", len(out),
+                     ", ".join(m["name"] for m in out) or "(none)")
         return out
 
     async def get_current_model(self, force: bool = False) -> Optional[str]:

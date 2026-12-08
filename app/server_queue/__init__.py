@@ -15,7 +15,7 @@ Singletons: set_queue/get_queue, set_worker_pool/get_worker_pool — wired at bo
 by CoolemsServerProvider; unit tests construct their own instances.
 """
 
-from .queue_manager import EnqueueResult, RequestQueue, get_queue, set_queue
+from .queue_manager import EnqueueResult, RequestQueue, get_queue, set_queue, wait_queue
 from .request import ChatRequest
 from .sink import DirectWsSink, FrameSink, RelayTargetSink
 from .worker_pool import WorkerPool, get_worker_pool, set_worker_pool
@@ -32,4 +32,5 @@ __all__ = [
     "set_queue",
     "get_worker_pool",
     "set_worker_pool",
+    "wait_queue",
 ]

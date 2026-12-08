@@ -44,14 +44,33 @@ def _identity(kind: str, host: str, port, base_url) -> str:
     return f"{kind}|{(host or '').strip().lower()}:{port}"
 
 
+# (2026-12 catalog cost) remembered_models() runs on every catalog rebuild, so the parsed
+# file is cached against (path, mtime, size): a repeat read is one os.stat instead of a JSON
+# parse. remember() (_write) drops the entry so the next read sees the new content.
+_read_cache: tuple = (None, None, None)   # (path, (mtime, size), data)
+
+
 def _read() -> dict:
     """Read the cache file; {} when missing, unreadable or corrupt. Never raises."""
+    global _read_cache
+    path = _cache_path()
     try:
-        with open(_cache_path(), "r", encoding="utf-8") as f:
+        st = os.stat(path)
+        stamp = (st.st_mtime, st.st_size)
+    except OSError:
+        _read_cache = (path, None, {})
+        return {}
+    if _read_cache[0] == path and _read_cache[1] == stamp:
+        return _read_cache[2]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    _read_cache = (path, stamp, data)
+    return data
 
 
 def _write(backends: dict) -> bool:
@@ -131,6 +150,8 @@ def remember(registry) -> bool:
 
     if merged == cached:
         return False
+    global _read_cache
+    _read_cache = (None, None, None)   # our own write must be visible to the next read
     return _write(merged)
 
 

@@ -152,12 +152,14 @@ class LlamaProvider(BaseProvider):
         return await self._health.health_check(force=force)
 
     # ---- get_models_list ----
-    async def get_models_list(self) -> List[Dict]:
+    async def get_models_list(self, probe_loaded: bool = True) -> List[Dict]:
         """All models on disk (providers/llama/models/*.gguf): name, size, on_disk, loaded.
 
-        Disk scan runs off-loop; the /v1/models probe uses the shared httpx pool.
+        Disk scan runs off-loop; with *probe_loaded* the /v1/models probe (shared httpx pool)
+        fills the per-file "loaded" flag. Callers that derive availability from the backend
+        registry pass probe_loaded=False and skip that round trip.
         """
-        return await self._health.get_models_list()
+        return await self._health.get_models_list(probe_loaded=probe_loaded)
 
     # ---- switch_model (REMOVED 2026-10 fleet) ----
     # Nodes are started with a fixed model by their node launcher; the brain routes each

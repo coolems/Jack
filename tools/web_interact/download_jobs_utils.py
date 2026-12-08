@@ -6,6 +6,7 @@ process is watching it:
 
     enqueue_job(url, filename, dest_dir) -> job row (status='queued')
     ensure_worker_running()              -> pid of the running worker
+    job_start_state(job_id)              -> (status, queue_position, error) - no claim window
 
 Worker liveness is a database fact: the single ``download_worker`` row holds its pid and a
 heartbeat that the worker refreshes every couple of seconds (and deletes when it exits).
@@ -211,29 +212,63 @@ def job_row(job_id: str) -> "dict | None":
         conn.close()
 
 
-def wait_for_job_started(job_id: str, timeout: float = 20.0):
-    """Block until the worker CLAIMS this job ('running' / 'done') or reports 'error'.
+def _queue_position(job_id: str) -> int:
+    """1-based place of a queued job among active jobs (running + queued), FIFO by created_at.
 
-    Returns (status, error) where status is 'running' | 'done' | 'error' | 'cancelled' |
-    None (still queued when the timeout expired -> the worker never took it).
-    The caller uses this to answer honestly: 'queued' alone is not a download.
+    The worker claims jobs oldest-first, so the position is the number of active jobs
+    created before this one, plus one. 0 when the job is not waiting (running / finished /
+    the row is gone) or the store is unreadable.
     """
-    deadline = time.monotonic() + max(1.0, float(timeout))
-    last = None
-    while time.monotonic() < deadline:
+    try:
+        db_path = resolve_db_path()
+        conn = connect(db_path)
+    except Exception:
+        return 0
+    try:
+        rec = conn.execute(
+            "SELECT created_at FROM download_jobs WHERE id=?", (job_id,)).fetchone()
+        if rec is None:
+            return 0
+        mine = rec[0] or 0.0
+        ahead = conn.execute(
+            "SELECT COUNT(*) FROM download_jobs"
+            " WHERE status IN ('running','queued') AND (created_at < ? OR (created_at = ? AND id < ?))",
+            (mine, mine, job_id)).fetchone()[0]
+        return int(ahead) + 1
+    except Exception:
+        return 0
+    finally:
+        conn.close()
+
+
+def job_start_state(job_id: str, settle_s: float = 3.0):
+    """Report what the queue is doing with a freshly enqueued job - NO claim window.
+
+    A job that is still 'queued' when this returns is WAITING ITS TURN, a legitimate
+    outcome, never a failure: the old contract ("the worker must claim the row within N
+    seconds or the download is broken") is gone. The short settle loop only gives an
+    immediately-claimable job time to flip to 'running', so the caller can honestly say
+    "started" instead of "queued". The row is read AT LEAST ONCE, so settle_s=0 reports the
+    job's CURRENT state instead of a make-believe "row unreadable".
+
+    Returns (status, queue_position, error):
+      status          'running' | 'done' | 'error' | 'cancelled' | 'paused' | 'queued'
+                      | None (the row disappeared)
+      queue_position  0 unless status == 'queued' (1-based place in the active queue)
+      error           message for 'error' / None, otherwise ''
+    """
+    deadline = time.monotonic() + max(0.0, float(settle_s))
+    while True:
         row = job_row(job_id)
         if row is None:
-            return None, "the job row disappeared from the download store"
-        last = row
+            return None, 0, "the job row disappeared from the download store"
         status = str(row.get("status") or "")
         if status in ("running", "done", "error", "cancelled", "paused"):
-            return status, (str(row.get("error") or "") if status == "error" else "")
+            return status, 0, (str(row.get("error") or "") if status == "error" else "")
+        if time.monotonic() >= deadline:
+            break
         time.sleep(0.25)
-    if last is None:
-        return None, "job row unreadable"
-    return None, (f"no worker claimed the job within {timeout:.0f}s "
-                  f"(status stayed '{last.get('status')}', downloaded "
-                  f"{last.get('downloaded_bytes') or 0} bytes)")
+    return "queued", _queue_position(job_id), ""
 
 
 def ensure_worker_running() -> "int | None":

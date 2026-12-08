@@ -14,6 +14,7 @@ import logging
 from typing import Optional
 
 from config import CONTEXT_WINDOW_TOKENS, QUEUE_MODEL_WAIT_SEC
+from app.logging_config import lifecycle
 from .queue_manager import RequestQueue
 from .request import ChatRequest
 
@@ -25,7 +26,7 @@ logger = logging.getLogger("COOLEMS.Provider.Queue.Workers")
 
 
 class WorkerPool:
-    """N workers per backend (N = that backend's discovered concurrency)."""
+    """N workers per backend (N = that backend's discovered concurrency), spawned on demand."""
 
     def __init__(self, registry, queue: RequestQueue):
         self._registry = registry
@@ -39,20 +40,44 @@ class WorkerPool:
     # --- lifecycle -----------------------------------------------------------
 
     def start(self) -> None:
-        """Spawn one worker per inference slot of every backend (idempotent)."""
+        """Wire the demand signal and the watchdog (idempotent). NO workers yet.
+
+        (2026-12 lazy workers) A dynamic fleet configures ~120 model groups but a turn uses
+        ONE. Spawning a task per slot of every group at boot cost ~124 tasks (each parked on
+        its own queue.get), plus a wait_healthy() wait per task, for groups that may never be
+        asked for a single token. A group's slots now start on its first request instead
+        (_ensure_group_workers, connected through RequestQueue.set_on_enqueue).
+        """
         if self._started:
             return
-        for b in self._registry.backends.values():
-            for _ in range(max(1, int(b.capacity))):
-                self._spawn_worker(b)
+        if hasattr(self._queue, "set_on_enqueue"):
+            self._queue.set_on_enqueue(self._ensure_group_workers)
         self._watchdog = asyncio.create_task(self._watchdog_loop(), name="queue-watchdog")
         self._started = True
-        logger.info(
-            "[WORKERS] Started %d worker(s) across %d backend(s): %s",
-            len(self._tasks),
-            len(self._registry.backends),
-            ", ".join(f"{b.label} x{b.capacity}" for b in self._registry.backends.values()),
-        )
+        lifecycle(logger, "[WORKERS] Pool ready (%d backend group(s), slots start on demand)",
+                  len(self._registry.backends))
+
+    def _ensure_group_workers(self, model_key: str) -> None:
+        """Start the slots of EVERY node serving *model_key* that has no live worker.
+
+        Enqueue hook: a model group may be served by several nodes (same model on two
+        machines), and each node's slots must come up, not just the first one. The common
+        case - workers already running - is one dict lookup per node.
+        """
+        if not self._started:
+            return
+        started = 0
+        for backend in self._registry.backends.values():
+            if backend.model_key != model_key:
+                continue
+            if any(not s["task"].done() for s in self._workers.get(backend.key, [])):
+                continue
+            for _ in range(max(1, int(backend.capacity))):
+                self._spawn_worker(backend)
+            started += 1
+        if started:
+            logger.info("[WORKERS] Model group '%s': started slots on %d node(s) "
+                        "for its first request", model_key, started)
 
     async def stop(self, timeout: float = 5.0) -> None:
         """Cancel all workers + watchdog and wait briefly for them to wind down."""
@@ -139,7 +164,16 @@ class WorkerPool:
             want = max(1, int(backend.capacity))
             for s in states[:want]:
                 s["retire"] = False
-            if len(states) < want:
+            if not states:
+                # Lazy group: its slots start with the first request, unless work is
+                # already queued for it (then waiting another watchdog tick is pointless).
+                pending = self._queue.pending_count(backend.model_key) if backend.model_key else 0
+                if pending:
+                    for _ in range(want):
+                        self._spawn_worker(backend)
+                    logger.info("[WORKERS] %s: %d queued request(s) -> starting %d worker(s)",
+                                backend.label, pending, want)
+            elif len(states) < want:
                 for _ in range(want - len(states)):
                     self._spawn_worker(backend)
                 logger.info("[WORKERS] %s: %d -> %d worker(s) (slots)",

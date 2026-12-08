@@ -29,6 +29,7 @@ from config import (
     QUEUE_STATS_LOG_INTERVAL_SEC,
     QUEUE_FULL_GRACE_SEC,
     QUEUE_FULL_RETRY_AFTER_SEC,
+    QUEUE_READY_WAIT_SEC,
 )
 from .request import ChatRequest
 
@@ -78,6 +79,14 @@ class RequestQueue:
         self._cond = asyncio.Condition()
         self._stats = {"total_enqueued": 0, "total_rejected": 0, "total_served": 0}
         self._log_task: Optional[asyncio.Task] = None
+        # (2026-12 lazy workers) Called with the model_key right after a request is
+        # accepted: the worker pool uses it to spin up that group's slots on demand
+        # instead of keeping one task per slot of every configured model.
+        self._on_enqueue = None
+
+    def set_on_enqueue(self, callback) -> None:
+        """Register a sync callback(model_key) fired after a request is accepted."""
+        self._on_enqueue = callback
 
     # --- compatibility view ------------------------------------------------------
 
@@ -195,6 +204,14 @@ class RequestQueue:
                 logger.info("[QUEUE] Request %s (model=%s conv=%s user=%s) queued at %d",
                             req.req_id, key, req.conv_id or "?", self._user_of(req), position)
             self._cond.notify_all()
+
+        # Outside the lock: the hook may spawn tasks, and it must never run while the
+        # condition blocks every other queue operation.
+        if self._on_enqueue is not None:
+            try:
+                self._on_enqueue(key)
+            except Exception as e:  # pragma: no cover - a broken hook must not lose the request
+                logger.warning("[QUEUE] enqueue hook failed for group '%s': %s", key, e)
 
         return EnqueueResult(True, f"position {position}", position=position, model_key=key)
 
@@ -363,11 +380,57 @@ class RequestQueue:
 
 _queue: Optional[RequestQueue] = None
 
+# (2026-12 boot speed) The WS port is bound BEFORE the queue/worker warm-up finishes, so a
+# chat request can arrive while _queue is still None. These events let the receive loop WAIT
+# for the warm-up instead of answering a healthy server with "internal error".
+#
+# ONE EVENT PER EVENT LOOP, on purpose: an asyncio.Event binds itself to the first loop that
+# parks on it and then raises "is bound to a different event loop" on every other loop. The
+# SERVER boots on a temporary asyncio.run() loop and serves on another, and the test suite
+# runs each scenario in its own loop, so a single module-level Event is a landmine.
+_ready_events: dict = {}   # event loop -> Event that is set while a queue is published
+
+
+def _ready_event() -> asyncio.Event:
+    """The queue-ready Event belonging to the CALLING loop (created on first use)."""
+    for closed in [lp for lp in _ready_events if lp.is_closed()]:
+        _ready_events.pop(closed, None)   # a finished asyncio.run() loop must not linger
+    loop = asyncio.get_running_loop()
+    event = _ready_events.get(loop)
+    if event is None:
+        event = asyncio.Event()
+        if _queue is not None:
+            event.set()
+        _ready_events[loop] = event
+    return event
+
 
 def set_queue(queue: Optional[RequestQueue]) -> None:
     global _queue
     _queue = queue
+    for event in _ready_events.values():
+        if queue is None:
+            event.clear()
+        else:
+            event.set()
 
 
 def get_queue() -> Optional[RequestQueue]:
+    return _queue
+
+
+async def wait_queue(timeout: float = QUEUE_READY_WAIT_SEC) -> Optional[RequestQueue]:
+    """The live queue, waiting up to *timeout* for the server warm-up to publish it.
+
+    Returns None when the warm-up did not finish in time (the caller answers with a
+    retryable error) or failed outright.
+    """
+    if _queue is not None:
+        return _queue
+    try:
+        await asyncio.wait_for(_ready_event().wait(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.error("[QUEUE] Chat queue still missing after %ss warm-up - refusing the request",
+                     timeout)
+        return None
     return _queue

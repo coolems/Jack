@@ -254,9 +254,12 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
                                  plain HTTP with full browser-like headers.
 
         Returns:
-            Success: "Download queued: <full path> (job <id>, worker pid=<pid>) - ..." after the
-                     worker has PROVEN it claimed the row (status 'running'), so a returned
-                     message always means the transfer is in flight.
+            Success: "Download started: ..." when the worker claimed the job immediately
+                     (the only job), "Download queued: ... (position N in the queue)" when a
+                     transfer is already running and this one waits its turn, or
+                     "Download finished: ..." when it completed before this returned.
+                     Both started and queued are SUCCESS - a queued job starts on its own
+                     when the current one ends.
             Failure: structured error string (SSRF/path/queue/worker-start problems).
     """
     from ..utils import get_working_root, validate_filename
@@ -327,7 +330,7 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
     # client/server/UI crashes can never kill an in-flight download. The job row in the
     # CLIENT database holds everything about it; the UI Downloads panel reads that row.
     try:
-        from .download_jobs_utils import enqueue_job, ensure_worker_running, wait_for_job_started
+        from .download_jobs_utils import enqueue_job, ensure_worker_running, job_start_state
         job = enqueue_job(url=url, filename=filename, dest_dir=download_dir)
         pid = ensure_worker_running()
     except FileNotFoundError as e:
@@ -337,12 +340,13 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
         logger.error(f"Failed to queue background download: {e!r}")
         return f"Download failed [diagnosis=queue_error]: {str(e)[:300]}"
 
-    # Honesty gate: a queued row is not a download. Wait (briefly) until the worker has
-    # claimed the job, so a returned success message can only mean bytes are moving.
+    # Report the job's real queue state with NO claim window: 'queued' means it is WAITING
+    # ITS TURN behind the running transfer - a legitimate outcome the worker picks up on its
+    # own when the current one ends. Only a real error/cancel/disappearance is a failure.
     try:
-        start_status, start_error = wait_for_job_started(job["id"], timeout=20.0)
+        start_status, queue_position, start_error = job_start_state(job["id"])
     except Exception as e:
-        start_status, start_error = "unknown", str(e)
+        start_status, queue_position, start_error = "unknown", 0, str(e)
     if start_status in ("error", "cancelled") or start_status is None:
         reason = start_error or "the worker reported no progress and no error"
         logger.error(f"download_file: job {job['id']} did not start ({start_status}): {reason}")
@@ -357,6 +361,15 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
                 f"[{start_status}] (worker pid={pid})")
     if start_status == "done":
         return f"Download finished: {filepath} (job {job['id']}) - the file is on disk now."
+    if start_status == "queued":
+        return (f"Download queued: {filepath} (job {job['id']}, position {queue_position}"
+                f" in the queue) - it will start automatically when the current transfer"
+                f" finishes; progress and ETA in the Downloads panel.{note}")
+    if start_status == "paused":
+        # Paused by the user (a QUEUED job can be paused too): nothing is transferring,
+        # so "started" would be a lie - the .part is on disk and Resume re-queues it.
+        return (f"Download paused: {filepath} (job {job['id']}) - the job is parked in the"
+                f" Downloads panel; Resume re-queues it.{note}")
     return (f"Download started: {filepath} (job {job['id']}, worker pid={pid}, status="
             f"{start_status}) - the transfer is running; progress and ETA in the Downloads panel."
             f"{note}")

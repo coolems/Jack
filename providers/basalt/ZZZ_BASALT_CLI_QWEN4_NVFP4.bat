@@ -87,7 +87,7 @@ rem 8 = the engine's own default for this model (its MTP drafter).
 set "SPEC=8"
 rem Default temperature for requests that leave the field out (the pack's own
 rem default is 1.0). A request's own "temperature" always wins over this.
-set "TEMPERATURE=0.5"
+set "TEMPERATURE=1"
 rem The IQ4_NL n-gram (PLE) table is most of the pack and is read from the SSD
 rem by default (--ple-io direct). "ram" locks it in page-locked RAM instead:
 rem no more per-prompt reads from D:, faster row reads, ~12 GiB more RAM used.
@@ -151,9 +151,7 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vision": "%VISION%",
 >> "%CFG%" echo     "fit-max-tokens": true,
 >> "%CFG%" echo     "max-running": %MAX_RUNNING%,
->> "%CFG%" echo     "temperature": %TEMPERATURE%,
->> "%CFG%" echo     "repetition-penalty": 1.1,
->> "%CFG%" echo     "penalty-last-n": 512
+>> "%CFG%" echo     "temperature": %TEMPERATURE%
 >> "%CFG%" echo   }],
 >> "%CFG%" echo   "engine": {
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,

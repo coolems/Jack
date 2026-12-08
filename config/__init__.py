@@ -24,7 +24,7 @@ from .config import (
     PROVIDER,
     SERVER_BACKEND,
     COOLEMS_SERVER_HOST,
-    LOG_MODE,   # (2026-12 logging rework) "base" | "mid" | "full" verbosity switch
+    LOG_MODE,   # (2026-12 logging rework) "min" | "med" | "full" verbosity switch
 
     # Coolems Web Relay / Direct WS Configuration (shared with CLIENT + relay)
     PROTOCOL_VERSION,   # WS protocol version -- echoed in auth_ok; enforced by the WS handshake,
@@ -105,6 +105,7 @@ from .config import (
     QUEUE_FULL_GRACE_SEC,
     QUEUE_FULL_RETRY_AFTER_SEC,
     QUEUE_MODEL_WAIT_SEC,
+    QUEUE_READY_WAIT_SEC,
 
     # --- Llama Server Configuration ---
     LLAMA_SERVER_THREADS,

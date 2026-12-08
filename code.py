@@ -67,7 +67,7 @@ if _script_dir not in sys.path:
 
 # == Logging Setup ==
 logger = logging.getLogger("COOLEMS")
-setup_logging()  # Mode from log=<base|mid|full> CLI arg / env COOLEMS_LOG_MODE / config.LOG_MODE;
+setup_logging()  # Mode from log=<min|med|full> CLI arg / env COOLEMS_LOG_MODE / config.LOG_MODE;
 # every COOLEMS.* message goes to logs/coolems.log + errors.log under that mode's filter.
 # Return value (the COOLEMS logger) intentionally unused here - code.py already holds
 # its own logger and every child logger reaches it via logging.getLogger().
@@ -125,21 +125,16 @@ def _log_relay_banner(mode_note, final_api_url):
     Reads host/port from the config MODULE via attribute access (not `from ... import`
     value snapshots) so CLI --port overrides applied by _apply_port_override() are
     always reflected — same live values the WS server binds in
-    server_provider._run_direct_ws_server(). Log-vs-bind agreement holds by
-    construction regardless of call ordering. Review fix: replaces two duplicated
-    banner blocks that each bound port snapshots at import time.
+    server_provider._run_direct_ws_server().
+
+    Three lines total: what is starting, which backend it relays to, where it listens.
     """
     import config as cfg
+    from app.logging_config import lifecycle
 
-    logger.info("=" * 60)
-    logger.info("COOLEMS Just Relay Server%s Starting", mode_note)
-    logger.info("=" * 60)
-
-    logger.info("COOLEMS JUST RELAY SERVER started (no UI, no tools, no logic)")
-    backend = getattr(cfg, "SERVER_BACKEND", "llama")
-    logger.info("Local LLM Backend: %s (%s)", backend, final_api_url)
-
-    logger.info("Listening for client connections on %s:%s...", cfg.COOLEMS_SERVER_HOST, cfg.COOLEMS_DIRECT_WS_PORT)
+    lifecycle(logger, "COOLEMS Just Relay Server%s starting (backend=%s at %s, listening on %s:%s)",
+              mode_note, getattr(cfg, "SERVER_BACKEND", "llama"), final_api_url,
+              cfg.COOLEMS_SERVER_HOST, cfg.COOLEMS_DIRECT_WS_PORT)
 
 
 async def _run_relay_async(provider_obj, final_api_url):
@@ -174,8 +169,12 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
     # Start relay task
     relay_task = asyncio.create_task(provider_obj.start_all_servers(), name="relay-server")
 
-    # Wait a moment for relay to be ready, then launch CLIENT subprocess
-    await asyncio.sleep(2)  # Give relay time to bind port
+    # Wait for the REAL port-bind event instead of a guessed fixed delay: the local CLIENT
+    # can be launched the moment the relay listens (measured: the old sleep(2) was either
+    # wasted time or, on a slow box, not enough).
+    if not await provider_obj.wait_listening(timeout=20):
+        logger.warning("Relay not listening yet - launching the local CLIENT anyway "
+                       "(it retries until the SERVER answers)")
 
     client_script = os.path.join(_script_dir, "CLIENT", "code_client.py")
     venv_python = os.path.join(_script_dir, "CLIENT", "venv", "Scripts", "python.exe")
@@ -184,8 +183,7 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
         # Fallback to system python if CLIENT venv doesn't exist
         venv_python = sys.executable
 
-    logger.info("Launching local CLIENT from: %s", client_script)
-    logger.info("Using Python: %s", venv_python)
+    logger.info("Launching local CLIENT: %s (Python: %s)", client_script, venv_python)
 
     # (2026-11 review fix B5) explicit flag instead of `if 'client_proc' in locals()`:
     # the old cleanup test depended on the name existing, so when Popen itself raised
@@ -202,13 +200,14 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
 
         logger.info("Local CLIENT process started (PID: %s)", client_proc.pid)
 
-        # Verify CLIENT is still alive after a few seconds
-        await asyncio.sleep(3)
+        # Verify CLIENT is still alive after a short grace (a crash on import shows up
+        # immediately; the old 3 s wait only delayed this line).
+        await asyncio.sleep(1)
         if client_proc.poll() is not None:
             logger.error(f"CLIENT crashed immediately with code {client_proc.returncode}")
             logger.info("Relay server still running. Start CLIENT manually.")
         else:
-            logger.info("Local CLIENT is alive - Open browser at http://127.0.0.1:%s/", CLIENT_UI_PORT)
+            logger.info("Local CLIENT is alive - open http://127.0.0.1:%s/", CLIENT_UI_PORT)
 
     except Exception as e:
         logger.error(f"Failed to launch CLIENT subprocess: {e}")

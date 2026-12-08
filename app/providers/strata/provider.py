@@ -205,8 +205,8 @@ class StrataProvider(LlamaProvider):
                 })
         except Exception as e:
             logger.warning("[STRATA] Could not list models from %s: %s", self._api_url, e)
-        logger.info("[STRATA] Serving %d model(s): %s", len(models),
-                    ", ".join(m["name"] for m in models) or "(none)")
+        logger.debug("[STRATA] Serving %d model(s): %s", len(models),
+                     ", ".join(m["name"] for m in models) or "(none)")
         return models
 
     async def get_current_model(self, force: bool = False) -> Optional[str]:

@@ -68,7 +68,7 @@ from client_config import (
 import utils.history_manager  # noqa: F401 -- side-effect import (must precede tools to avoid shadowing)
 
 from app.browser import WebInteract
-from app.logging_config import setup_logging
+from app.logging_config import setup_logging, lifecycle
 from app.database import init_db
 from app.endpoints import create_app
 from app.initialization_client import init_provider_and_app, resolve_provider_and_url
@@ -84,13 +84,9 @@ from entry.sensitive_filter import (
 
 # == Logging Setup ==
 # setup_logging() returns the main COOLEMS logger. Verbosity comes from the log=<mode>
-# CLI arg / env COOLEMS_LOG_MODE / client_config LOG_MODE ("base" | "mid" | "full").
+# CLI arg / env COOLEMS_LOG_MODE / client_config LOG_MODE ("min" | "med" | "full").
 # Child COOLEMS.* loggers inherit this logger's level by propagation.
 logger = setup_logging()
-
-logger.info("=" * 60)
-logger.info("COOLEMS CLIENT Starting Up")
-logger.info("=" * 60)
 
 # Configuration (static values that do not depend on provider override)
 API_URL = CONFIG_GET_API_URL()
@@ -98,8 +94,8 @@ DB_PATH = CONFIG_DB_PATH
 MODEL_NAME = CONFIG_MODEL_NAME
 PROVIDER_DEFAULT_TIMEOUT = CONFIG_PROVIDER_DEFAULT_TIMEOUT
 
-logger.info(f"Config Provider: {CONFIG_PROVIDER} at {API_URL}")
-logger.info(f"Timeout: {PROVIDER_DEFAULT_TIMEOUT}s")
+lifecycle(logger, "COOLEMS CLIENT starting (provider=%s, timeout=%ss)",
+          CONFIG_PROVIDER, PROVIDER_DEFAULT_TIMEOUT)
 
 # ===== Config Bootstrap (2026-08-23) =====
 # Create missing CLIENT config data files from their shipped example templates so a
@@ -173,7 +169,8 @@ if __name__ == "__main__":
     from app.keys import is_setup_mode as _is_setup_mode
     setup_boot = _is_setup_mode()
     if setup_boot:
-        logger.info("SETUP MODE detected (no API key configured yet) - starting UI immediately; provider boot runs in background")
+        lifecycle(logger, "SETUP MODE detected (no API key configured yet) - starting UI "
+                          "immediately; provider boot runs in background")
 
     # 3. Initialize provider, tool orchestrator, and agent (DNA delivered from SERVER here).
     # bootstrap_framework() WAITS for the SERVER while it boots / loads its model (see
@@ -215,6 +212,8 @@ if __name__ == "__main__":
 
         deferred_boot = _deferred_boot
     else:
+        import time as _time
+        _t_boot = _time.monotonic()
         try:
             provider, tool_orchestrator, agent, MODEL_NAME, DB_PATH = asyncio.run(_boot())
         except KeyboardInterrupt:
@@ -227,7 +226,8 @@ if __name__ == "__main__":
             sys.exit(1)
 
         # Agent DNA is now available (delivered from SERVER via WebSocket)
-        logger.info(f"{agent.get_name()} DNA system initialized from SERVER")
+        lifecycle(logger, "%s DNA system initialized from SERVER (boot took %.1fs)",
+                  agent.get_name(), _time.monotonic() - _t_boot)
 
         # Register goodbye message with agent name now that it's available
         atexit.register(lambda: logger.info(f"{agent.get_name()} says goodbye. Until next time!"))
@@ -239,7 +239,7 @@ if __name__ == "__main__":
 
     if has_ssl:
         protocol = "https"
-        logger.info("HTTPS enabled (SSL certificates found)")
+        logger.debug("HTTPS enabled (SSL certificates found)")
     else:
         protocol = "http"
         logger.warning("No SSL certificates found in CLIENT/certs/ - running HTTP only")
@@ -280,7 +280,7 @@ if __name__ == "__main__":
             sys.exit(1)
         logger.warning(f"SECURITY: CLIENT bound to {bind_host} - ALL interfaces. Anyone on the network can reach port {port}.")
 
-    logger.info(f"Starting CLIENT server on {bind_host}:{port} ({protocol.upper()})")
+    lifecycle(logger, "Starting CLIENT server on %s:%s (%s)", bind_host, port, protocol.upper())
 
     # ===== Ensure Port is Free (kill blocking processes) =====
     if not ensure_port_free(port):

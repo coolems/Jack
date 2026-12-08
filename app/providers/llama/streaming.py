@@ -504,14 +504,36 @@ async def chat_stream(
     #  silently skip the switch and request a model that is not loaded)
     # Uses shared HTTP client pool instead of creating new client per request
     # ============================================================
+    # (2026-12 turn cost) The registry ALREADY tracks this backend's health: the poller
+    # re-probes every 30 s and a failed request marks it unhealthy immediately
+    # (LlmBackend.mark_unhealthy). Re-probing /health on every request bought nothing and
+    # put a serial round trip in front of each turn (3 s when the node had just died), so
+    # the probe is skipped while the registry answers "healthy", and runs at most ONCE per
+    # request - the thinking_budget retry below re-enters this block.
+    _probe_state = {"checked": False}
+
+    async def _probe_needed() -> bool:
+        """True when this request must verify the backend itself."""
+        if _probe_state["checked"]:
+            return False
+        _probe_state["checked"] = True
+        try:
+            from .backend_registry import get_registry as _get_registry
+            _reg = _get_registry()
+            _trusted = _reg.get_for_api_url(api_url, model) if _reg is not None else None
+            return not (_trusted is not None and _trusted.healthy)
+        except Exception:
+            return True   # no registry (single-instance path): always verify
+
     # A rejected thinking_budget is retried once with the effort words only, so this
     # whole block runs at most twice per request.
     for _attempt in range(2):
         try:
-            http_client = await get_async_client()
-            health_resp = await http_client.get(f"{api_url}/health", timeout=3.0, headers=headers)
-            if health_resp.status_code != 200:
-                raise ConnectionError("Health check failed")
+            if await _probe_needed():
+                http_client = await get_async_client()
+                health_resp = await http_client.get(f"{api_url}/health", timeout=3.0, headers=headers)
+                if health_resp.status_code != 200:
+                    raise ConnectionError("Health check failed")
         except Exception:
             logger.warning(f"[LLAMA] Server not responding - checking whether it can be restarted...")
             try:

@@ -159,7 +159,7 @@ class HealthChecker:
                 return False, error_msg, []
 
 
-    async def get_models_list(self) -> List[Dict]:
+    async def get_models_list(self, probe_loaded: bool = True) -> List[Dict]:
             """Fetch available models - returns ALL .gguf files from disk EXCEPT mmproj/OCR projector files.
 
             Each dict has:
@@ -170,8 +170,18 @@ class HealthChecker:
 
             The .gguf glob/scan is blocking filesystem work, so it
             runs off-loop via asyncio.to_thread; the /v1/models probe uses the shared httpx pool.
+
+            *probe_loaded=False* skips that /v1/models round trip: it exists only to fill the
+            per-file "loaded" flag, which the fleet catalog derives from registry health
+            instead. A down node answers nothing and costs its full connect timeout, and the
+            catalog is rebuilt far too often to pay it (2026-12: the auth handshake waited
+            2.4 s on exactly this probe).
             """
             disk_models = await asyncio.to_thread(self._get_disk_models)
+            if not probe_loaded:
+                for dm in disk_models:
+                    dm["loaded"] = False
+                return disk_models
 
             # Also check what's currently loaded (async pooled client - no loop freeze)
             loaded_ids_normalized = set()
@@ -225,6 +235,7 @@ class HealthChecker:
                         "size": fsize,
                         "on_disk": True,
                     })
-        logger.info("Found %d .gguf model(s) on disk across %d folder(s)",
-                    len(models), len(all_folders))
+        # DEBUG: the model catalog calls this on every rebuild; the count is not news.
+        logger.debug("Found %d .gguf model(s) on disk across %d folder(s)",
+                     len(models), len(all_folders))
         return models

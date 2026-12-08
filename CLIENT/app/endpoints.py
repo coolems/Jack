@@ -18,6 +18,7 @@ import asyncio
 import logging
 
 from app.asyncio_teardown import install_teardown_handler
+from app.logging_config import lifecycle
 
 logger = logging.getLogger("COOLEMS")
 
@@ -215,38 +216,33 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     async def startup_event():
         install_teardown_handler()
         api_keys = get_api_keys()
-        logger.info("=" * 60)
-        logger.info("COOLEMS API Startup v5.0.0")
-        logger.info("=" * 60)
         scheme = "https" if use_https else "http"
-        logger.info(f"Local URL (click to open): {scheme}://127.0.0.1:{server_port}/")
-        logger.info(f"Bind Address: {os.environ.get('COOLEMS_CLIENT_HOST', '127.0.0.1')}:{server_port}")
-        logger.info(f"CORS: allowed origins={_cors_origins} (extend via COOLEMS_CORS_ORIGINS, comma-separated); credentials=off")
+        # One line per fact the operator needs; the old block restated the same boot state
+        # in 16 lines (banners, "STREAMING MODE ENABLED", three identical "per ROLE" notes).
+        lifecycle(logger, "COOLEMS UI starting v5.0.0 - open %s://127.0.0.1:%s/ (bind %s:%s)",
+                  scheme, server_port,
+                  os.environ.get("COOLEMS_CLIENT_HOST", "127.0.0.1"), server_port)
         if provider is not None:
-            logger.info(f"Provider: {provider.name} at {provider.api_url}")
+            lifecycle(logger, "Provider: %s at %s | model: %s | timeout: %ss | %d auth key source(s)",
+                      provider.name, provider.api_url,
+                      model_name or "<auto-selected after boot>", api_timeout, len(api_keys))
         else:
-            logger.info("Provider: starting in background (setup mode - live status on GET /api/setup/boot)")
-        logger.info(f"Target Model: {model_name or '<auto-selected after boot>'}")
-        logger.info(f"Timeout: {api_timeout}s")
-        logger.info("STREAMING MODE ENABLED - Responses will stream in real-time!")
-        # (2026-10-08) this reports the number of available key SOURCES: config file
-        # (CLIENT/client_config/.api_client_keys.json, plaintext single row) + env var + runtime.
-        logger.info(f"API Authentication: ENABLED ({len(api_keys)} key source(s) available)")
-        logger.info("Connection limits: Configurable per ROLE (from profiles.json)")
-        logger.info("Tool access: Configurable per ROLE (from profiles.json)")
-        logger.info("Model access: Configurable per ROLE (from profiles.json)")
-        logger.info("=" * 60)
+            lifecycle(logger, "Provider: starting in background (setup mode - live status on "
+                              "GET /api/setup/boot) | model: %s | timeout: %ss",
+                      model_name or "<auto-selected after boot>", api_timeout)
+        logger.debug("CORS: allowed origins=%s (extend via COOLEMS_CORS_ORIGINS); credentials=off",
+                     _cors_origins)
 
         if agent is not None:
-            logger.info(f"DNA loaded: AI name is {agent.get_name()}.")
+            lifecycle(logger, "DNA loaded: AI name is %s.", agent.get_name())
         else:
-            logger.info("DNA: loading in background (setup mode - delivered by SERVER after key auth)")
-        logger.info("=" * 60)
+            lifecycle(logger, "DNA: loading in background (setup mode - delivered by SERVER "
+                              "after key auth)")
 
 
         # Start periodic stop_events cleanup task
         chat_bus.start_cleanup()
-        logger.info("ChatBus stale-session cleanup task started (runs every 10 minutes)")
+        logger.debug("ChatBus stale-session cleanup task started (runs every 10 minutes)")
 
         # ===== MCP external servers =====
         # Built from CLIENT/client_config/mcp_servers.json. Nothing is enabled by default, so this
@@ -297,7 +293,8 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
                 enabled = [e.name for e in _addons_reg.entries() if e.enabled]
                 for e in _addons_reg.entries():
                     _addons_reg._load_task(e.name)
-                logger.info(f"[Addons] {len(enabled)} enabled addon(s) - loading in the background")
+                lifecycle(logger, "[Addons] %d enabled addon(s) - loading in the background",
+                          len(enabled))
         except Exception as e:  # pragma: no cover - addons must never block the UI boot
             logger.warning(f"[Addons] startup wiring failed (addon endpoints report it honestly): {e}")
 
@@ -339,27 +336,37 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
             logger.info("Deferred provider/agent boot started as background task (setup mode)")
 
         if provider is not None:
-            logger.info(f"Checking {provider.name} service status...")
-            # (2026-08-20) async control channel: one persistent WS instead of a fresh
-            # connect+auth per call. We are inside startup_event() -- the loop is running.
-            is_healthy, error_msg, models = await provider.health_check_async(force=True)
-
-            if is_healthy:
-                logger.info(f"{provider.name} is running. Available models: {models}")
+            if getattr(provider, "boot_verified", False):
+                # Boot already authenticated to the SERVER on the bootstrap socket and got
+                # the model list from auth_ok. A second connect+auth+catalog fetch here cost
+                # ~4.8 s of blocked startup and returned exactly the same data (measured
+                # 2026-12), so it is skipped - the boot already logged the connection.
+                # The control channel is created on first use.
+                logger.debug("[CLIENT] SERVER verified during boot - skipping the startup probes")
             else:
-                logger.warning(f"{provider.name} check failed: {error_msg}")
-                logger.info(f"Attempting to start {provider.name} server automatically...")
-                started = provider.start_server()
-                if started:
-                    is_healthy, error_msg, models = await provider.health_check_async(force=True)
-                    if is_healthy:
-                        logger.info(f"{provider.name} started successfully. Available models: {models}")
-                    else:
-                        logger.error(f"{provider.name} started but health check still failing: {error_msg}")
+                logger.info(f"Checking {provider.name} service status...")
+                # (2026-08-20) async control channel: one persistent WS instead of a fresh
+                # connect+auth per call. We are inside startup_event() -- the loop is running.
+                is_healthy, error_msg, models = await provider.health_check_async(force=True)
+
+                if is_healthy:
+                    lifecycle(logger, "[CLIENT] SERVER connected - %d model(s) available",
+                              len(models))
                 else:
-                    logger.error(f"Failed to start {provider.name} server automatically.")
-                    logger.error(f"  Please start {provider.name} service manually.")
-        logger.info("=" * 60)
+                    logger.warning(f"{provider.name} check failed: {error_msg}")
+                    logger.info(f"Attempting to start {provider.name} server automatically...")
+                    started = provider.start_server()
+                    if started:
+                        is_healthy, error_msg, models = await provider.health_check_async(force=True)
+                        if is_healthy:
+                            lifecycle(logger, "[CLIENT] SERVER started - %d model(s) available",
+                                      len(models))
+                        else:
+                            logger.error(f"{provider.name} started but health check still failing: "
+                                         f"{error_msg}")
+                    else:
+                        logger.error(f"Failed to start {provider.name} server automatically.")
+                        logger.error(f"  Please start {provider.name} service manually.")
 
     # ===== SHUTDOWN (2026-08-20) =====
     @app.on_event("shutdown")

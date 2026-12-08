@@ -11,6 +11,7 @@ Siblings: ssl_context.py, tool_scanner/, direct_ws/, ws_brain_relay/, chat_relay
 
 import asyncio
 import logging
+import time
 from typing import List, Dict, Any, Tuple, Optional
 
 from config import (
@@ -21,6 +22,7 @@ from config import (
 )
 from ..base import BaseProvider
 from ..token_stats import TokenStats
+from app.logging_config import lifecycle
 
 # Split module imports
 from .ssl_context import _create_direct_ws_ssl_context
@@ -30,6 +32,10 @@ from .connection_enforcement import rate_limiter
 from .chat_relay import relay_chat_websocket_direct, relay_chat_websocket
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsServer")
+
+#: Clock origin for the "boot took N.Ns" reading: this module is imported very early in the
+#: SERVER boot, so its import time is a good stand-in for process start.
+_MODULE_T0 = time.monotonic()
 
 
 class CoolemsServerProvider(BaseProvider):
@@ -47,6 +53,11 @@ class CoolemsServerProvider(BaseProvider):
         from ...auth_gateway import AuthGateway
         self._auth_gateway = AuthGateway()
 
+        # (2026-12 startup speed) Set the moment the TLS context is created and the port is
+        # bound, so the caller (code.py, which launches the local CLIENT) can WAIT for the
+        # real event instead of sleeping a guessed 2 s.
+        self._listening_event: asyncio.Event = asyncio.Event()
+
         # asyncio task handles (replaces threads — stored properly so they can be cancelled)
         self._direct_ws_task: Optional[asyncio.Task] = None
         self._relay_brain_task: Optional[asyncio.Task] = None
@@ -60,6 +71,12 @@ class CoolemsServerProvider(BaseProvider):
         # Created lazily on the boot event loop by _ensure_chat_queue(); unit tests may build their own.
         self._chat_queue = None
         self._worker_pool = None
+
+        # (2026-12 boot speed) Chat queue + fleet discovery warm up in the BACKGROUND, so
+        # start_all_servers() can bind the port first. _fleet_discovery_pending marks a
+        # registry published from config whose probe wave has not run yet.
+        self._chat_boot_task: Optional[asyncio.Task] = None
+        self._fleet_discovery_pending = False
 
     @property
     def name(self): return "coolems_server"
@@ -133,13 +150,10 @@ class CoolemsServerProvider(BaseProvider):
         host = COOLEMS_SERVER_HOST
         port = COOLEMS_DIRECT_WS_PORT
 
-        logger.info(f"[SERVER] Starting Direct WebSocket server on {host}:{port} (TLS=always ON)")
-
         ssl_context = None
         # TLS always enabled
         try:
             ssl_context = _create_direct_ws_ssl_context(COOLEMS_DIRECT_WS_CERT_PATH, COOLEMS_DIRECT_WS_KEY_PATH)
-            logger.info(f"[SERVER] Direct WS server TLS context created successfully")
         except Exception as e:
             logger.critical(f"[SERVER] TLS initialization FAILED - refusing to start without encryption: {e}")
             raise RuntimeError("Cannot start coolems_server: TLS/SSL certificate generation failed. "
@@ -163,7 +177,9 @@ class CoolemsServerProvider(BaseProvider):
                     ping_timeout=WEB_RELAY_HEARTBEAT_TIMEOUT,
                 ) as server:  # noqa: F841 - binding keeps the serving context alive for the loop below
                     scheme = "wss" if ssl_context else "ws"
-                    logger.info(f"[SERVER] Direct WS server NOW LISTENING on {scheme}://{host}:{port}")
+                    lifecycle(logger, "[SERVER] Listening on %s://%s:%s (boot took %.1fs)",
+                              scheme, host, port, time.monotonic() - _MODULE_T0)
+                    self._listening_event.set()
 
                     # Run until shutdown flag is set
                     while self._running:
@@ -209,7 +225,7 @@ class CoolemsServerProvider(BaseProvider):
         for i in range(10):
             healthy, _, models = await local.health_check(force=True)
             if healthy:
-                logger.info(f"[SERVER] LLM healthy with {len(models)} model(s)")
+                lifecycle(logger, "[SERVER] LLM healthy with %d model(s)", len(models))
                 break
             await asyncio.sleep(2 ** min(i, 3))
         if not healthy:
@@ -221,26 +237,29 @@ class CoolemsServerProvider(BaseProvider):
         return ok and healthy
 
     async def _ensure_dynamic_backend_healthy(self) -> bool:
-        """Build the mixed llama+strata+deepseek+openai registry and wait for one healthy node.
+        """Publish the mixed llama+strata+deepseek+openai registry WITHOUT probing it.
 
         SERVER_BACKEND="dynamic" enumerates every endpoint in the four config files at once.
         It is ATTACH-ONLY: nothing is ever spawned, so if no endpoint is already up the fleet
         simply reports unhealthy and the picker grays out every model. Chat routing stays
         per-backend through the worker pool.
+
+        (2026-12 boot speed) Discovery is the slowest boot step - a down endpoint costs its
+        full connect timeout and a blackholed host up to 5 s - and NOTHING about it is needed
+        to bind the port. The registry is therefore published from config alone here and the
+        probe wave runs on the serving loop right after the socket exists
+        (_ensure_chat_queue -> start_all). Clients that connect inside that window wait for
+        the chat queue (server_queue.wait_queue) instead of being refused.
         """
         from ..llama.backend_registry import LlmBackendRegistry, set_registry
 
         reg = LlmBackendRegistry.from_config(kind="dynamic")
         set_registry(reg)
-        ok = await reg.start_all()
-        if ok:
-            reg.start_health_poller(interval_sec=HEALTH_CHECK_INTERVAL_SEC)
-        else:
-            logger.error(
-                "[SERVER] No dynamic endpoint is healthy - chat stays refused until one "
-                "endpoint answers (llama /props, strata /health + /props, or hosted /models)"
-            )
-        return ok
+        self._fleet_discovery_pending = True
+        lifecycle(logger, "[SERVER] Dynamic fleet loaded from config (%d endpoint(s), %d "
+                          "node(s)) - discovery runs after the port binds",
+                  len(reg.endpoints), len(reg.backends))
+        return True
 
     async def start_server(self) -> bool:
         """Async entry point — called from the boot sequence (code.py asyncio.run(_boot())).
@@ -253,10 +272,16 @@ class CoolemsServerProvider(BaseProvider):
     # --- (2026-09-08 multi-chat) chat queue + worker pool lifecycle -----------------
 
     async def _ensure_chat_queue(self) -> None:
-        """Create the request queue and one worker per llama backend (idempotent).
+        """Discover the fleet, then create the request queue and the worker pool (idempotent).
 
-        Runs on the SERVING event loop: queue Condition, HTTP pool, health poller and workers all
-        bind to it, so health/capacity are re-probed here after boot.
+        Runs on the SERVING event loop and in the BACKGROUND (start_all_servers creates it
+        after the port is bound): the queue Condition, HTTP pool, health poller and workers
+        all bind to this loop.
+
+        This is the ONE discovery wave. Boot publishes the registry from config only, so the
+        fleet is probed exactly once here - in parallel, on the loop that keeps polling. A
+        second, reduced probe wave right after boot only re-paid every reachable node's round
+        trip for values it had just learned.
         """
         if self._chat_queue is not None:
             return
@@ -277,16 +302,17 @@ class CoolemsServerProvider(BaseProvider):
             set_worker_pool(None)
             return
 
-        queue = RequestQueue()
-        set_queue(queue)
-        self._chat_queue = queue
-
-        # (2026-10 fleet) Boot ran on a temporary asyncio.run() loop, so the registry's
-        # health poller died with it and capacities were frozen at boot values. Refresh
-        # /health + /props HERE on the serving loop and move the poller onto this loop
-        # BEFORE sizing the worker pool (workers are one per discovered slot).
-        await reg.probe_all()
-        reg.log_fleet_table(reg.registry_title() + " (serving loop)")
+        if self._fleet_discovery_pending:
+            ok = await reg.start_all()
+            self._fleet_discovery_pending = False
+            if not ok:
+                logger.error(
+                    "[SERVER] No %s endpoint is healthy - chat stays refused until one "
+                    "endpoint answers (llama /props, strata /health + /props, or hosted /models)",
+                    reg.backend_noun(),
+                )
+            lifecycle(logger, "[SERVER] Fleet discovery finished (%d healthy node(s))",
+                      len(reg.healthy_backends()))
         reg.start_health_poller(interval_sec=HEALTH_CHECK_INTERVAL_SEC)
 
         # (2026-11 strata outage) push live fleet health to attached clients on every
@@ -294,13 +320,18 @@ class CoolemsServerProvider(BaseProvider):
         from .fleet_status import get_hub
         reg.add_health_change_listener(lambda snapshot: get_hub().broadcast(self, snapshot))
 
+        queue = RequestQueue()
         pool = WorkerPool(reg, queue)
         pool.start()
+        # Publish the queue LAST: wait_queue() releases a waiting chat request only once
+        # workers are already polling their groups.
+        set_queue(queue)
         set_worker_pool(pool)
+        self._chat_queue = queue
         self._worker_pool = pool
 
         queue.start_stats_logger()
-        logger.info("[SERVER] Chat request queue + worker pool ready (multi-chat sessions)")
+        lifecycle(logger, "[SERVER] Chat request queue ready (per-slot workers start on demand)")
 
     async def _stop_chat_queue(self) -> None:
         """Stop workers, drain the backlog and clear singletons (shutdown path)."""
@@ -320,6 +351,38 @@ class CoolemsServerProvider(BaseProvider):
         if aborted:
             logger.info("[SERVER] Aborted %d queued chat request(s) during shutdown", aborted)
 
+    async def wait_listening(self, timeout: float = 15.0) -> bool:
+        """Wait until the direct WS server has actually bound its port.
+
+        Returns True when the port is bound, False on timeout (the caller may continue -
+        the server task keeps trying and reports its own errors). Used by code.py instead
+        of a fixed sleep before launching the local CLIENT.
+
+        In WEB-RELAY mode this process binds NO local port at all - the brain task dials
+        OUT to the relay - so _listening_event is never set and the caller would sit out
+        the whole timeout on every boot. There is nothing to wait for: return at once.
+        """
+        if USE_WEB_SERVER:
+            return True
+        try:
+            await asyncio.wait_for(self._listening_event.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
+    @staticmethod
+    def _on_chat_boot_done(task: asyncio.Task) -> None:
+        """Report a warm-up failure instead of losing it in the task's exception slot.
+
+        Chat requests then wait out wait_queue()'s timeout, so the reason must be in the log.
+        """
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.critical("[SERVER] Chat queue warm-up failed - chat requests will be "
+                            "refused: %s", exc, exc_info=exc)
+
     async def start_all_servers(self) -> bool:
         """Async entry point — called from code.py's _run_coolems_server_async (async context).
 
@@ -329,16 +392,12 @@ class CoolemsServerProvider(BaseProvider):
         # 1. Set running flag and create WebSocket tasks
         self._running = True
 
-        # (2026-09-08 multi-chat) queue + workers must exist before the first frame can arrive
-        await self._ensure_chat_queue()
-
         if USE_WEB_SERVER:
             # Connect to external web relay as brain server
-            logger.info(f"[SERVER] Using EXTERNAL web relay mode: {USE_WEB_SERVER}")
+            lifecycle(logger, "[SERVER] Connecting to the external web relay: %s", USE_WEB_SERVER)
             self._relay_brain_task = asyncio.create_task(
                 self._connect_to_web_relay(), name="coolems-ws-brain"
             )
-            logger.info("[SERVER] Web relay brain task started")
         else:
             # Start Direct WebSocket server with TLS (secure PC-to-PC) — ALWAYS ON when not using web relay
             # (2026-11 review fix A5) Read the attribute off the config MODULE, not a value
@@ -348,12 +407,20 @@ class CoolemsServerProvider(BaseProvider):
             # _run_direct_ws_server() (line ~137, attribute read) does not bind. Attribute
             # access keeps banner and bind in agreement regardless of import order.
             import config as _cfg
-            _direct_ws_port = _cfg.COOLEMS_DIRECT_WS_PORT
-            logger.info(f"[SERVER] Using DIRECT WEBSOCKET mode on port {_direct_ws_port} (TLS encrypted)")
+            lifecycle(logger, "[SERVER] Direct WebSocket mode on port %s (TLS encrypted)",
+                      _cfg.COOLEMS_DIRECT_WS_PORT)
             self._direct_ws_task = asyncio.create_task(
                 self._run_direct_ws_server(), name="coolems-direct-ws"
             )
-            logger.info("[SERVER] Direct WebSocket server task started")
+
+        # 1b. (2026-12 boot speed) BIND FIRST: the socket task above is already scheduled, so
+        # the port opens now and the chat queue + fleet discovery warm up BEHIND it. A chat
+        # request that arrives inside that window waits on server_queue.wait_queue() instead
+        # of being refused, and code.py can launch the local CLIENT the moment the port is up.
+        self._chat_boot_task = asyncio.create_task(
+            self._ensure_chat_queue(), name="coolems-chat-boot"
+        )
+        self._chat_boot_task.add_done_callback(self._on_chat_boot_done)
 
         # 2. Await both tasks forever (until cancelled by stop_all_servers)
         # L5 fix: the inactive mode gets an explicit, named sentinel task instead of
@@ -424,10 +491,15 @@ class CoolemsServerProvider(BaseProvider):
         # not an anonymous coroutine abandoned to GC).
         if self._idle_sentinel_task and not self._idle_sentinel_task.done():
             tasks_to_cancel.append(self._idle_sentinel_task)
+        # (2026-12 boot speed) a still-running warm-up must not outlive the server
+        if self._chat_boot_task and not self._chat_boot_task.done():
+            tasks_to_cancel.append(self._chat_boot_task)
 
         for task in tasks_to_cancel:
-            logger.info(f"[SERVER] Cancelling task: {task.get_name()}")
             task.cancel()
+        if tasks_to_cancel:
+            logger.debug("[SERVER] Cancelling %d task(s): %s",
+                         len(tasks_to_cancel), ", ".join(t.get_name() for t in tasks_to_cancel))
 
         # Wait for tasks to finish with timeout (on current event loop)
         if tasks_to_cancel:
@@ -454,7 +526,7 @@ class CoolemsServerProvider(BaseProvider):
         Shutdown is the async path: stop_all_servers(), called from
         code.py's _run_coolems_server_async.
         """
-        logger.info("[SERVER] stop_server() called — no-op, shutdown handled by async path")
+        logger.debug("[SERVER] stop_server() called — no-op, shutdown handled by async path")
 
     # --- BaseProvider Interface (all delegate to local LlamaProvider) ---
 

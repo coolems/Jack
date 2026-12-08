@@ -1,25 +1,33 @@
 """Logging configuration for COOLEMS SERVER.
 
-Three verbosity modes (one switch, resolved once at startup):
-    base -> errors/minimal ONLY   [default]
-    mid  -> base + lifecycle events: client connected/authenticated/ready/disconnected,
-            start/stop banners (the messages worth seeing without the noise)
-    full -> EVERYTHING (every INFO/WARN/DEBUG line - debugging mode)
+Three verbosity modes, one switch resolved once at startup:
 
-Resolution order: setup_logging(mode=...) argument > env COOLEMS_LOG_MODE >
-CLI arg log=<mode> > config.LOG_MODE (config/config.py) > "base".
+    min   -> ERRORS ONLY                                  [default]
+    med   -> min + WARNINGS + lifecycle events (client/server/UI connect, auth,
+             listening, ready, boot/shutdown milestones)
+    full  -> everything, for debugging
 
-Log Files (rotating, 10 MB max x 3 backups each):
-    logs/coolems.log - passes the ACTIVE MODE filter (base/mid hide most INFO noise)
-    logs/errors.log  - ERROR+ only, always active regardless of mode
+Resolution order: setup_logging(mode=...) > env COOLEMS_LOG_MODE > CLI arg log=<mode>
+> config.LOG_MODE (config/config.py) > "min". Legacy names are still accepted:
+`base` maps to min and `mid` maps to med.
 
-Child COOLEMS.* loggers inherit levels by propagation; setting COOLEMS to DEBUG
-makes the whole subtree verbose with no per-module plumbing.
+Mode is enforced in TWO places, cheapest first:
+  1. LOGGER LEVEL - min installs root=ERROR, so INFO/WARN records are never even created
+     (no formatting, no filter work). med installs INFO, full installs DEBUG.
+  2. ModeFilter on every handler - med keeps ERROR/WARN plus records tagged as lifecycle
+     (extra={"lifecycle": True} via lifecycle() below, or a message that names a connection
+     milestone); full passes everything.
+
+Log files (rotating, 10 MB x 3 backups each):
+    logs/coolems.log - passes the active mode filter
+    logs/errors.log  - ERROR+ only, always active whatever the mode
+
+Child COOLEMS.* loggers inherit levels by propagation, so one level on the root logger
+covers the whole subtree with no per-module plumbing.
 """
 
 import sys
 import os
-import re
 import logging
 from logging.handlers import RotatingFileHandler
 
@@ -34,11 +42,10 @@ class Colors:
 
 
 class ColoredFormatter(logging.Formatter):
-    """Formatter that adds color to log messages based on severity.
+    """Formatter that adds color (or a [LEVEL] prefix on Windows) to log lines.
 
-    On Windows (no ANSI support), uses text prefixes instead of colors.
-    On Unix/Linux/macOS, uses ANSI color codes. The FINAL formatted string is wrapped
-    (never record.msg) so a shared LogRecord can never be mutated twice.
+    The FINAL formatted string is wrapped (never record.msg) so a shared LogRecord can
+    never be mutated twice by two handlers.
     """
 
     def format(self, record: logging.LogRecord) -> str:
@@ -50,49 +57,78 @@ class ColoredFormatter(logging.Formatter):
                 return f"[WARN] {formatted}"
             elif record.levelno >= logging.INFO:
                 return f"[INFO] {formatted}"
-            else:  # DEBUG and below
-                return f"[DEBUG] {formatted}"
-        else:
-            if record.levelno >= logging.ERROR:
-                return f"{Colors.RED}{formatted}{Colors.RESET}"
-            elif record.levelno >= logging.WARNING:
-                return f"{Colors.YELLOW}{formatted}{Colors.RESET}"
-            elif record.levelno >= logging.INFO:
-                return f"{Colors.GREEN}{formatted}{Colors.RESET}"
-            else:
-                return f"{Colors.BLUE}{formatted}{Colors.RESET}"
+            return f"[DEBUG] {formatted}"
+        if record.levelno >= logging.ERROR:
+            return f"{Colors.RED}{formatted}{Colors.RESET}"
+        elif record.levelno >= logging.WARNING:
+            return f"{Colors.YELLOW}{formatted}{Colors.RESET}"
+        elif record.levelno >= logging.INFO:
+            return f"{Colors.GREEN}{formatted}{Colors.RESET}"
+        return f"{Colors.BLUE}{formatted}{Colors.RESET}"
 
 
-# FIX (2026-08-17): anchor the log dir to this module's location (app/ -> <root>/logs)
-# instead of CWD-relative "logs" -- a process started from another folder would
-# otherwise create stray logs/ directories outside the project tree.
+# Log dir is anchored to this module (app/ -> <root>/logs) so a process started from
+# another folder never creates stray logs/ directories outside the project tree.
 _LOGS_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs"))
 
-# Log rotation settings
 MAX_LOG_BYTES: int = 10 * 1024 * 1024  # 10 MB per file
-BACKUP_COUNT: int = 3                   # Keep 3 rotated backups (~40 MB total max)
+BACKUP_COUNT: int = 3                   # ~40 MB total max per file family
 
-LOG_MODES = ("base", "mid", "full")
-DEFAULT_LOG_MODE = "base"
+LOG_MODES = ("min", "med", "full")
+DEFAULT_LOG_MODE = "min"
 
-#: Substrings marking a LIFECYCLE event - the only non-error lines 'mid' mode keeps.
-#: Connection state changes and start/stop banners; deliberately narrow so per-request
-#: chatter (frames, token stats, routable lists) stays out unless mode is 'full'.
+#: Accepted spellings -> canonical mode. The two legacy names predate min/med.
+_MODE_ALIASES = {"min": "min", "med": "med", "full": "full", "base": "min", "mid": "med"}
+
+#: Root logger level per mode: the first and cheapest filter (records below it are never
+#: created at all, so min costs nothing for the thousands of INFO lines of a normal boot).
+_MODE_LEVELS = {"min": logging.ERROR, "med": logging.INFO, "full": logging.DEBUG}
+
+#: Substrings marking a LIFECYCLE event - the only INFO lines 'med' mode keeps.
+#: Connection/auth/ready milestones and start/stop banners; deliberately narrow so
+#: per-request chatter (frames, token stats, routable lists) stays out of med.
 _LIFECYCLE_KEYWORDS = (
-    "connected", "disconnected", "disconnect",
-    "authenticat",          # authenticated / authentication failed
-    "listening", "ready",
-    "starting up", "shutdown", "shutting down",
-    "stopped by user", "goodbye",
+    "connect", "disconnect", "reconnect",        # connect(ed/ing), disconnected
+    "authenticat",                               # authenticated / authentication failed
+    "listening", "ready", "serving",
+    "starting", "started", "start up", "startup", "boot",
+    "shutdown", "shutting down", "stopped", "goodbye",
 )
+
+#: Active mode for this process - set once by setup_logging(), read by current_mode().
+_MODE = DEFAULT_LOG_MODE
+
+
+def current_mode() -> str:
+    """The active log mode ('min' | 'med' | 'full'). Safe before setup_logging()."""
+    return _MODE
+
+
+def is_verbose() -> bool:
+    """True in 'full' mode - lets a caller skip building expensive log detail."""
+    return _MODE == "full"
+
+
+def lifecycle(logger: logging.Logger, msg: str, *args, **kwargs) -> None:
+    """Log an INFO line that 'med' mode must keep (a connect/ready/boot milestone).
+
+    Tagging is explicit and O(1): the mode filter reads the record attribute instead of
+    scanning the formatted message, and full mode writes exactly the same line.
+    """
+    extra = dict(kwargs.pop("extra", None) or {})
+    extra["lifecycle"] = True
+    logger.info(msg, *args, extra=extra, **kwargs)
 
 
 class ModeFilter(logging.Filter):
     """Handler-level filter enforcing one of the three verbosity modes.
 
-    base : ERROR+ only.
-    mid  : ERROR+ plus records whose message contains a lifecycle keyword.
+    min  : ERROR+ only.
+    med  : ERROR/WARNING plus lifecycle records (tagged, or naming a milestone).
     full : everything passes.
+
+    The decision is cached on the record, so the console handler and the file handler do
+    not both lower-case and scan the same message.
     """
 
     def __init__(self, mode: str):
@@ -102,38 +138,44 @@ class ModeFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         if self.mode == "full":
             return True
-        if record.levelno >= logging.ERROR:
+        if record.levelno >= logging.WARNING:
             return True
-        if self.mode == "base":
+        if self.mode == "min":
             return False
-        # mid: keep only lifecycle events among INFO/WARN/DEBUG
+        keep = getattr(record, "_coolems_keep", None)
+        if keep is None:
+            keep = self._is_lifecycle(record)
+            record._coolems_keep = keep
+        return keep
+
+    @staticmethod
+    def _is_lifecycle(record: logging.LogRecord) -> bool:
+        """True when the record announces a connection/boot milestone (med keeps those)."""
+        if getattr(record, "lifecycle", False):
+            return True
         try:
-            msg = record.getMessage()
+            msg = record.getMessage().lower()
         except Exception:
             return False
-        low = msg.lower()
-        return any(kw in low for kw in _LIFECYCLE_KEYWORDS)
+        return any(kw in msg for kw in _LIFECYCLE_KEYWORDS)
 
 
 def _resolve_mode(explicit: str | None = None) -> str:
-    """Pick the active log mode: argument > env var > CLI arg > config.LOG_MODE > default."""
-    candidate = (explicit or "").strip().lower()
-    if candidate in LOG_MODES:
-        return candidate
-
-    env = os.environ.get("COOLEMS_LOG_MODE", "").strip().lower()
-    if env in LOG_MODES:
-        return env
-
-    for arg in sys.argv[1:]:
-        if arg.startswith("log=") and arg.split("=", 1)[1].strip().lower() in LOG_MODES:
-            return arg.split("=", 1)[1].strip().lower()
+    """Pick the active mode: argument > env var > CLI arg > config.LOG_MODE > default."""
+    for candidate in (
+        explicit,
+        os.environ.get("COOLEMS_LOG_MODE", ""),
+        next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("log=")), ""),
+    ):
+        mode = _MODE_ALIASES.get(str(candidate or "").strip().lower())
+        if mode:
+            return mode
 
     try:
         from config import LOG_MODE as _cfg_mode
-        value = str(_cfg_mode or "").strip().lower()
-        if value in LOG_MODES:
-            return value
+        mode = _MODE_ALIASES.get(str(_cfg_mode or "").strip().lower())
+        if mode:
+            return mode
     except Exception:
         pass  # config unavailable (tests, packaging) - fall through to the default
 
@@ -143,22 +185,27 @@ def _resolve_mode(explicit: str | None = None) -> str:
 def setup_logging(mode: str | None = None) -> logging.Logger:
     """Configure logging for COOLEMS SERVER. Returns the main COOLEMS logger.
 
-    Sets up rotating file handlers (coolems.log filtered by the active MODE, errors.log
-    ERROR+ always), ONE colored console handler on the main COOLEMS logger, and pins the
-    chatty third-party library loggers so their internals never flood our files.
+    Installs rotating file handlers (coolems.log filtered by the active mode, errors.log
+    ERROR+ always), ONE colored console handler on the COOLEMS logger, the mode's level on
+    the root/COOLEMS loggers, and pins the chatty third-party loggers so their internals
+    never flood our files.
     """
+    global _MODE
     log_mode = _resolve_mode(mode)
+    _MODE = log_mode
+    level = _MODE_LEVELS[log_mode]
     os.makedirs(_LOGS_DIR, exist_ok=True)
 
-    # Fix Windows console encoding issue
     if sys.platform == "win32":
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):
+            pass  # detached/redirected streams - formatting already handles unicode
 
     log_format: str = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     mode_filter = ModeFilter(log_mode)
 
-    # --- coolems.log: all records that pass the ACTIVE MODE filter, rotating ---
     coolems_handler = RotatingFileHandler(
         os.path.join(_LOGS_DIR, "coolems.log"),
         maxBytes=MAX_LOG_BYTES,
@@ -169,7 +216,6 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     coolems_handler.setLevel(logging.DEBUG)
     coolems_handler.addFilter(mode_filter)
 
-    # --- errors.log: ERROR+ only, rotating (mode-independent) ---
     errors_handler = RotatingFileHandler(
         os.path.join(_LOGS_DIR, "errors.log"),
         maxBytes=MAX_LOG_BYTES,
@@ -179,36 +225,27 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     errors_handler.setFormatter(logging.Formatter(log_format))
     errors_handler.setLevel(logging.ERROR)
 
-    # Configure root logger with ONLY file handlers (no StreamHandler
-    # here to avoid duplicate console output)
     root = logging.getLogger()
-    root.setLevel(logging.DEBUG)
-    # Remove any existing handlers (idempotent setup)
+    root.setLevel(level)
     root.handlers.clear()
     root.addHandler(coolems_handler)
     root.addHandler(errors_handler)
 
-    # Third-party noise pins (root runs at DEBUG; without these every library internal
-    # lands in coolems.log):
-    #   websockets / uvicorn.error dump EVERY WS frame at DEBUG/TRACE (auth keys, chat
-    #   content) - INFO keeps connection lifecycle lines only.
-    #   httpx / httpcore log every TCP connect + header exchange at DEBUG (health probes
-    #   alone produce hundreds of lines per boot).
+    # Third-party noise pins: root runs at DEBUG in full mode, and without these every
+    # library internal lands in coolems.log (websockets dumps every WS frame - auth keys and
+    # chat content included; httpx logs every TCP connect and header exchange).
     logging.getLogger("websockets").setLevel(logging.INFO)
     logging.getLogger("uvicorn.error").setLevel(logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-    # --- Main logger + exactly ONE console handler (same mode filter as the files) ---
     logger = logging.getLogger("COOLEMS")
-    logger.setLevel(logging.INFO)
-    # Idempotent like the root logger above: a second setup_logging() call must not
-    # stack a second console handler (that would print every line twice).
-    logger.handlers.clear()
+    logger.setLevel(level)
+    logger.handlers.clear()   # idempotent: a second setup must not double the console lines
 
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(ColoredFormatter(log_format))
-    console_handler.setLevel(logging.INFO)
+    console_handler.setLevel(level)
     console_handler.addFilter(mode_filter)
     logger.addHandler(console_handler)
 

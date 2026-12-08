@@ -49,12 +49,13 @@ PROVIDER: str = "coolems_server"                        # Relay mode for server
 SERVER_BACKEND: str = "dynamic"                           # Local LLM engine ("llama" | "strata" | "deepseek" | "openai" | "dynamic")
 
 # --- Logging Verbosity (3 levels; app/logging_config.py reads this) ---
-#   "base" -> errors/minimal ONLY (errors.log content on console + coolems.log)
-#   "mid"  -> base + lifecycle events: client ready/connected/authenticated/disconnected,
-#             shutdown and startup banners (the messages worth seeing without noise)
-#   "full" -> EVERYTHING (every INFO/WARN/DEBUG line - debugging mode)
-# Override per-run WITHOUT editing code: env COOLEMS_LOG_MODE=base|mid|full or CLI log=<mode>.
-LOG_MODE: str = "base"
+#   "min"  -> ERRORS ONLY (nothing else is even created: root logger sits at ERROR)
+#   "med"  -> min + WARNINGS + lifecycle events: connected/authenticated/listening/ready,
+#             boot and shutdown milestones (the messages worth seeing without noise)
+#   "full" -> EVERYTHING (every INFO/DEBUG line - debugging mode)
+# Override per-run WITHOUT editing code: env COOLEMS_LOG_MODE=min|med|full or CLI log=<mode>.
+# Legacy names still work: "base" = min, "mid" = med.
+LOG_MODE: str = "min"
 
 # --- Coolems Distributed Provider Configuration ---
 COOLEMS_SERVER_HOST: str = "0.0.0.0"                    # Host for coolems_server listener (0.0.0.0 = all interfaces including localhost)
@@ -226,6 +227,10 @@ QUEUE_MODEL_WAIT_SEC: int = 120                         # Model configured but A
 # snapshot CHANGES vs the previous check (first tick = baseline); unchanged idle ticks go to DEBUG and stay
 # silent by default. 0 = disabled entirely.
 QUEUE_STATS_LOG_INTERVAL_SEC: int = 15                  # Queue-stats heartbeat interval, see comment above
+# (2026-12 boot speed) The WS port is now bound BEFORE the chat queue + fleet discovery exist.
+# A chat request that arrives inside that warm-up window waits here for the queue instead of
+# being answered with an "internal error" frame.
+QUEUE_READY_WAIT_SEC: int = 20                          # Max wait for the server warm-up to publish the chat queue
 # (2026-08-26) Dedicated OCR instance: the main chat server may run a non-vision model,
 # so transcribe_image can spin up its own GLM-OCR + mmproj on this side port and keep it warm.
 LLAMA_OCR_SERVER_PORT: int = 5010                      # TCP port for the dedicated OCR llama-server

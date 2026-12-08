@@ -78,15 +78,23 @@ async def _handle_relay_request(ws, server_provider, msg, client_relay_convs):
     # (2026-09-08 multi-chat) ENQUEUE instead of inline await: the relay
     # receive loop returns immediately; frames come back over this shared
     # brain socket tagged with target_client via the request's sink.
-    from app.server_queue import ChatRequest, RelayTargetSink, get_queue
+    from app.server_queue import ChatRequest, RelayTargetSink, wait_queue
     from app.providers.llama.backend_registry import get_registry
 
-    _queue = get_queue()
+    # Bound before the queue warm-up exists on a fresh boot: wait for it (see
+    # server_queue.wait_queue) instead of failing the client's first turn.
+    _queue = await wait_queue()
     if _queue is None:
         logger.error("[SERVER] Request queue not initialized - cannot accept relayed chat requests")
+        # Server-side failure (the warm-up never published a queue): refund the rate-limit
+        # token and mark the frame retryable, so the CLIENT resumes the turn instead of
+        # failing it.
+        await rate_limiter.refund(_rl_key, _client_max_rate)
         await _relay_send(ws, {
             "type": "error",
             "message": "Server request queue unavailable (internal error). Please retry.",
+            "retryable": True,
+            "retry_after_sec": 30,
         }, msg.get("_relay_from") or "")
         return
     from ..chat_relay import _filter_tools_by_profile

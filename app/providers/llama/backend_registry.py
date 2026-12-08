@@ -34,6 +34,8 @@ from .model_state import key_for_api_url
 from .model_identity import model_basename, model_key as model_key_of
 from .thinking import ThinkingPolicy
 
+from app.logging_config import current_mode, is_verbose
+
 logger = logging.getLogger("COOLEMS.Provider.Llama.Registry")
 
 
@@ -1022,14 +1024,14 @@ class LlmBackendRegistry:
     async def probe_all(self) -> list[tuple[LlmBackend, bool]]:
         """Probe every routable backend + every hosted endpoint, IN PARALLEL.
 
-        A of down nodes would otherwise cost 5 s each (connect timeout) before the
+        A fleet of down nodes would otherwise cost 5 s each (connect timeout) before the
         server can accept its first client. Hosted endpoints are probed (GET /models)
         and their per-model children are (re)built from the answer afterwards.
         """
         targets = [e for e in self.endpoints.values()] + [
             b for b in self.backends.values() if b.parent is None
         ]
-        results = await asyncio.gather(*(self._probe_one(b) for b in targets))
+        results = await asyncio.gather(*(self._probe_one(b) for b in targets)) if targets else []
         if self.endpoints:
             self.sync_hosted_models()
         self._remember_models()
@@ -1039,8 +1041,19 @@ class LlmBackendRegistry:
         return list(zip(targets, results))
 
     def log_fleet_table(self, title: str = "LLAMA FLEET") -> None:
-        """Log the startup/refresh table (model, slots, ctx/slot, build)."""
+        """Log the fleet state: ONE summary line in min/med, the full table in full mode.
+
+        The table is one row per routable model - 100+ rows with a hosted endpoint's whole
+        catalogue - so it is debugging detail, not a lifecycle event: med keeps the counts,
+        full keeps every row.
+        """
         rows = self.snapshot()
+        if current_mode() == "min":
+            return   # min keeps ERRORS only - not even the summary survives the root level
+        if not is_verbose():
+            logger.info("%s: %d endpoint(s)/model group(s), %d healthy, %d healthy slot(s)",
+                        title, len(rows), sum(1 for r in rows if r["healthy"]), self.total_slots())
+            return
         logger.info("=" * 78)
         logger.info("%s (%d node(s), %d healthy slot(s) total):",
                     title, len(rows), self.total_slots())
@@ -1111,27 +1124,46 @@ class LlmBackendRegistry:
         except Exception as e:  # pragma: no cover - defensive
             logger.debug("[REGISTRY] last-known model cache update skipped: %s", e)
 
-    async def start_all(self) -> bool:
-        """Start/attach every configured instance and log the startup table.
+    async def _start_one(self, backend: LlmBackend) -> tuple[LlmBackend, bool]:
+        """ensure_started() behind a failure boundary (one dead node never stops the boot)."""
+        try:
+            return backend, bool(await backend.ensure_started())
+        except Exception as e:  # pragma: no cover - defensive
+            logger.error("[REGISTRY] %s startup failed: %s", backend.label, e)
+            backend.healthy = False
+            return backend, False
 
-        Hosted (DeepSeek/OpenAI) endpoints are attached first (GET /models) and expanded
-        into their per-model child backends, so the fleet table lists one row per served
-        model id.
+    async def start_all(self) -> bool:
+        """Start/attach every configured instance and log the fleet summary.
+
+        ATTACH-ONLY work (hosted endpoints, remotes, the whole dynamic fleet) runs in ONE
+        concurrent wave: each probe is an independent HTTP round trip, and a down endpoint
+        costs its full connect timeout (5 s blackholed, ~2 s on a refused loopback port), so
+        serialising the waves paid that timeout twice. Local SPAWNABLE nodes stay sequential
+        - they launch processes that bind ports and claim VRAM, where a burst of parallel
+        spawns is not worth the risk.
+
+        Hosted endpoints are expanded into their per-model child backends right after the
+        wave, so the fleet summary lists one group per served model id.
 
         Returns True when at least one backend is healthy (the SERVER can serve).
         """
-        results = []
-        for e in self.endpoints.values():
-            ok = await e.ensure_started()
-            results.append((e, ok))
+        # Computed BEFORE probing: hosted CHILDREN (parent set) only appear in
+        # sync_hosted_models(), so a top-level backend either has a parent already or never
+        # will - the split is known from config and needs no probe result.
+        top_level = [b for b in self.backends.values() if b.parent is None]
+        attach_only = [b for b in top_level if not b.spawnable]
+        spawnable = [b for b in top_level if b.spawnable]
+
+        results = list(await asyncio.gather(
+            *(self._start_one(e) for e in self.endpoints.values()),
+            *(self._start_one(b) for b in attach_only),
+        ))
         if self.endpoints:
             self.sync_hosted_models()
 
-        for b in self.backends.values():
-            if b.parent is not None:
-                continue   # its endpoint already probed it
-            ok = await b.ensure_started()
-            results.append((b, ok))
+        for b in spawnable:            # local nodes: one at a time (processes, ports, VRAM)
+            results.append(await self._start_one(b))
 
         self.log_fleet_table(self.registry_title())
 

@@ -66,7 +66,7 @@ async def get_async_client() -> httpx.AsyncClient:
             limits=limits,
         )
         _async_clients[loop] = client
-        logger.info("Created shared async HTTP client (httpx) with connection pool")
+        logger.debug("Created shared async HTTP client (httpx) with connection pool")
     return client
 
 
@@ -82,4 +82,4 @@ async def close_async_client() -> None:
     client = _async_clients.pop(loop, None)
     if client is not None and not client.is_closed:  # property access - see get_async_client note
         await client.aclose()
-        logger.info("Closed shared async HTTP client")
+        logger.debug("Closed shared async HTTP client")
