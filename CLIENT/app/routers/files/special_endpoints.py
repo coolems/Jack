@@ -2,55 +2,16 @@
 
 import asyncio
 import os
+import io
 import sys
-import tempfile
 from typing import Dict
 from fastapi import APIRouter, Query, HTTPException
 
-from fastapi.responses import FileResponse
-from starlette.background import BackgroundTask
+from fastapi.responses import StreamingResponse
 
 from .middleware import _safe_relative_path, _get_working_root_dir, logger
 
 from app.keys import is_subprocess_allowed  # SERVER-delivered subprocess limitation gate (2026-10-01)
-
-
-def _build_zip_spool(paths, working_root_dir):
-    """Compress `paths` into a system-temp spool file; return its path.
-
-    FIX (2026-08-27): the archive used to be built entirely in an io.BytesIO before
-    streaming, so peak RAM equalled the full compressed size of everything under
-    `paths` (models/logs can be GBs). Spooling to a temp file keeps memory flat and
-    lets FileResponse stream it back chunk-by-chunk off the event loop.
-    """
-    import zipfile
-    _, tmp_path = tempfile.mkstemp(suffix=".zip", prefix="download_")
-    os.close(_)  # mkstemp's fd is dropped; ZipFile opens the path itself and owns closing
-    try:
-        # ZipFile must own the file handle so it closes itself on exit(); passing a
-        # path also avoids holding an fd across the whole build.
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for rel_path in paths:
-                safe = _safe_relative_path(working_root_dir, rel_path)
-                if safe is None or not os.path.exists(safe):
-                    continue
-                if os.path.isfile(safe):
-                    zf.write(safe, rel_path)
-                elif os.path.isdir(safe):
-                    for root, dirs, files in os.walk(safe):
-                        for fname in files:
-                            full_file = os.path.join(root, fname)
-                            arcname = os.path.relpath(full_file, working_root_dir)
-                            # Zip entries must use '/' separators; relpath yields '\' on Windows.
-                            zf.write(full_file, arcname.replace(os.sep, "/"))
-    except BaseException:
-        # Failure-path hygiene: never leave an orphaned partial spool behind.
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
-    return tmp_path
 
 
 def register_special_endpoints(router: APIRouter):
@@ -60,21 +21,27 @@ def register_special_endpoints(router: APIRouter):
     async def download_zip(data: Dict):
         """Create a ZIP from multiple paths and stream it as download.zip."""
         try:
+            import zipfile
             paths = data.get("paths", [])
             if not paths:
                 raise HTTPException(status_code=400, detail="No paths provided")
             working_root_dir = _get_working_root_dir()
-            # Off the event loop: zip build (disk read + deflate) is blocking work,
-            # same pattern as /api/run-file's subprocess fix (2026-08-29).
-            tmp_path = await asyncio.to_thread(_build_zip_spool, paths, working_root_dir)
-            # FileResponse streams the spool in chunks; BackgroundTask deletes it once
-            # the response finishes - including client disconnects.
-            return FileResponse(
-                tmp_path,
-                media_type="application/zip",
-                filename="download.zip",
-                background=BackgroundTask(os.unlink, tmp_path),
-            )
+            zip_buffer = io.BytesIO()
+            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rel_path in paths:
+                    safe = _safe_relative_path(working_root_dir, rel_path)
+                    if safe is None or not os.path.exists(safe):
+                        continue
+                    if os.path.isfile(safe):
+                        zf.write(safe, rel_path)
+                    elif os.path.isdir(safe):
+                        for root, dirs, files in os.walk(safe):
+                            for fname in files:
+                                full_file = os.path.join(root, fname)
+                                arcname = os.path.relpath(full_file, working_root_dir)
+                                zf.write(full_file, arcname)
+            zip_buffer.seek(0)
+            return StreamingResponse(zip_buffer, media_type="application/zip", headers={"Content-Disposition": "attachment; filename=download.zip"})
         except HTTPException:
             raise
         except Exception as e:

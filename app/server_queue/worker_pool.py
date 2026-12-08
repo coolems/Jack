@@ -27,13 +27,9 @@ logger = logging.getLogger("COOLEMS.Provider.Queue.Workers")
 class WorkerPool:
     """N workers per backend (N = that backend's discovered concurrency)."""
 
-    def __init__(self, registry, queue: RequestQueue, server_provider=None):
+    def __init__(self, registry, queue: RequestQueue):
         self._registry = registry
         self._queue = queue
-        # Owning coolems server provider: lets outage frames build a PROFILE-FILTERED
-        # model catalog instead of leaking the full list to clients. Optional so unit
-        # tests can construct pools without one; production always passes it.
-        self._server_provider = server_provider
         self._tasks: list[asyncio.Task] = []
         self._workers: dict[tuple, list[dict]] = {}   # backend.key -> worker states
         self._next_slot: dict[tuple, int] = {}
@@ -233,7 +229,7 @@ class WorkerPool:
         backend.acquire()
         try:
             delivered = await run_chat_core(
-                self._server_provider,  # drives profile-filtered available_models in outage frames
+                None,  # server_provider unused by the core except for logging context
                 backend.provider(), req.sink,
                 model=req.model, messages=req.messages, temperature=req.temperature,
                 enable_thinking=req.enable_thinking, conv_id=req.conv_id, tools=req.tools,

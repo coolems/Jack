@@ -14,9 +14,6 @@ from app.auth_gateway.model_resolver import is_model_allowed
 from ..connection_enforcement import rate_limiter
 from .active_conversations import _active_convs
 from .log import logger
-
-# H1 hardening (2026-11-16): log lines identify keys by sha256 prefix, never raw slices.
-from app.logging_config import key_fingerprint
 from .model_switch_handler import _handle_model_switch_direct
 from .ocr_handler import _handle_ocr_request
 from .ocr_files_handler import _handle_ocr_provision_request
@@ -46,26 +43,7 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
             if not server_provider._running:
                 break
 
-            # H3 fix (2026-11): one bad byte must cost one frame, not the whole session.
-            # Malformed or wrong-shape frames get an error reply and are skipped -
-            # generation state, queue membership and auth stay intact for this socket.
-            try:
-                msg = json.loads(raw_msg)
-            except json.JSONDecodeError as e:
-                logger.warning(f"[SERVER] Malformed JSON frame ignored from {peer}: {e}")
-                await ws.send(json.dumps({
-                    "type": "error",
-                    "message": "Malformed JSON frame - message discarded.",
-                }))
-                continue
-            if not isinstance(msg, dict):
-                # Valid JSON but wrong shape ("hello", [1,2]) - .get() below would crash.
-                logger.warning(f"[SERVER] Non-object JSON frame ignored from {peer}: type={type(msg).__name__}")
-                await ws.send(json.dumps({
-                    "type": "error",
-                    "message": "Frame must be a JSON object.",
-                }))
-                continue
+            msg = json.loads(raw_msg)
             t = msg.get("type", "")
             # DEBUG: one line per frame - every handler below already logs the meaningful
             # ones with details; this generic trace was pure duplication ('full' mode sees it).
@@ -76,7 +54,7 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                 max_rate = user_info.get("max_rate_limit", PROFILE_DEFAULT_RATE_LIMIT)
                 if not await rate_limiter.allow_request(authenticated_api_key, max_rate):
                     logger.warning(
-                        f"[SERVER] Rate limit exceeded for key={key_fingerprint(authenticated_api_key)} "
+                        f"[SERVER] Rate limit exceeded for key={authenticated_api_key[:8]}... "
                         f"(limit={max_rate}/s) from {peer}"
                     )
                     await ws.send(json.dumps({
@@ -330,5 +308,7 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
 
     except websockets.exceptions.ConnectionClosed as e:
         logger.info(f"[SERVER] Direct WS client {peer} connection closed: {e}")
+    except json.JSONDecodeError as e:
+        logger.error(f"[SERVER] Invalid JSON from direct WS client {peer}: {e}")
     except Exception as e:
         logger.error(f"[SERVER] Error handling direct WS client {peer}: {e}", exc_info=True)

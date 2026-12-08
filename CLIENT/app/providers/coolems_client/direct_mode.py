@@ -127,10 +127,7 @@ async def chat_stream_direct_websocket(
                             generation_speed=msg.get("generation_speed"),
                             total_duration=msg.get("total_duration", 0.0),
                             provider_name="coolems_server", model=model,
-                            # No numeric fallback: a missing key means "unknown" and must
-                            # stay unknown (set_context_window ignores it), never a stale
-                            # literal that shrinks the trim budget against the real node.
-                            context_window=msg.get("context_window"),
+                            context_window=msg.get("context_window", 131072),
                             truncated=bool(msg.get("truncated", False)),
                             discarded_tool_calls=bool(msg.get("discarded_tool_calls", False)),
                         )

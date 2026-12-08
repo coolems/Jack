@@ -141,6 +141,12 @@
                     <button class="files-toggle-btn" id="trainingToggleBtn" onclick="toggleTrainingPanel()" title="Training">
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 12-8.37 8.37a2.5 2.5 0 1 1-3.54-3.54L11.5 8.5"></path><path d="m17.64 15 4.36-4.36"></path><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"></path></svg>
                     </button>
+                    <!-- (2026-12-08 downloads panel) background download manager. Opens the
+                         downloads rail (sibling of Files/Training; only one open at a time). -->
+                    <button class="files-toggle-btn" id="downloadsToggleBtn" onclick="toggleDownloadsPanel()" title="Downloads">
+                        <span class="dl-badge" id="downloadsBadge" hidden></span>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                    </button>
 
                     <!-- Working folder chip: always visible next to the prompt frame (moved out
                          of the Files tab 2026-08-29, out of the top row 2026-12-01). Shows the

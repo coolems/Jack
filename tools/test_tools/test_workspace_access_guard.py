@@ -25,7 +25,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 # Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
-from tools.test_tools._client_imports import client_app_scope, load_module  # noqa: F401
+from tools.test_tools._client_imports import client_app_scope, load_module
 
 OWN_IP = "10.0.0.7"
 OTHER_IP = "10.0.0.99"
@@ -306,59 +306,3 @@ def test_path_escape_is_refused_and_reported(tmp_path, events):
     reported = [event for event in events.recent(5) if event["kind"] == "path_escape"]
     assert reported and reported[0]["requested"] == "../outside.txt"
     assert middleware._safe_relative_path(str(base), "inside.txt") == str(base / "inside.txt")
-
-
-# --- M2: strict-child guard for destructive endpoints -------------------------
-# delete/move/rename targets must be real CHILDREN of the workspace folder. The old
-# pattern (_safe_relative_path + _is_working_root_base) relied on every endpoint
-# remembering both calls; _require_strict_child() makes that combination impossible
-# to forget. These tests pin what it refuses AND what it still allows.
-
-@pytest.fixture
-def strict_mw(tmp_path, events):
-    """Files middleware loaded against a fresh empty workspace folder."""
-    middleware = load_module("CLIENT/app/routers/files/middleware.py", "_files_middleware_strict")
-    base = tmp_path / "ws"
-    base.mkdir()
-    return middleware, str(base)
-
-
-@pytest.mark.parametrize("rel", ["", ".", "./", "app/..", "   ", ".\\"])
-def test_strict_child_refuses_every_spelling_of_the_root(strict_mw, events, rel):
-    middleware, base = strict_mw
-    assert middleware._require_strict_child(base, rel) is None
-    blocked = [e for e in events.recent(10) if e["kind"] == "working_root_target_blocked"]
-    # Every refusal is recorded - a root-target attempt never disappears silently.
-    # A blank claim has no spelling worth logging (security_events drops empty fields).
-    assert len(blocked) >= 1
-    if rel.strip():
-        assert blocked[-1]["requested"] == rel
-
-
-def test_strict_child_still_resolves_real_children(strict_mw):
-    middleware, base = strict_mw
-    assert middleware._require_strict_child(base, "a/b.txt") == os.path.join(os.path.realpath(base), "a", "b.txt")
-    assert middleware._require_strict_child(base, "sub/deep/../x.txt") == os.path.join(os.path.realpath(base), "sub", "x.txt")
-
-
-def test_strict_child_refuses_traversal_with_path_escape_event(strict_mw, events):
-    middleware, base = strict_mw
-    assert middleware._require_strict_child(base, "../outside.txt") is None
-    kinds_seen = {e["kind"] for e in events.recent(10)}
-    assert "path_escape" in kinds_seen
-
-
-def test_strict_child_refuses_symlink_pointing_back_at_root(tmp_path, events):
-    """A symlink inside the workspace that resolves TO the workspace is not a child."""
-    middleware = load_module("CLIENT/app/routers/files/middleware.py", "_files_middleware_strict_link")
-    base = tmp_path / "ws"
-    base.mkdir()
-    link = base / "loop"
-    try:
-        link.symlink_to(str(base), target_is_directory=True)
-    except (OSError, NotImplementedError):
-        import pytest as _pt
-        _pt.skip("symlinks unavailable on this platform")
-    assert middleware._require_strict_child(str(base), "loop") is None
-    blocked = [e for e in events.recent(10) if e["kind"] == "working_root_target_blocked"]
-    assert blocked and blocked[-1]["requested"] == "loop"

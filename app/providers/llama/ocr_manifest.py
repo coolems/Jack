@@ -59,17 +59,13 @@ def _entry_for(name: str, abspath: str):
 
 def build_ocr_manifest() -> list:
     """The full list of files a client OCR instance needs (relative to providers/llama/)."""
-    from .path_utils import _get_code_dir
     root = llama_server_root()
-    code_dir = _get_code_dir()
     entries = []
 
     # 1. llama-server.exe + every flat DLL it links (ggml*, llama-common, CUDA, openmp).
-    # Manifest names stay FLAT ("llama-server.exe", "ggml.dll", ...) - the CLIENT keeps its
-    # legacy flat layout; only the SERVER side moved into providers/llama/code/.
-    exe = os.path.join(code_dir, "llama-server.exe")
+    exe = os.path.join(root, "llama-server.exe")
     entries.append(_entry_for("llama-server.exe", exe))
-    for p in sorted(glob.glob(os.path.join(code_dir, "*.dll"))):
+    for p in sorted(glob.glob(os.path.join(root, "*.dll"))):
         entries.append(_entry_for(os.path.basename(p), p))
 
     # 2. GLM-OCR vision model + projector.

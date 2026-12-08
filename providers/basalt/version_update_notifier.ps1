@@ -89,8 +89,7 @@ function Get-LocalVersion {
         $v = ((Get-Content -LiteralPath $f -TotalCount 1) -replace '\s', '')
         if ($v -match '^\d+\.\d+\.\d+$') { return $v }
     }
-    $cl = Join-Path $Dir 'code\docs\changelog'
-    if (-not (Test-Path -LiteralPath $cl)) { $cl = Join-Path $Dir 'docs\changelog' }
+    $cl = Join-Path $Dir 'docs\changelog'
     if (Test-Path -LiteralPath $cl) {
         $c = @(Get-ChildItem -LiteralPath $cl -Filter '*.md' -ErrorAction SilentlyContinue |
                Where-Object { $_.BaseName -match '^\d+\.\d+\.\d+$' })
@@ -255,8 +254,7 @@ function Show-Once {
     return 1
 }
 
-$installExe = Join-Path $Root 'code\bin\basalt.exe'
-if (-not (Test-Path -LiteralPath $installExe)) { $installExe = Join-Path $Root 'bin\basalt.exe' }
+$installExe = Join-Path $Root 'bin\basalt.exe'
 if (-not (Test-Path -LiteralPath $installExe)) {
     Write-Log ('not a basalt install - missing ' + $installExe)
     Write-Output ('[X] Not a Basalt install: ' + $installExe + ' is missing.')

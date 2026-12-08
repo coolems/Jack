@@ -91,6 +91,7 @@ def step(model, pcm, tokens, rng):
 def _snapshot(model, layers):
     """Identity of the frozen codec/head and the adapter B matrices (the first adapter
     weights to move, since LoRA's ``B=0`` init zeroes A's gradient at step 0)."""
+    import torch
     codec_w = model.codec.encoder.head.weight.detach().clone()
     head_w = model.head.final.proj.weight.detach().clone()
     b_vals = {n: w.b.detach().clone() for n, w in layers}

@@ -73,7 +73,7 @@ def _policy_for(api_url: str, model: str) -> OpenAIThinkingPolicy:
         "efforts": list(profile.efforts) or list(OPENAI_EFFORTS),
         "default": profile.default_effort or "medium",
         "placement": profile.reasoning_placement,
-    }, model_id=model or "")
+    })
 
 
 def _msg_chars(m: dict) -> int:
@@ -185,6 +185,7 @@ async def chat_stream(
         )
 
     full_response_parts: List[str] = []
+    full_reasoning_parts: List[str] = []
     content_buffer = ""
     think_buffer = ""
     message_counter = 0
@@ -293,9 +294,10 @@ async def chat_stream(
                             if func.get("arguments"):
                                 acc["function"]["arguments"] += func["arguments"]
 
-                    if display:
-                        think_chunk = delta.get("reasoning_content") or ""
-                        if think_chunk:
+                    think_chunk = delta.get("reasoning_content") or ""
+                    if think_chunk:
+                        full_reasoning_parts.append(think_chunk)
+                        if display:
                             think_buffer += think_chunk
                             await flush_thinking()
 
@@ -352,7 +354,11 @@ async def chat_stream(
 
         if accumulated_tool_calls and not discard_tools:
             logger.info(f"Received {len(accumulated_tool_calls)} native tool call(s)")
-            return json.dumps({"type": "tool_calls", "tool_calls": accumulated_tool_calls}), stats
+            return json.dumps({
+                "type": "tool_calls",
+                "tool_calls": accumulated_tool_calls,
+                "reasoning_content": "".join(full_reasoning_parts),
+            }), stats
         return full_response, stats
 
     except httpx.ConnectError as e:

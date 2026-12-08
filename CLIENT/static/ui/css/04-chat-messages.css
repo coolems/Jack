@@ -418,29 +418,6 @@
    strip render the same table. */
 .md-table-wrap { margin: 0 0 10px 0; max-width: 100%; overflow-x: auto; }
 .md-table-wrap:last-child { margin-bottom: 0; }
-
-/* ===== MARKDOWN BLOCK ELEMENTS IN ANSWERS (2026-12-06) =====
-   parseMarkdown() gained heading / single-level list / hr passes (message.js), so answers
-   use them instead of printing "## HIGH" and "- item" literally. These rules live next to
-   the table ones because both surfaces share them: the plain answer bubble (.content-text)
-   AND the cycle-block AI strip (.cycle-ai-answer). Scoped by class only - nothing else in
-   the app renders these tags inside messages. */
-.md-h {
-    color: var(--text-primary); font-weight: 700;
-    margin: 12px 0 6px; line-height: 1.35;
-}
-.md-h:first-child { margin-top: 0; }
-.md-h-1 { font-size: 17px; }
-.md-h-2 { font-size: 15px; }
-.md-h-3 { font-size: 14px; }
-.md-h-4 { font-size: 13px; }
-.md-list { margin: 0 0 8px; padding-left: 22px; }
-.md-list:last-child { margin-bottom: 0; }
-.md-list li { margin: 2px 0; }
-.md-hr {
-    border: none; border-top: 1px solid var(--border);
-    margin: 10px 0;
-}
 .md-table { border-collapse: collapse; font-size: 13px; line-height: 1.45; }
 .md-table th, .md-table td {
     border: 1px solid var(--border); padding: 6px 10px;

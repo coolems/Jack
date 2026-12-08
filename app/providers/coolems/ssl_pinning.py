@@ -69,21 +69,13 @@ def _normalize_pin(pin):
 
 
 def _peer_cert_fingerprint(ssl_obj):
-    """SHA-256 fingerprint of the peer certificate's DER encoding.
-
-    Returns a 'sha256/...' string when available, None while the handshake has not
-    completed yet (non-blocking bio path), and False when the object is unusable or
-    the handshake completed WITHOUT any certificate -- callers treat False as
-    fail-closed (reject), never as "accept".
-    """
+    """SHA-256 fingerprint of the peer certificate's DER encoding, or None if not available yet."""
     try:
         der = ssl_obj.getpeercert(binary_form=True)
-    except OSError:
-        return None  # handshake not complete yet (non-blocking bio path) -- retry later
-    except ValueError:
-        return False  # SSL object dead/closed -- cannot verify -> caller must reject
+    except (OSError, ValueError):
+        return None  # handshake not complete yet (non-blocking bio path) or no cert presented
     if not der:
-        return False  # handshake done but peer presented NO certificate -> caller rejects
+        return None
     return "sha256/" + base64.b64encode(hashlib.sha256(der).digest()).decode()
 
 
@@ -100,19 +92,13 @@ class _PinnedSSLObject:
     def __init__(self, obj):
         self._obj = obj
         self._pin_checked = False
-        self._handshake_done = False
 
     def _check(self):
         if self._pin_checked:
             return
         fp = _peer_cert_fingerprint(self._obj)
-        if fp is None and not self._handshake_done:
-            return  # still mid-handshake -- re-checked on the next call
-        if fp is None or fp is False:
-            raise ssl_mod.SSLError(
-                "Certificate pin check failed: peer presented no certificate after the "
-                "handshake completed - refusing to continue (the pin IS the trust decision)"
-            )
+        if fp is None:
+            return  # peer cert not available yet -- re-checked on the next call
         if fp != self._pin:
             raise ssl_mod.SSLError(
                 f"Certificate pin mismatch: got {fp[:24]}..., expected {self._pin[:24]}... "
@@ -122,7 +108,6 @@ class _PinnedSSLObject:
 
     def do_handshake(self):
         result = self._obj.do_handshake()
-        self._handshake_done = True  # from now on a missing fingerprint means reject
         self._check()
         return result
 
@@ -165,11 +150,6 @@ class PinnedSSLContext(ssl_mod.SSLContext):
     def wrap_socket(self, sock, *args, **kwargs):
         s = super().wrap_socket(sock, *args, **kwargs)
         fp = _peer_cert_fingerprint(s)
-        if fp is False:
-            raise ssl_mod.SSLError(
-                "Certificate pin check failed: peer presented no certificate after the "
-                "handshake completed - refusing to continue (the pin IS the trust decision)"
-            )
         if fp is not None and fp != self._pin:
             raise ssl_mod.SSLError(
                 f"Certificate pin mismatch: got {fp[:24]}..., expected {self._pin[:24]}... "

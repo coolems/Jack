@@ -24,7 +24,7 @@
     <script src="/static/ui/websocket.js?v=20261202b">
     </script>
     <script src="/static/ui/markdown-table.js?v=20261128a"></script>
-    <script src="/static/ui/message.js?v=20261206b">
+    <script src="/static/ui/message.js?v=20261128a">
     
     </script>
     <script src="/static/ui/setup-progress.js?v=20261116a"></script>
@@ -101,6 +101,9 @@
     <script src="/static/ui/files/file-tools-sync.js?v=20270129a"></script>
     <script src="/static/ui/files/files-panel.js?v=20261201b"></script>
     <script src="/static/ui/training-panel.js?v=20261201a"></script>
+    <!-- Background download manager panel (2026-12-08): wraps toggleFilesPanel /
+         toggleTrainingPanel for mutual exclusion - must load AFTER training-panel.js. -->
+    <script src="/static/ui/downloads-panel.js?v=20261208e"></script>
     <script src="/static/ui/search-engine-settings.js?v=20260827e">
     </script>
     <script src="/static/ui/runtime-settings.js?v=20261115q"></script>

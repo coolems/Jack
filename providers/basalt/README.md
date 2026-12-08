@@ -16,33 +16,6 @@ Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakY
   <a href="https://paypal.me/jesdga"><img src="assets/donate/paypal.svg" height="44" alt="Donate on PayPal"></a>
 </p>
 
-## Folder layout (COOLEMS providers refactor - code/ + models/)
-
-```
-providers/basalt/
-├── code/                          <- ALL Basalt runtime files live HERE (release tree)
-│   ├── .basalt_build              <- version marker written by init / ZZZ_BASALT_UPDATE.bat
-│   ├── bin\basalt.exe             <- the engine (basalt-bench/probe/vision beside it)
-│   ├── serve\ tools\ data\ docs\  <- same structure as the release archive
-│   ├── requirements.txt           <- the venv requirements of this tree
-│   └── LICENSE / THIRD_PARTY_LICENSES / README.md
-├── models/                        <- default .basalt packs downloaded by init (resumable)
-├── cli\                           <- run configs written by ZZZ_BASALT_CLI_*.bat
-├── .venv                          <- the real venv (code\.venv is a junction to it)
-├── ZZZ_BASALT_CLI_QWEN4_NVFP4.bat <- THE launcher: Qwen4-35B-A3B NVFP4 endpoint on 8088
-├── ZZZ_BASALT_UPDATE.bat          <- newest GitHub release -> mirror ONLY into code\
-├── update.bat                     <- upstream tool: backup + install a release into code\
-├── requirements.txt / LICENSE / THIRD_PARTY_LICENSES / README.md
-└── download llama_server files.md <- (llama side; basalt has no separate doc file)
-```
-
-The COOLEMS init (`ZZZ_initial_init.bat`, repo root) mirrors a release into `code\` and
-downloads the default pack into `models\`. The CLI bat above is the single entry point for
-running the endpoint. Nothing in this refactor ever MOVES or deletes a file from the
-running install.
-
----
-
 ## Requirements
 
 - Linux x86-64 with AVX2, or Windows 10 1903+ x64, with an NVIDIA Blackwell GPU (compute capability 12.0) ([platforms](docs/platforms.md)).

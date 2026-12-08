@@ -200,18 +200,6 @@ def _make_net_ask_callback(ctx, working_dir):
 
     import asyncio as _aio
 
-    # Ownership registry (2026-12-07): every request id THIS relay sees or hands out
-    # (state.new_request_id()). The poll loop's finally-cleanup uses these names to
-    # recognize this run's consent files even when the run was killed mid-flight --
-    # while never touching a concurrent run's files.
-    _relay_ids = set()
-    _relay_ids_lock = threading.Lock()
-
-    def _remember_relay_id(rid):
-        if rid:
-            with _relay_ids_lock:
-                _relay_ids.add(str(rid))
-
     async def _ask_coro(req):
         """Runs on the uvicorn loop (via run_coroutine_threadsafe). Always returns
         'allow' or 'deny'; never raises."""
@@ -252,7 +240,6 @@ def _make_net_ask_callback(ctx, working_dir):
                 description = ("The Python code you approved is trying to connect OUTSIDE your machine. "
                                "Target: %s:%s via socket.%s()." % (host, port, method))
             rid = state.new_request_id()
-            _remember_relay_id(rid)  # ownership registry: this id is OURS for cleanup
             frame = build_frame(conv_id, rid, payload, kind=kind, description=description)
             await ws.send_text(json.dumps(frame))
             # History (2026-11-07): the card is transient - the ONLY survivor is its row in
@@ -291,7 +278,6 @@ def _make_net_ask_callback(ctx, working_dir):
         """Daemon-thread body: ask the UI, then write the child's decision file."""
         rid = str(req.get("request_id", "")) if isinstance(req, dict) else ""
         req_dir = os.path.join(working_dir, ".temp", ".jack_netreq")
-        _remember_relay_id(rid)  # ownership registry: this id belongs to THIS run's relay
         decision = "deny"
         try:
             fut = _aio.run_coroutine_threadsafe(_ask_coro(req), loop)
@@ -311,21 +297,7 @@ def _make_net_ask_callback(ctx, working_dir):
             except Exception:
                 pass  # child will time out and deny on its own
 
-    # Expose the ownership set for _cleanup_run_consent_files (attribute lookup is
-    # race-free: the set object exists before any thread can read it).
-    _handle_request._jack_relay_ids = _relay_ids
     return _handle_request
-
-
-def _make_test_relay_callback():
-    """Test-only consent-relay stub (2026-12-07): same contract as the real callback
-    built by _make_net_ask_callback -- non-None (arms JACK_PYEXEC_NET_CONSENT=1 and
-    the poller) plus the _jack_relay_ids ownership set used by the finally-cleanup.
-    Never invoked by tests that write no consent requests; it exists so regression
-    tests can exercise the cleanup path without a live chat context/websocket."""
-    cb = lambda _req: None
-    cb._jack_relay_ids = set()
-    return cb
     
 
 # ============================================================================
@@ -883,47 +855,6 @@ def _format_timeout(exc, effective_timeout):
     return "\n\n".join(parts)
 
 
-# ============================================================================
-# USER ABORT (2026-12-07): the UI's Abort button stops THIS run. The orchestrator
-# registers one threading.Event per conversation; POST /api/abort-python-exec sets
-# it; the poll loop below notices within one tick (~0.25 s) and kills the child
-# exactly like the TimeoutExpired path does, then carries the captured output on
-# this exception for _format_aborted().
-# ============================================================================
-
-class UserAbortedError(Exception):
-    """Raised by _run_sandboxed_subprocess when the user pressed Abort.
-
-    Carries the same .stdout/.stderr fields as subprocess.TimeoutExpired so the
-    formatters can surface whatever the child printed before it was killed."""
-
-    def __init__(self, cmd=None, elapsed=0.0, output="", stderr=""):
-        super().__init__("user aborted python_exec")
-        self.cmd = cmd
-        self.elapsed = elapsed      # seconds the child had been running
-        self.stdout = output
-        self.stderr = stderr
-
-
-def _format_aborted(exc):
-    """Render a user-aborted run with the exact instruction sentence the user asked for."""
-    out = _clean_output(_decode_part(getattr(exc, "stdout", None)))
-    err = _clean_child_stderr(_decode_part(getattr(exc, "stderr", None)))
-    parts = [
-        "USER ABORTED EXECUTION: user aborted execution due too much waiting on the tool. "
-        "check if there is a logic error and refactor code in smaller pieces.",
-        "The child process (and its whole process tree on POSIX) was terminated after %.1fs of running."
-        % float(getattr(exc, "elapsed", 0.0)),
-    ]
-    if out:
-        parts.append("--- partial stdout (before abort) ---\n"
-                     + _truncate(out, FILE_EXEC_OUTPUT_TRUNCATE_CHARS, "output truncated"))
-    if err:
-        parts.append("--- partial stderr (before abort) ---\n"
-                     + _truncate_tail(err, FILE_EXEC_ERROR_TRUNCATE_CHARS, "stderr truncated"))
-    return "\n\n".join(parts)
-
-
 def _wrap_user_code(user_code):
     """Build the child-side exec block for *user_code*.
 
@@ -980,7 +911,7 @@ def _wrap_user_code(user_code):
 
 
 def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
-                              net_ask_callback=None, abort_event=None):
+                              net_ask_callback=None):
     """Run a sandbox-prefixed payload in an isolated child process."""
     env = os.environ.copy()
     for _k in list(env.keys()):
@@ -1175,76 +1106,10 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
         except Exception:
             pass
 
-    def _cleanup_run_consent_files():
-        """Drop ONLY this run's consent request/decision files so .temp/.jack_netreq
-        stays empty between runs. Called from the finally block so EVERY exit path
-        cleans up -- normal exit, USER ABORT and TIMEOUT alike (audit finding
-        2026-12-07: killed runs used to orphan their request files; the leak predates
-        the Abort feature -- the old timeout path had it too).
-
-        Ownership rule (verified audit 2026-11-24): a file counts as THIS run's only
-        when we reacted to it (_net_seen - _net_pre) OR its name matches an id this
-        run's relay handed out / saw (net_ask_callback._jack_relay_ids -- populated
-        by _make_net_ask_callback via state.new_request_id()). A bare heuristic like
-        "any *.json not in the pre-snapshot" would delete a concurrent run's pending
-        ask; names alone are safe because two relays never share id space. Files that
-        existed BEFORE this run always survive.
-        """
-        if net_ask_callback is None:
-            return
-        known_ids = getattr(net_ask_callback, "_jack_relay_ids", frozenset())
-        try:
-            for _f in os.listdir(_net_req_dir):
-                if not _f.endswith(".json") or _f in _net_pre:
-                    continue  # non-consent file, or belongs to a concurrent run
-                _stem = _f[:-len(".decision.json")] if _f.endswith(".decision.json") \
-                    else _f[:-len(".json")]
-                if _f in (_net_seen - _net_pre) or _stem in known_ids:
-                    os.remove(os.path.join(_net_req_dir, _f))
-        except Exception:
-            pass
-
     _hb_next = _t_dbg + 10.0
-
-    def _kill_child_tree():
-        """Kill this run's child exactly like the timeout path does (whole group on
-        POSIX), reap it, join the helper threads and return the captured output."""
-        try:
-            proc.stdin.close()   # unblock the feed thread first
-        except Exception:
-            pass
-        try:
-            if not _is_win and hasattr(os, "killpg"):
-                os.killpg(proc.pid, 9)      # SIGKILL the whole group (child + grandchildren)
-            else:
-                proc.kill()                 # Windows / no killpg: direct child only
-        except Exception as _ke:
-            _pyexec_dbg("#9.6 kill raised %r" % (_ke,), working_dir)
-        try:
-            proc.wait(timeout=5)            # reap it; prevents "subprocess still running" leaks
-        except Exception:
-            pass
-        _out_thread.join(timeout=5)
-        _err_thread.join(timeout=5)
-        _feed_thread.join(timeout=2)
-        _captured_out = bytes(_out_chunks).decode("utf-8", "replace")
-        _captured_err = bytes(_err_chunks).decode("utf-8", "replace")
-        _close_proc_pipes()
-        return _captured_out, _captured_err
-
     try:
         while proc.poll() is None:
             _poll_net_requests()
-            # USER ABORT (2026-12-07): checked EVERY tick (~0.25 s), so the Abort button
-            # stops the run within one poll regardless of how long the code blocks.
-            if abort_event is not None and abort_event.is_set():
-                _elapsed_ab = time.time() - _t_dbg
-                _pyexec_dbg(
-                    "#9.6 USER ABORT after %.1fs -- killing child pid=%s | CHILD TRACE: %s"
-                    % (_elapsed_ab, proc.pid, _child_trace()), working_dir)
-                _ab_out, _ab_err = _kill_child_tree()
-                raise UserAbortedError(cmd=_cmd, elapsed=_elapsed_ab,
-                                       output=_ab_out, stderr=_ab_err)
             if time.time() - _t_dbg >= effective_timeout:
                 raise subprocess.TimeoutExpired(cmd=_cmd, timeout=effective_timeout)
             if time.time() >= _hb_next:
@@ -1293,12 +1158,16 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
             output=_timeout_out,
             stderr=_timeout_err)
 
-    finally:
-        # OUT-OF-SANDBOX NETWORK CONSENT cleanup (moved into finally, 2026-12-07):
-        # now on EVERY exit path -- normal exit, USER ABORT and TIMEOUT raises from
-        # the poll loop (killed runs used to orphan their consent request files).
-        # The ownership/delta rules live inside _cleanup_run_consent_files().
-        _cleanup_run_consent_files()
+    # OUT-OF-SANDBOX NETWORK CONSENT cleanup: drop ONLY this run's request/decision
+    # files (the delta vs the pre-run snapshot) so .temp/.jack_netreq stays empty
+    # between runs. Files that existed BEFORE this run belong to a concurrent run --
+    # deleting them would break that run's pending ask (verified audit 2026-11-24).
+    if net_ask_callback is not None:
+        try:
+            for _f in list(_net_seen - _net_pre):
+                os.remove(os.path.join(_net_req_dir, _f))
+        except Exception:
+            pass
 
     # Pipes were closed right after the drain threads in the normal-exit path.
     # Decode at the edge (2026-09-22): pipes are binary; errors='replace' keeps a
@@ -1458,17 +1327,9 @@ def python_exec(code, timeout=None):
     # OUT-OF-SANDBOX NETWORK CONSENT (2026-11-24): when this call came through the CLIENT
     # orchestrator with a live chat context, build the UI relay callback so the sandbox's
     # socket gate can ASK THE USER instead of hard-blocking. No context -> None -> the
-    # child keeps its original instant block (JACK_PYEXEC_NET_CONSENT=0). A caller may
-    # also inject a ready-made callback via ctx["net_ask_callback_override"] (used by the
-    # regression tests to exercise the consent-file cleanup without a websocket/chat bus);
-    # production callers never set it.
+    # child keeps its original instant block (JACK_PYEXEC_NET_CONSENT=0).
     _net_ctx = _get_caller_context()
-    _override_cb = (_net_ctx.get("net_ask_callback_override") if isinstance(_net_ctx, dict) else None)
-    net_ask_callback = _override_cb if callable(_override_cb) else (
-        _make_net_ask_callback(_net_ctx, working_dir) if _net_ctx else None)
-    # USER ABORT (2026-12-07): the orchestrator's per-chat abort event rides the same
-    # context dict; None for direct/test callers (no Abort button exists there).
-    _abort_event = (_net_ctx.get("abort_event") if isinstance(_net_ctx, dict) else None)
+    net_ask_callback = _make_net_ask_callback(_net_ctx, working_dir) if _net_ctx else None
 
     # Build the child-side block: the user's source is compiled as-is (filename
     # "<python_exec>") so line numbers and decorators/future imports are preserved.
@@ -1476,8 +1337,7 @@ def python_exec(code, timeout=None):
 
     try:
         proc = _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
-                                         net_ask_callback=net_ask_callback,
-                                         abort_event=_abort_event)
+                                         net_ask_callback=net_ask_callback)
 
         # Do NOT strip leading whitespace: it is data for tables/JSON/CSV. The
         # formatters only remove trailing newlines and normalize CRLF.
@@ -1500,12 +1360,6 @@ def python_exec(code, timeout=None):
         _pyexec_dbg("#9.5 TIMEOUT fired after %ss -- child did not finish in time" % effective_timeout, working_dir)
         # Always append any Explain instruction stashed by a consent card during the run.
         return _format_timeout(exc, effective_timeout) + drain_explain_instructions()
-
-    except UserAbortedError as exc:
-        # USER ABORT (2026-12-07): the user pressed Abort on this chat's strip. The child
-        # was already killed inside _run_sandboxed_subprocess; surface the exact sentence.
-        _pyexec_dbg("#9.6 USER ABORT returned after %.1fs" % float(getattr(exc, "elapsed", 0.0)), working_dir)
-        return _format_aborted(exc) + drain_explain_instructions()
 
     except Exception as e:
         _pyexec_dbg("#12 EXCEPTION in python_exec(): %r (total %.1fs)" % (e, time.time() - _pe_t0), working_dir)

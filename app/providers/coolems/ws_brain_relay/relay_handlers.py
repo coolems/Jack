@@ -127,7 +127,7 @@ async def _handle_relay_tools_request(ws, msg: dict, server_provider):
             "error": f"Tools request denied for relayed client {client_id!r} (unresolvable profile).",
         }, client_id)
         return
-    from ..direct_ws.tools_request_handler import _handle_tools_request
+    from ..ws_client_handler import _handle_tools_request
     # Route the delegated handler's response frame(s) back to THIS client only.
     await _handle_tools_request(_RelayTargetAdapter(ws, client_id), user_info, server_provider)
 
@@ -142,7 +142,7 @@ async def _handle_relay_tool_code_request(ws, msg: dict, server_provider):
             "error": f"Tool code request denied for relayed client {client_id!r} (unresolvable profile).",
         }, client_id)
         return
-    from ..direct_ws.tool_code_handler import _handle_tool_code_request
+    from ..ws_client_handler import _handle_tool_code_request
     # Route the delegated handler's response frame(s) back to THIS client only.
     await _handle_tool_code_request(_RelayTargetAdapter(ws, client_id), msg, user_info, server_provider)
 

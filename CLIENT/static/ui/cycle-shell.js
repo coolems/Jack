@@ -120,25 +120,8 @@ const CycleShell = {
         // row in the expanded body: the name of the tool carries the file it acts on, so the
         // input frame below is pure content.
         if (t.target) head.appendChild(this._span('cycle-last-target', t.target));
-        // TIMEOUT DISPLAY (2026-12-07): python_exec runs carry their effective timeout in
-        // the frame ('timeout Ns' right next to 'running'), plus an Abort button that stops
-        // THIS call through /api/abort-python-exec/{conv_id}. Only abortable tools get them.
-        let statusText = '\u23F3 running';
-        if (t.abortable && t.timeout_sec != null && t.timeout_sec !== '') {
-            const _ts = Number(t.timeout_sec);
-            statusText += ' \u00B7 timeout ' + (_ts >= 60 ? String(_ts) : _ts.toFixed(1)) + 's';
-        }
-        head.appendChild(this._span('cycle-last-status', statusText));
+        head.appendChild(this._span('cycle-last-status', '\u23F3 running'));
         head.appendChild(this._span('cycle-last-timer', '0.0ms'));
-        if (t.abortable) {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'cycle-abort-btn';
-            btn.textContent = 'Abort';
-            btn.title = 'Stop this python_exec execution now';
-            btn.addEventListener('click', () => CycleShell._abortRunningExec(btn, block));
-            head.appendChild(btn);
-        }
         wrap.appendChild(head);
         wrap.appendChild(this.pre(t.args || '', this.INPUT_LINES));
         const out = this.pre(t.output || '', this.OUTPUT_LINES);
@@ -163,9 +146,6 @@ const CycleShell = {
             name: data.tool, args: _asText(data.input), target: data.target || '',
             ok: false, call_id: data.call_id || '',
             step_no: block.counts.turns, no: (block.counts.tools || 0) + 1, started_at: data.started_at,
-            // USER ABORT + TIMEOUT DISPLAY (2026-12-07): python_exec frames carry these -
-            // the strip shows 'timeout Ns' next to 'running' plus an Abort button.
-            abortable: !!data.abortable, timeout_sec: data.timeout_sec != null ? data.timeout_sec : '',
         } });
         if (!wrap) return;
         CycleBlock.startToolTimer(block, data.call_id || '', data.started_at);
@@ -205,9 +185,6 @@ const CycleShell = {
         block.lastEl_.dataset.state = ok ? 'ok' : 'failed';
         const status = block.lastEl_.querySelector('.cycle-last-status');
         if (status) status.textContent = ok ? '\u2713 done' : '\u2716 failed';
-        // USER ABORT (2026-12-07): the run is over - drop the Abort button from the strip.
-        const abortBtn = block.lastEl_.querySelector('.cycle-abort-btn');
-        if (abortBtn) abortBtn.remove();
         const timer = block.lastEl_.querySelector('.cycle-last-timer');
         if (timer) timer.textContent = _fmtMs(t.duration_ms);
         const outs = block.lastEl_.querySelectorAll('.cycle-io-pre');
@@ -237,12 +214,6 @@ const CycleShell = {
         if (block.lastToolClosed) return;   // already gone - answer chunks must not re-clear it
         CycleBlock.stopToolTimer(block);
         block.lastToolClosed = true;   // the answer is delivered/settled - no tool frame re-opens it
-        // USER ABORT (audit fix 2026-12-07): drop the Abort button BEFORE wiping innerHTML.
-        // finishLastTool() early-returns once lastToolClosed is set, so without this removal
-        // an abort button could survive under a settled strip when the tool_end arrives after
-        // an answer chunk already closed the view.
-        const _btn = block.lastEl && block.lastEl.querySelector('.cycle-abort-btn');
-        if (_btn) _btn.remove();
         block.lastEl.style.display = 'none';
         block.lastEl.innerHTML = '';
         delete block.lastEl.dataset.ok;
@@ -262,41 +233,6 @@ const CycleShell = {
             block.lastEl.appendChild(slot);
         }
         return slot;
-    },
-
-    /**
-     * USER ABORT BUTTON handler (2026-12-07): stop THIS chat's running python_exec.
-     * POST /api/abort-python-exec/{conv_id} sets the orchestrator's per-chat abort event;
-     * the tool's poll loop kills the child within ~0.25 s and returns its abort message,
-     * which lands as the normal tool_end frame (the strip then settles by itself). The
-     * button disables on click so it can never be double-fired while the request flies.
-     */
-    _abortRunningExec(btn, block) {
-        const convId = (block && block.convId) || '';
-        if (!convId) return;
-        btn.disabled = true;
-        btn.textContent = 'Aborting\u2026';
-        // AUDIT FIX (2026-12-07): stay HONEST on every outcome. A 409 means nothing was
-        // running (the child finished between render and click), and a transport failure
-        // means the request never landed - in both cases "Aborting..." would lie forever,
-        // so restore the button instead. On ok the run ends within ~0.25 s and tool_end
-        // removes the button anyway.
-        fetch('/api/abort-python-exec/' + encodeURIComponent(convId), { method: 'POST' })
-            .then(r => {
-                if (r.ok) return;
-                btn.disabled = false;
-                btn.textContent = r.status === 409 ? 'Not running' : 'Abort failed';
-                setTimeout(() => {
-                    if (btn.isConnected) { btn.textContent = 'Abort'; }
-                }, 1500);
-            })
-            .catch(() => {
-                btn.disabled = false;
-                btn.textContent = 'Abort failed';
-                setTimeout(() => {
-                    if (btn.isConnected) { btn.textContent = 'Abort'; }
-                }, 1500);
-            });
     },
 
     /** A loop-level fact with no owning block (provider error / recovery) - a chat-level notice. */

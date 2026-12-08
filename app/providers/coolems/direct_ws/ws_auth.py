@@ -12,9 +12,6 @@ from config import WS_HANDSHAKE_TIMEOUT, PROTOCOL_VERSION
 from ..connection_enforcement import conn_tracker, rate_limiter
 from .log import logger
 
-# H1 hardening (2026-11-16): log lines identify keys by sha256 prefix, never raw slices.
-from app.logging_config import key_fingerprint
-
 
 # ---------------------------------------------------------------------------
 # Auth helper
@@ -100,7 +97,7 @@ async def _authenticate_direct_client(ws, server_provider, peer):
             current_count = await conn_tracker.get_active_count(client_key)
             logger.warning(
                 f"[SERVER] Direct WS client {peer} connection REJECTED — "
-                f"key={key_fingerprint(client_key)} already has {current_count}/{max_connections} connections"
+                f"key={client_key[:8]}... already has {current_count}/{max_connections} connections"
             )
             await ws.send(json.dumps({
                 "type": "error",

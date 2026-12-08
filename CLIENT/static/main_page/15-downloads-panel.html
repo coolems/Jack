@@ -1,0 +1,16 @@
+    <!-- Downloads panel (2026-12-08): live view of every background download. A right-side
+         rail sibling of the Files/Training panels; only one is open at a time because they
+         share the #headerActions group. The body is rendered by static/ui/downloads-panel.js
+         from GET /api/downloads/state (detached worker process progress). -->
+    <aside class="downloads-panel collapsed" id="downloadsPanel">
+        <div class="panel-resize-handle" id="downloadsResizeHandle"></div>
+        <div class="downloads-panel-tools" id="downloadsPanelTools"></div>
+        <div class="downloads-panel-header">
+            <span class="downloads-panel-title">Downloads</span>
+            <div class="downloads-panel-actions">
+                <button class="downloads-panel-btn" onclick="DownloadsPanel.clearHistory()" title="Clear finished history">🧹</button>
+                <button class="downloads-panel-btn" onclick="DownloadsPanel.close()" aria-label="Close downloads" title="Close">×</button>
+            </div>
+        </div>
+        <div class="downloads-body" id="downloadsBody"></div>
+    </aside>

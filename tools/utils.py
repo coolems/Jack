@@ -1,20 +1,3 @@
-"""Shared utilities module for all COOLEMS tools.
-
-This is the SINGLE SOURCE of truth for utility functions used by tool code.
-On SERVER: imported normally via sys.modules['tools.utils'].
-On CLIENT: sent as source text and installed in-memory by dynamic_loader.
-
-Contains:
-  - Per-turn attached-image registry (set/get_current_turn_attachments)
-  - Path resolution & validation helpers (delegates to path_guard where needed)
-  - File type detection (text vs image extensions)
-  - Image encoding utilities
-  - Working root management (per-workspace ContextVar + fallback)
-  - Scratch/temp file policy helpers (.temp/ classification)
-  - User role management for tool security guardrails
-  - python_exec blocked-libs store
-  - Size limits constants
-"""
 # ---------------------------------------------------------------------------
 # Per-turn attached-image registry (2026-08-26)
 #
@@ -64,6 +47,21 @@ def get_current_turn_attachments() -> dict:
     not registered on this turn.
     """
     return dict(_current_turn_attachments)
+
+"""Shared utilities module for all COOLEMS tools.
+
+This is the SINGLE SOURCE of truth for utility functions used by tool code.
+On SERVER: imported normally via sys.modules['tools.utils'].
+On CLIENT: sent as source text and installed in-memory by dynamic_loader.
+
+Contains:
+  - Path resolution & validation helpers (delegates to path_guard where needed)
+  - File type detection (text vs image extensions)  
+  - Image encoding utilities
+  - Working root management
+  - User role management for tool security guardrails
+  - Size limits constants
+"""
 
 import base64
 import contextvars

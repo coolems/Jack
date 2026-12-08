@@ -4,8 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-# Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
-from tools.test_tools._client_imports import client_app_scope  # noqa: F401
+from tools.test_tools._client_imports import client_app_scope
 
 
 def test_image_and_structured_results(tmp_path):

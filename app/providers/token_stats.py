@@ -7,10 +7,6 @@ own WebSocket, so concurrent users never mix.
 Key design decisions:
     - TokenStats is a frozen dataclass (immutable after creation).
     - All fields have defaults, so providers fill what they have.
-    - context_window has NO numeric default on purpose: it is the SERVING backend's
-      real window (ctx_per_slot / effective window), reported by every provider in
-      its stats frame. None means "unknown" and is never guessed - a stale literal
-      would silently shrink the client trim budget against a different node window.
     - Speed is derived from tokens + duration when both are available.
     - The 'token_stats' message type targets the socket that owns the conversation.
 """
@@ -32,19 +28,13 @@ class TokenStats:
     total_duration: float = 0.0
     provider_name: str = ""
     model: str = ""
-    #: Window of the backend that served this call; None = unknown (never guess).
-    context_window: Optional[int] = None
+    context_window: int = 131072
     discarded_tool_calls: bool = False
 
     # Derived properties
     @property
     def tokens_remaining(self) -> int:
-        """Tokens remaining in context window after this exchange.
-
-        0 when the window is unknown - reporting a number computed against a made-up
-        window would be worse than admitting there is nothing to measure yet."""
-        if not self.context_window:
-            return 0
+        """Tokens remaining in context window after this exchange."""
         return max(0, self.context_window - self.prompt_tokens - self.generated_tokens)
 
     @property

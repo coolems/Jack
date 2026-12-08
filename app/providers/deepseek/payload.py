@@ -27,8 +27,31 @@ _DROP_KEYS = ("top_k", "min_p", "presence_penalty", "frequency_penalty",
 _INTERNAL_KEYS = ("_est_tokens", "_protect", "_image_paths", "_file_contents", "images")
 
 
-def _clean_message(msg) -> dict:
-    """One message in DeepSeek's shape: internal keys stripped, reasoning_content kept."""
+def _reasoning_active(thinking_body: Optional[Dict], messages: List[Dict]) -> bool:
+    """Whether this DeepSeek request runs in thinking mode.
+
+    reasoning_effort is only ever sent for a reasoning model with thinking enabled (see
+    thinking.thinking_body()), so its presence is the strongest "this turn reasons" signal.
+    For the default-on / no-level case the model may still reason: once any assistant
+    message already carries reasoning_content, every later assistant message must keep
+    echoing it. False for a non-reasoning model, which must never receive the field.
+    """
+    tb = thinking_body or {}
+    if "reasoning_effort" in tb:
+        return True
+    return any(
+        isinstance(m, dict) and m.get("role") == "assistant" and bool(m.get("reasoning_content"))
+        for m in (messages or [])
+    )
+
+
+def _clean_message(msg, *, require_reasoning: bool = False) -> dict:
+    """One message in DeepSeek's shape: internal keys stripped, reasoning_content kept.
+
+    require_reasoning fills a missing reasoning_content on an assistant turn with "" so a
+    thinking-mode tool request never violates DeepSeek's rule that every assistant message
+    must echo its reasoning (empty when the model did not reason for that turn).
+    """
     if not isinstance(msg, dict):
         return msg
     out = {k: v for k, v in msg.items() if k not in _INTERNAL_KEYS}
@@ -45,6 +68,8 @@ def _clean_message(msg) -> dict:
         out.pop("tool_calls", None)
     if not content and not out.get("tool_calls"):
         out.pop("content", None)
+    if require_reasoning and "reasoning_content" not in out:
+        out["reasoning_content"] = ""
     return out
 
 
@@ -70,9 +95,10 @@ def build_deepseek_payload(
     if max_tokens is None:
         max_tokens = DEEPSEEK_MAX_NEW_TOKENS
 
+    require_reasoning = _reasoning_active(thinking_body, messages)
     payload: Dict = {
         "model": model,
-        "messages": [_clean_message(m) for m in (messages or [])],
+        "messages": [_clean_message(m, require_reasoning=require_reasoning) for m in (messages or [])],
         "stream": stream,
         "temperature": temperature,
         "max_tokens": max_tokens,

@@ -45,28 +45,8 @@ def _resolve_server_root() -> str:
 
 
 def _get_llama_home() -> str:
-    """Absolute path of providers/llama - llama.cpp runtime home (code/ + models/)."""
+    """Absolute path of providers/llama - llama.cpp runtime home (llama-server.exe + DLLs + models/)."""
     return os.path.join(_resolve_server_root(), PROVIDERS_DIRNAME, LLAMA_PROVIDER_DIRNAME)
-
-
-def _get_code_dir() -> str:
-    """providers/llama/code - where every downloaded llama.cpp binary/DLL lives (flat).
-
-    Legacy installs extracted the zip directly into providers/llama/; when code/ does not
-    exist but llama-server.exe sits in the provider root, that flat layout is still used.
-    """
-    home = _get_llama_home()
-    code = os.path.join(home, "code")
-    if os.path.isdir(code):
-        return code
-    if os.path.isfile(os.path.join(home, "llama-server.exe")):
-        return home                      # legacy flat layout
-    return code                          # default for fresh installs
-
-
-def _get_server_exe() -> str:
-    """Full path of llama-server.exe inside the code folder."""
-    return os.path.join(_get_code_dir(), "llama-server.exe")
 
 
 def _get_default_models_dir() -> str:

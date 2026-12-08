@@ -46,6 +46,64 @@ def _safe_sql_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+DOWNLOAD_JOBS_SCHEMA = """
+                CREATE TABLE IF NOT EXISTS download_jobs (
+                    id TEXT PRIMARY KEY,
+                    url TEXT,
+                    filename TEXT,
+                    dir TEXT,
+                    status TEXT DEFAULT 'queued',
+                    created_at REAL,
+                    updated_at REAL,
+                    attempt INTEGER DEFAULT 1,
+                    pid INTEGER,
+                    downloaded_bytes INTEGER DEFAULT 0,
+                    total_bytes INTEGER,
+                    speed_bps INTEGER DEFAULT 0,
+                    eta_s REAL,
+                    error TEXT,
+                    started_at REAL,
+                    finished_at REAL
+                )
+            """
+
+# Single row (id=1) describing the detached download worker: its pid and a heartbeat it
+# refreshes every couple of seconds. Worker liveness is therefore a database fact instead
+# of a heartbeat file on disk.
+DOWNLOAD_WORKER_SCHEMA = """
+                CREATE TABLE IF NOT EXISTS download_worker (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    pid INTEGER,
+                    started_at REAL,
+                    heartbeat_at REAL
+                )
+            """
+
+# Canonical column order of download_jobs - shared with the downloads router so the SELECT
+# list and the row dicts can never drift apart.
+DOWNLOAD_JOB_COLUMNS = (
+    "id", "url", "filename", "dir", "status", "created_at", "updated_at", "attempt",
+    "pid", "downloaded_bytes", "total_bytes", "speed_bps", "eta_s", "error",
+    "started_at", "finished_at",
+)
+
+
+def _create_download_jobs_table(cursor) -> None:
+    """Create the background-download tables and their recency index (idempotent).
+
+    download_jobs is the ONLY store of the download feature: one row per transfer holding
+    url, target path, status, bytes, speed, ETA, attempt, pid, error and timestamps. It is
+    the queue, the live progress store and the history at once - there is no state file.
+    download_worker holds the detached worker's pid + heartbeat. No foreign key: job rows
+    are global, not owned by a conversation/workspace.
+    """
+    cursor.execute(DOWNLOAD_JOBS_SCHEMA)
+    cursor.execute(DOWNLOAD_WORKER_SCHEMA)
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS idx_download_jobs_created ON download_jobs (created_at)"
+    )
+
+
 def init_db(db_path: str):
     """Initialize the database with required tables."""
     logger.info("Initializing database...")
@@ -93,6 +151,7 @@ def init_db(db_path: str):
                 )
             """)
             _create_turn_log_table(cursor)
+            _create_download_jobs_table(cursor)
             logger.info("Created fresh database tables")
         else:
             cursor.execute("PRAGMA table_info(messages)")
@@ -126,6 +185,11 @@ def init_db(db_path: str):
                 logger.info("Added color column to conversations")
             # Cycle history for pre-existing databases (added 2026-12-04).
             _create_turn_log_table(cursor)
+            # Background download jobs store (added 2026-12-08, user request): every
+            # transfer queued through tools/web_interact/download_file.py is mirrored here
+            # by the downloads router so the panel serves live data from the database and
+            # history survives restarts. Idempotent - safe on existing databases.
+            _create_download_jobs_table(cursor)
             if "parent_id" not in conv_cols:
                 cursor.execute(
                     "ALTER TABLE conversations ADD COLUMN parent_id TEXT "

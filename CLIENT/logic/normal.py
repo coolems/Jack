@@ -88,13 +88,7 @@ async def _stream_normal_turn(config: NormalModeConfig, messages: List[Dict]):
             f"Context window exceeded for model '{config.model}' in normal mode "
             f"({err}); trimmed history to {len(messages)} message(s) and retrying."
         )
-        try:
-            return await _chat_stream_once(config, messages)
-        except BackendUnavailableError as err3:
-            # The backend/SERVER died during the trim-retry: preserve the TRIMMED turn and
-            # resume instead of letting the outage escape into retry_with_backoff's blind
-            # retry loop (same pattern as the vision-fallback retry below).
-            return await resume_after_backend_outage(config, messages, err3)
+        return await _chat_stream_once(config, messages)
     except Exception as err:
         if not is_vision_unavailable_error(err):
             raise

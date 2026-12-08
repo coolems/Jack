@@ -7,12 +7,9 @@ rem ===========================================================================
 rem  ZZZ_BASALT_CLI_QWEN4_NVFP4.bat - one Basalt CLI call (basalt serve) for the
 rem  jesdga Qwen4-35B-A3B-Basalt NVFP4 pack, nothing else.
 rem
-rem  This file lives in the providers\basalt root (the folder holding code\,
-rem  cli\, .venv and models\). The RUNTIME is code\: code\bin\basalt.exe with
-rem  its serve\, data\, tools\ and .venv beside it - this file cds into code\
-rem  before the engine starts, so nothing reaches for the erased flat folders.
-rem  Paths under the root are built from "%~dp0". The pack is looked up on D:
-rem  first, then in providers\basalt\models\ (where init downloads it).
+rem  This file lives in the providers\basalt root (the folder holding bin\,
+rem  serve\, cli\, .venv). Paths under this folder are built from "%~dp0";
+rem  the pack itself is on D: and is named absolutely at PACK / PACKJSON below.
 rem
 rem  - port 8088 bound to 0.0.0.0  -> broadcast on the local network
 rem    (8081 Strata, 8082 the 27B CLI, 8083 the looped node, 8084 Flash-Next
@@ -42,7 +39,7 @@ rem ===========================================================================
 
 set "ROOT=%~dp0"
 rem Optional override: run this file from anywhere and still use another root.
-rem The trailing backslash matters: the engine paths are built as "%ENGINE%bin\..."
+rem The trailing backslash matters: every path below is built as "%ROOT%bin\..."
 if defined BASALT_ROOT (
     set "ROOT=%BASALT_ROOT%"
     if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\"
@@ -54,12 +51,6 @@ rem Absolute, on D:. PACKJSON is the same path with forward slashes for the
 rem config JSON (no escaping); PACK is the Windows form for the exists checks.
 set "PACKJSON=D:/AI/ZZ_models/Basalt070_qwen4_nvfp4/Qwen4-35B-A3B-NVFP4.basalt"
 set "PACK=D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\Qwen4-35B-A3B-NVFP4.basalt"
-rem The pack can also live in providers\basalt\models\ (the init download target).
-rem D: wins when both are there: this machine's finished copy is the reference.
-if not exist "%PACK%" set "PACK=%ROOT%models\Qwen4-35B-A3B-NVFP4.basalt"
-rem The config file wants the same path with forward slashes (no JSON escaping).
-set "PACKJSON=!PACK:\=/!"
-
 rem Byte count of the released pack (jesdga HF repo: Qwen4-35B-A3B-NVFP4.basalt).
 set "PACK_BYTES=34384266479"
 set "PACK_GIB=32.02"
@@ -73,10 +64,10 @@ rem an engine flag". Slots now come from the model's KV pool on their own;
 rem "max-running" only caps how many requests run at once (1..64), the rest
 rem queue - at 1 it does exactly what "parallel": 1 did before.
 set "MAX_RUNNING=2"
-rem ~350k cells (native ceiling is 1,048,576). kv int8 keeps the KV small
+rem 512k cells (native ceiling is 1,048,576). kv int8 keeps the KV small
 rem enough that the experts get the room; if the engine plans fewer cells than
 rem MAX_CONTEXT, raise VRAM_RESERVE or drop back down.
-set "MAX_CONTEXT=360448"
+set "MAX_CONTEXT=524288"
 set "KV=int8"
 rem One card (this machine has one). Two cards: "0,1" with GPU_MODE=peer.
 set "GPU=0"
@@ -106,9 +97,7 @@ rem Refuse to start when the machine cannot hold the pack's RAM side plus
 rem buffers (NVFP4 keeps most of the pack on the card; this is the safety net).
 set "NEED_FREE_MIB=16384"
 
-rem ---- runtime root: code\ (bin\ serve\ data\ tools\ .venv inside it) --------
-set "ENGINE=%ROOT%code\"
-set "EXE=%ENGINE%bin\basalt.exe"
+set "EXE=%ROOT%bin\basalt.exe"
 set "PY=%ROOT%.venv\Scripts\python.exe"
 set "CLI=%ROOT%cli"
 set "CFG=%CLI%\basalt-cli-qwen4-35b-a3b-basalt-nvfp4.json"
@@ -117,18 +106,12 @@ set "ENGINEV=?"
 if exist "%ROOT%.basalt_version" for /f "usebackq delims=" %%v in ("%ROOT%.basalt_version") do set "ENGINEV=%%v"
 
 rem ---- preflight ------------------------------------------------------------
-if not exist "%EXE%" (
-    echo  [x] Engine missing: %EXE%
-    echo      Run ZZZ_BASALT_UPDATE.bat to mirror the release into providers\basalt\code\.
-    pause
-    exit /b 2
-)
+if not exist "%EXE%" ( echo  [x] Engine missing: %EXE% & pause & exit /b 2 )
 if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% & pause & exit /b 2 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
     echo      The download is not finished yet ^(or the file has another name^).
-    echo      Looked in: D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\
-    echo                 %ROOT%models\
+    echo      Folder: D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\
     echo      Source: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/tree/main
     pause
     exit /b 2
@@ -168,13 +151,14 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vision": "%VISION%",
 >> "%CFG%" echo     "fit-max-tokens": true,
 >> "%CFG%" echo     "max-running": %MAX_RUNNING%,
->> "%CFG%" echo     "temperature": %TEMPERATURE%
+>> "%CFG%" echo     "temperature": %TEMPERATURE%,
+>> "%CFG%" echo     "repetition-penalty": 1.1,
+>> "%CFG%" echo     "penalty-last-n": 512
 >> "%CFG%" echo   }],
 >> "%CFG%" echo   "engine": {
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
 >> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
 >> "%CFG%" echo     "spec": %SPEC%,
->> "%CFG%" echo     "stall-seconds": 40,
 >> "%CFG%" echo     "ple-io": "%PLE_IO%"
 >> "%CFG%" echo   },
 >> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
@@ -212,7 +196,6 @@ echo.
 echo  ============================================================
 echo   Basalt CLI endpoint  -  %ALIAS%
 echo   engine     v%ENGINEV%   %EXE%
-echo   code root  %ENGINE%
 echo   pack       %PACK%   (%PACK_GIB% GiB)
 echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
 echo   kv %KV%   spec %SPEC%   vision %VISION%
@@ -237,7 +220,7 @@ set "PYTHONUTF8=1"
 set "PYTHONNOUSERSITE=1"
 set "PYTHONHOME="
 set "PYTHONPATH="
-cd /d "%ENGINE%"
+cd /d "%ROOT%"
 
 if defined BASALT_API_KEY (
     "%EXE%" serve --config "%CFG%" --python "%PY%" --api-key "%BASALT_API_KEY%"

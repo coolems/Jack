@@ -429,26 +429,6 @@
 .cycle-last[data-ok="0"] .cycle-last-name { color: var(--danger, #e5534b); }
 .cycle-last[data-ok="0"] .cycle-io { border-color: var(--danger, #e5534b); }
 
-/* ---- USER ABORT button on the last-tool strip (2026-12-07) ----
-   python_exec runs carry an Abort chip next to the timer: POSTs
-   /api/abort-python-exec/{conv_id}, which stops the running child within ~0.25 s.
-   Small red-outline chip so it reads as "stop", never as decoration. */
-.cycle-abort-btn {
-    flex-shrink: 0;
-    margin-left: 8px;
-    padding: 1px 8px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    line-height: 16px;
-    color: var(--danger, #e5534b);
-    background: transparent;
-    border: 1px solid var(--danger, #e5534b);
-    border-radius: 6px;
-    cursor: pointer;
-}
-.cycle-abort-btn:hover:not(:disabled) { background: rgba(229, 83, 75, 0.12); }
-.cycle-abort-btn:disabled { opacity: 0.55; cursor: default; }
-
 /* ---- AI response strip ---- */
 .cycle-ai {
     padding: 10px 14px;

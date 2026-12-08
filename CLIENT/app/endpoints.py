@@ -88,6 +88,7 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     from app.routers.security import create_security_router
     from app.routers.agent import create_agent_router
     from app.routers.downloads import create_downloads_router
+    from app.routers.download_jobs import create_download_jobs_router
     from app.routers.training import create_training_router
     from app.websocket import create_websocket_handler
 
@@ -245,6 +246,7 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
 
         # Start periodic stop_events cleanup task
         chat_bus.start_cleanup()
+        logger.info("ChatBus stale-session cleanup task started (runs every 10 minutes)")
 
         # ===== MCP external servers =====
         # Built from CLIENT/client_config/mcp_servers.json. Nothing is enabled by default, so this
@@ -445,6 +447,7 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     app.include_router(create_files_router())
     app.include_router(create_security_router())  # /api/security/events (admin review)
     app.include_router(create_downloads_router())  # /api/setup/status (2026-09-21)
+    app.include_router(create_download_jobs_router())  # /api/downloads/* background download jobs (2026-12-08)
     app.include_router(create_training_router(provider=provider))  # /api/training/* -> SERVER training over the existing WS
     app.include_router(create_agent_router(
         provider=provider,

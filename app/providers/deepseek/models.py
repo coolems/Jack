@@ -45,7 +45,7 @@ def parse_models(payload: dict, override: Optional[dict] = None) -> List[Dict]:
             "max_output": (m.get("max_output_tokens")
                            if isinstance(m.get("max_output_tokens"), int) else None),
             "vision": "image" in (m.get("input_modalities") or []),
-            "thinking": DeepSeekThinkingPolicy.from_model(m, override, model_id=mid),
+            "thinking": DeepSeekThinkingPolicy.from_model(m, override),
             "raw": m,
         })
     return out

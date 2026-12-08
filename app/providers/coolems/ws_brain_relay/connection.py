@@ -18,10 +18,8 @@ import json
 import logging
 
 from ..connection_enforcement import conn_tracker, rate_limiter
-# H1 hardening (2026-11-16): log lines identify keys by sha256 prefix, never raw slices.
-from app.logging_config import key_fingerprint
 # (2026-08-20) relay-mode stop propagation: same owner-scoped tracker the direct path uses.
-from ..direct_ws import _ActiveConversations
+from ..ws_client_handler import _ActiveConversations
 # (2026-08-23 dedupe) Single source of truth for model authorization:
 # exact folder-name matching only - no normalization, no substring.
 from app.auth_gateway.model_resolver import is_model_allowed
@@ -305,7 +303,7 @@ async def connect_to_web_relay(server_provider):
 
                         f"[SERVER] Brain relay connection REJECTED - "
 
-                        f"key={key_fingerprint(api_key)} already has {current_count}/{max_connections} connections"
+                        f"key={api_key[:8]}... already has {current_count}/{max_connections} connections"
 
                     )
 

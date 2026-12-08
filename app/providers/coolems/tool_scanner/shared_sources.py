@@ -42,7 +42,12 @@ def get_all_shared_sources(tools_dir):
     # --- Core shared modules (top-level in tools/) ---
     # ORDER MATTERS (2026-09): ssrf_guard BEFORE ssrf_defense -- the shim imports
     # from it at exec time on the CLIENT, and same-depth keys install in send order.
-    for mod_name in ('utils', 'path_guard', 'ssrf_guard', 'ssrf_defense', 'tool_bootstrap'):
+    # download_paths (2026-12-08): download target resolution + the 'file' consent grants for
+    # saving OUTSIDE working_root. download_file() imports it as tools.download_paths and the
+    # CLIENT's consent gate reads the SAME store, so it ships with these core modules instead
+    # of as a same-package dep of one tool.
+    for mod_name in ('utils', 'path_guard', 'download_paths', 'ssrf_guard', 'ssrf_defense',
+                     'tool_bootstrap'):
         path = os.path.join(tools_dir, f"{mod_name}.py")
         if os.path.exists(path):
             sources[mod_name] = _read_text(path)
@@ -70,6 +75,21 @@ def get_all_shared_sources(tools_dir):
         si_path = os.path.join(wi_dir, "shared_instance.py")
         if os.path.exists(si_path):
             sources['web_interact.shared_instance'] = _read_text(si_path)
+
+        # Background download plumbing (2026-12-08): shipped so download_file() can queue
+        # jobs from a CLIENT-delivered copy. The WORKER script itself
+        # (bg_download_worker.py) is NOT shipped - it runs as a bare OS process from
+        # disk (<working_root or CLIENT_ROOT>/tools/web_interact/bg_download_worker.py)
+        # and talks straight to the CLIENT database.
+        # ORDER MATTERS: download_db is imported by download_jobs_utils at exec time, so
+        # it MUST be installed first (same-depth keys install in send order).
+        ds_path = os.path.join(wi_dir, "download_db.py")
+        if os.path.exists(ds_path):
+            sources['web_interact.download_db'] = _read_text(ds_path)
+
+        dj_path = os.path.join(wi_dir, "download_jobs_utils.py")
+        if os.path.exists(dj_path):
+            sources['web_interact.download_jobs_utils'] = _read_text(dj_path)
 
     # --- provider_manager: delivered so TOOL code doing 'from app.provider_manager
     # import ProviderManager' resolves to server-served source on the client. The

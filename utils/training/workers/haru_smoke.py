@@ -90,6 +90,7 @@ def _reduced_model():
 
 
 def _real_model():
+    import torch
     from haru import HaruModel
     base = os.environ["COOLEMS_HARU_BASE"]
     model = HaruModel.from_pretrained(base, device="cuda")

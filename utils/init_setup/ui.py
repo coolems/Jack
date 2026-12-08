@@ -35,10 +35,6 @@ def warn(msg: str) -> None:
     print(f"  [!] {msg}")
 
 
-def error(msg: str) -> None:
-    print(f"  [X] {msg}")
-
-
 def human(n: float) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024 or unit == "TB":

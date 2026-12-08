@@ -24,9 +24,10 @@ from ..token_stats import TokenStats
 
 # Split module imports
 from .ssl_context import _create_direct_ws_ssl_context
-from .direct_ws import handle_direct_ws_client
+from .ws_client_handler import handle_direct_ws_client
 from .ws_brain_relay import connect_to_web_relay
 from .connection_enforcement import rate_limiter
+from .chat_relay import relay_chat_websocket_direct, relay_chat_websocket
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsServer")
 
@@ -49,6 +50,11 @@ class CoolemsServerProvider(BaseProvider):
         # asyncio task handles (replaces threads — stored properly so they can be cancelled)
         self._direct_ws_task: Optional[asyncio.Task] = None
         self._relay_brain_task: Optional[asyncio.Task] = None
+        # L5 fix: explicit idle sentinel for the inactive mode so start_all_servers()
+        # never passes an anonymous asyncio.sleep(float('inf')) coroutine into gather
+        # (those were only ever cleaned up by GC on cancel). Created in
+        # start_all_servers(), cancelled explicitly in stop_all_servers().
+        self._idle_sentinel_task: Optional[asyncio.Task] = None
 
         # (2026-09-08 multi-chat) chat request queue + worker pool over the llama backend registry.
         # Created lazily on the boot event loop by _ensure_chat_queue(); unit tests may build their own.
@@ -96,6 +102,20 @@ class CoolemsServerProvider(BaseProvider):
                 self._local_provider = LlamaProvider(self._api_url, self._timeout)
                 logger.info(f"[SERVER] Local LlamaProvider initialized at {self._api_url}")
         return self._local_provider
+
+    # --- Chat relay methods (delegate to split modules) ---
+
+    async def _relay_chat_websocket_direct(self, msg: dict, ws):
+        """Delegate to chat_relay module."""
+        await relay_chat_websocket_direct(self, msg, ws)
+
+    async def _relay_chat_websocket(self, msg: dict, ws, user_info=None):
+        """Delegate to chat_relay module.
+
+             *user_info* is the RELAYED CLIENT's resolved profile; it drives
+            per-client tool-schema filtering and response routing inside relay_chat_websocket().
+        """
+        await relay_chat_websocket(self, msg, ws, user_info)
 
     # --- Direct WebSocket Server (SECURE MODE - TLS encrypted + Auth + Profile Enforcement) ---
 
@@ -161,7 +181,7 @@ class CoolemsServerProvider(BaseProvider):
                 return
 
     async def _handle_direct_ws_client(self, ws):
-        """Delegate to the direct_ws package."""
+        """Delegate to ws_client_handler module."""
         await handle_direct_ws_client(ws, self)
 
     # --- WebSocket Relay Brain Mode ---
@@ -263,13 +283,9 @@ class CoolemsServerProvider(BaseProvider):
 
         # (2026-10 fleet) Boot ran on a temporary asyncio.run() loop, so the registry's
         # health poller died with it and capacities were frozen at boot values. Refresh
-        # HERE on the serving loop and move the poller onto this loop BEFORE sizing the
-        # worker pool (workers are one per discovered slot).
-        # (2026-12 fast-boot) reuse_boot=True consumes start_all()'s stored verdicts
-        # instead of paying a SECOND full fleet round-trip: the boot httpx pool died
-        # with its temporary loop, so dead endpoints would each cost their connect
-        # timeout AGAIN here (~5 s with blackholes). Poller keeps doing real probes.
-        await reg.probe_all(reuse_boot=True)
+        # /health + /props HERE on the serving loop and move the poller onto this loop
+        # BEFORE sizing the worker pool (workers are one per discovered slot).
+        await reg.probe_all()
         reg.log_fleet_table(reg.registry_title() + " (serving loop)")
         reg.start_health_poller(interval_sec=HEALTH_CHECK_INTERVAL_SEC)
 
@@ -278,7 +294,7 @@ class CoolemsServerProvider(BaseProvider):
         from .fleet_status import get_hub
         reg.add_health_change_listener(lambda snapshot: get_hub().broadcast(self, snapshot))
 
-        pool = WorkerPool(reg, queue, self)
+        pool = WorkerPool(reg, queue)
         pool.start()
         set_worker_pool(pool)
         self._worker_pool = pool
@@ -339,11 +355,24 @@ class CoolemsServerProvider(BaseProvider):
             )
             logger.info("[SERVER] Direct WebSocket server task started")
 
-        # 2. Fail fast when no WebSocket mode was selected; otherwise wait until an
-        #    ACTIVE server task terminates (stop_all_servers() cancels them at shutdown).
+        # 2. Await both tasks forever (until cancelled by stop_all_servers)
+        # L5 fix: the inactive mode gets an explicit, named sentinel task instead of
+        # anonymous asyncio.sleep(float('inf')) coroutines — it is tracked on self and
+        # cancelled explicitly in stop_all_servers() rather than only GC'd on cancel.
         if not self._direct_ws_task and not self._relay_brain_task:
             raise RuntimeError("start_all_servers(): no WebSocket mode selected")
 
+        if self._idle_sentinel_task and not self._idle_sentinel_task.done():
+            self._idle_sentinel_task.cancel()  # defensive: re-entry safety
+        self._idle_sentinel_task = asyncio.create_task(
+            asyncio.sleep(float('inf')), name="coolems-idle-sentinel"
+        )
+
+        # 2b. Await until an ACTIVE server task terminates (FIRST_COMPLETED).
+        #     (2026-10-11 fix) The idle sentinel must NOT be awaited: if the real
+        #     task dies (TLS init failure, port in use), gather() on
+        #     (real_task, infinite_sentinel) would hang forever with no listener.
+        #     asyncio.wait() over only the active tasks fails fast instead.
         active_tasks = [t for t in (self._direct_ws_task, self._relay_brain_task) if t is not None]
 
         try:
@@ -391,6 +420,10 @@ class CoolemsServerProvider(BaseProvider):
             tasks_to_cancel.append(self._direct_ws_task)
         if self._relay_brain_task and not self._relay_brain_task.done():
             tasks_to_cancel.append(self._relay_brain_task)
+        # L5 fix: cancel the idle sentinel explicitly (it is a real Task now,
+        # not an anonymous coroutine abandoned to GC).
+        if self._idle_sentinel_task and not self._idle_sentinel_task.done():
+            tasks_to_cancel.append(self._idle_sentinel_task)
 
         for task in tasks_to_cancel:
             logger.info(f"[SERVER] Cancelling task: {task.get_name()}")

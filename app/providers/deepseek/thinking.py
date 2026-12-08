@@ -1,11 +1,17 @@
-"""DeepSeek thinking policy - thin re-export over the per-generation modules in thinking_effort/.
+"""DeepSeek thinking policy - the hosted API's own vocabulary, from /models metadata.
 
-The actual mechanisms live in ONE file per generation under deepseek/thinking_effort/
-(v3.py for V3-era models, v4.py for deepseek-v4-pro / deepseek-flash), so generations
-never get merged into one default and a new generation is added by adding ONE module
-there. This shim keeps the historical import paths working: DeepSeekThinkingPolicy,
-DEEPSEEK_EFFORTS and thinking_body keep their names; detect(model_id) routes each model
-to its generation builder, falling back to the generic V3 shape when nothing matches.
+DeepSeek exposes reasoning as two body fields, not chat_template_kwargs:
+  thinking: {"type": "enabled" | "disabled"}
+  reasoning_effort: one of the model's effort levels from /models
+  (deepseek-flash / deepseek-v4-pro report ["low","high","max"], default "high")
+
+So the canonical UI levels map onto DeepSeek's spellings here:
+  none   -> thinking:disabled (no effort key)
+  low    -> low
+  medium -> high
+  high   -> max
+The UI still sees the canonical levels through ThinkingPolicy.describe(), so the picker
+needs no change; only the wire shape differs.
 """
 
 from __future__ import annotations
@@ -13,23 +19,27 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence
 
 from ..llama.thinking import ThinkingPolicy, normalize_mode
-from .thinking_effort import DEEPSEEK_EFFORTS, detect
-from .thinking_effort.v3 import _LEVEL_TO_EFFORT as DS_LEVEL_MAP
+
+# DeepSeek's effort levels, cheapest first.
+DEEPSEEK_EFFORTS = ("low", "high", "max")
+
+# Canonical level -> DeepSeek effort spelling.
+_LEVEL_TO_EFFORT = {"low": "low", "medium": "high", "high": "max"}
 
 
 class DeepSeekThinkingPolicy(ThinkingPolicy):
-    """Thinking capability of one DeepSeek model, built through its generation module.
+    """Thinking capability of one DeepSeek model, read from its /models entry.
 
     toggle=True because thinking.type is a real switch; efforts come from the model's
     effort.supported_levels. No token-budget knob exists, so budget stays False.
     """
 
     def map(self, mode: str) -> Optional[str]:
-        """This generation's spelling for a canonical level, or None when it has none."""
+        """DeepSeek's spelling for a canonical level, or None when it has none."""
         mode = self.normalize(mode)
         if not mode or mode == "none":
             return None
-        wanted = DS_LEVEL_MAP.get(mode)  # shared identity-ish maps across generations today
+        wanted = _LEVEL_TO_EFFORT.get(mode)
         if wanted and wanted in self.efforts:
             return wanted
         if not self.efforts:
@@ -49,18 +59,23 @@ class DeepSeekThinkingPolicy(ThinkingPolicy):
         return normalize_mode(mode)
 
     @classmethod
-    def from_model(cls, meta: dict, override: Optional[dict] = None,
-                   model_id: str = "") -> "DeepSeekThinkingPolicy":
+    def from_model(cls, meta: dict, override: Optional[dict] = None) -> "DeepSeekThinkingPolicy":
         """Build from one /models entry ({effort: {supported_levels, default_level}}).
 
-        The generation module (detected from model_id) owns the build; no match means
-        the generic V3-era builder. No effort block means the model says nothing about
-        reasoning: still toggle-capable, but no effort levels are sent.
+        No effort block means the model says nothing about reasoning: still toggle-capable
+        (thinking.type is documented on the API), but no effort levels are sent.
         """
-        builder = detect(model_id) or _v3().build
-        policy = builder(meta, override)
-        return cls(toggle=policy.toggle, efforts=policy.efforts, default=policy.default,
-                   budget=False, source=policy.source, hint=policy.hint)
+        effort = (meta or {}).get("effort") or {}
+        supported = [str(e).strip().lower() for e in (effort.get("supported_levels") or [])
+                     if str(e).strip()]
+        ordered = [e for e in DEEPSEEK_EFFORTS if e in supported]
+        ordered += [e for e in supported if e not in ordered]
+        default = str(effort.get("default_level") or "").strip().lower()
+        hint = "" if ordered else ("this model reports no effort levels - only "
+                                   "thinking.type is sent")
+        policy = cls(toggle=True, efforts=ordered, default=default, budget=False,
+                     source="deepseek", hint=hint)
+        return cls.from_override(override, policy) if override else policy
 
     def levels(self) -> List[str]:
         """Canonical levels to offer: none + every level this model can be told."""
@@ -95,22 +110,21 @@ class DeepSeekThinkingPolicy(ThinkingPolicy):
 def thinking_body(policy: ThinkingPolicy, mode: str) -> Dict:
     """The DeepSeek body keys for one canonical level; {} sends no thinking keys.
 
-    Routed through the generation module that owns this policy's source ('deepseek-v4'
-    vs 'deepseek-v3'); an unknown source keeps the V3-era shape.
+    No level means the model keeps its own default (V4 models default to thinking on with
+    effort 'high'), which is exactly what an un-set picker should do.
     """
-    if getattr(policy, "source", "") == "deepseek-v4":
-        from .thinking_effort.v4 import thinking_body as v4_body
-        return v4_body(policy, mode)
-    from .thinking_effort.v3 import thinking_body as v3_body
-    return v3_body(policy, mode)
+    mode = getattr(policy, "normalize", lambda m: m)(mode) if hasattr(policy, "normalize") else mode
+    if not mode:
+        return {}
+    if mode == "none":
+        return {"thinking": {"type": "disabled"}} if policy.toggle else {}
+    body: Dict = {"thinking": {"type": "enabled"}} if policy.toggle else {}
+    effort = policy.map(mode)
+    if effort:
+        body["reasoning_effort"] = effort
+    return body
 
 
 def effort_levels(policy: ThinkingPolicy) -> Sequence[str]:
     """The model's own effort spellings (for logs)."""
     return tuple(policy.efforts)
-
-
-def _v3():
-    """Lazy import of the V3-era generation module (used when nothing matches)."""
-    from . import thinking_effort
-    return thinking_effort._load("v3")

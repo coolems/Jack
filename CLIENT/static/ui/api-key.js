@@ -624,32 +624,21 @@ async function saveConnectionMode() {
     };
 })();
 
-// ===== WEBSOCKET AUTH FRAME (2026-10-05 M3 hardening) =====
-
-/**
- * SECURITY: the API key / email NEVER travel in the WebSocket handshake URL any more
- * (?api_key=&email= leaked into proxy logs, browser history and uvicorn access traces -
- * same class as the HTTP ?api_key= removed on 2026-10-05). Every /ws/chat/... socket now
- * authenticates by sending {"type":"auth","key":...,"email":...} as its FIRST message
- * right after open; the CLIENT backend validates that frame and closes with
- * 4001/4003 (+ reason text) when it is missing or wrong.
- */
-function getWsAuthFrame() {
-    return JSON.stringify({
-        type: 'auth',
-        key: getStoredApiKey(),
-        email: getStoredEmail()
-    });
-}
-
 // ===== INJECT API KEY INTO WEBSOCKET URL =====
 
 function getWebSocketUrlWithKey(path) {
-    // No credentials in the URL - see getWsAuthFrame() above. Kept as a thin wrapper so
-    // every existing call site (chat pool, reconnects, legacy COOLEMS.ws users) works
-    // unchanged while the auth moved into the first frame.
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return protocol + '//' + window.location.host + path;
+    const key = getStoredApiKey();
+    const email = getStoredEmail();
+    const separator = path.includes('?') ? '&' : '?';
+    let url = protocol + '//' + window.location.host + path;
+    if (key) {
+        url = url + separator + 'api_key=' + encodeURIComponent(key);
+        if (email) {
+            url = url + '&email=' + encodeURIComponent(email);
+        }
+    }
+    return url;
 }
 
 // ===== INIT ON DOM LOAD =====

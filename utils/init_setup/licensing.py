@@ -5,7 +5,8 @@ Asks private or company and writes the answer to <SERVER ROOT>/config/license_st
 server then checks coolems.com itself and feeds each CLIENT a slim {use, company, email,
 private_licensed} payload; the CLIENT badge only displays what it was fed.
 
-- private  -> no questions asked; recorded offline by default.
+- private  -> optional e-mail. With one, the server asks coolems.com to send a one-time
+  confirmation link; without one, everything stays offline.
 - company  -> prints and opens a pre-filled license-request e-mail; the server fetches
   the confirmation from coolems.com and caches it in the same file.
 
@@ -15,6 +16,7 @@ directly instead of importing app/license_server.py; the schema matches its defa
 
 import json
 import os
+import re as _re
 import sys
 from datetime import datetime, timezone
 
@@ -165,16 +167,26 @@ def run_licensing_step() -> dict:
     if choice == "private":
         print()
         info("Private License — including commercial use as an individual.")
-        info("No questions asked - recorded fully offline (nothing collected).")
+        info("Enter your e-mail so we can confirm it (one-time link, sent by coolems.com).")
+        email = ""
+        while True:
+            raw_email = ask("Your e-mail (will be used for license confirmation)", default="").strip().lower()
+            if not raw_email or _re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", raw_email):
+                email = raw_email
+                break
+            warn("That does not look like a valid e-mail — try again")
 
-        state.update({"choice": "private", "company": "", "email": ""})
+        state.update({"choice": "private", "company": "", "email": email})
         saved = save_state(state)
         if saved:
             ok("Recorded: PRIVATE USE.")
             info(f"Written to {STATE_FILE} — the server will send 'PRIVATE USE' to all clients.")
+        if email:
+            info("The SERVER will ask coolems.com to e-mail you a one-time confirmation link;")
+            info("click it once and your address is registered in private_license.json.")
         else:
-            warn("License state could not be persisted - the server falls back to its own defaults.")
-        return {"choice": "private", "email": ""}
+            ok("No e-mail — running fully offline, nothing collected. Done.")
+        return {"choice": "private", "email": email}
 
     # ---- COMPANY ---------------------------------------------------------------
     print()

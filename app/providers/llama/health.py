@@ -173,15 +173,11 @@ class HealthChecker:
             """
             disk_models = await asyncio.to_thread(self._get_disk_models)
 
-            # Also check what's currently loaded (async pooled client - no loop freeze).
-            # Bounded timeout (2026-12-08 auth-cost fix): a DOWN node used to make every
-            # catalog build wait the pool default (~30 s read); with the fleet poller
-            # invalidating the cache each heartbeat that stalled every WS auth handshake.
+            # Also check what's currently loaded (async pooled client - no loop freeze)
             loaded_ids_normalized = set()
             try:
                 client = await get_async_client()
-                resp = await client.get(f"{self._api_url}/v1/models",
-                                        headers=self._headers, timeout=3.0)
+                resp = await client.get(f"{self._api_url}/v1/models", headers=self._headers)
                 models_data = resp.json().get("data", [])
                 for m in models_data:
                     raw_id = m.get("id", "")

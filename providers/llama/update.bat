@@ -3,14 +3,15 @@ setlocal EnableExtensions EnableDelayedExpansion
 title llama.cpp updater
 
 rem ===========================================================================
-rem  update.bat - puts a newer llama.cpp build into code\ (this folder's child).
-rem     1  read the build installed in code\
+rem  update.bat - puts a newer llama.cpp build into this folder.
+rem     1  read the build installed here
 rem     2  ask github.com/ggml-org/llama.cpp for its newest build
 rem     3  tell you: nothing newer = stop, newer = ask
 rem     4  download the release zip, curl shows its own progress bar
 rem     5  unpack it to .temp\update\extract and check it holds llama-server.exe
-rem     6  delete everything in code\ except cublas*/cudart* (those are NOT in
-rem        the zip), then copy the new files in
+rem     6  delete everything here except this updater, models\, the .md notes,
+rem        .llama_build and cublas*/cudart* (those are NOT in the zip), then
+rem        copy the new files in
 rem     7  run the new llama-server.exe and report success
 rem
 rem  Usage:  update.bat            check, ask, install
@@ -19,9 +20,9 @@ rem          update.bat yes        no question
 rem          update.bat nightly    newest nightly build instead of the build the
 rem                                newest numbered release (vX.Y.Z) points at
 rem ===========================================================================
-set "PARENT=%~dp0"
-set "ROOT=%PARENT%code\"
-set "WORK=%PARENT%.temp\update"
+set "ROOT=%~dp0"
+set "SELF=%ROOT:~0,-1%"
+set "WORK=%ROOT%.temp\update"
 set "PS=powershell -NoProfile -ExecutionPolicy Bypass -Command"
 set "GH=https://api.github.com/repos/ggml-org/llama.cpp"
 set "AUTO="
@@ -37,8 +38,7 @@ goto :args
 :args_done
 
 if not exist "%ROOT%llama-server.exe" (
-    echo  [X] No llama-server.exe in "%ROOT%" - run ZZZ_LLAMA_UPDATE.bat or
-    echo      ZZZ_initial_init.bat first, then use this file.
+    echo  [X] No llama-server.exe in "%SELF%" - not a llama.cpp folder.
     pause
     exit /b 2
 )
@@ -49,8 +49,8 @@ set "CUDAV=cuda-12.4"
 if exist "%ROOT%cublas64_13.dll" set "CUDAV=cuda-13.5"
 if not exist "%ROOT%ggml-cuda.dll" set "CUDAV=cpu"
 
-rem ---- 1  the build installed in code\ -----------------------------------------
-echo  [1/7] build installed in code\ ...
+rem ---- 1  the build installed here -----------------------------------------
+echo  [1/7] build installed here ...
 %PS% "$o=(& '%ROOT%llama-server.exe' --version 2>&1 | Out-String); $b=''; $v=''; if($o -match 'build\s+(\d+)'){ $b=$Matches[1] }; if($o -match 'version:\s*(\S+)'){ $v=$Matches[1] }; if(-not $b -and (Test-Path '%ROOT%.llama_build')){ if((Get-Content '%ROOT%.llama_build' -TotalCount 1) -match '(\d+)'){ $b=$Matches[1] } }; Set-Content -LiteralPath '%WORK%\local.txt' -Value @(('LBUILD='+$b),('LVERSION='+$v)) -Encoding ASCII" >"%WORK%\detect.log" 2>&1
 call :getval local.txt LBUILD
 set "LBUILD=%RET%"
@@ -129,7 +129,7 @@ if not defined AURL (
 rem ---- 3  tell you -------------------------------------------------------
 echo.
 echo  ==================================================================
-echo    installed         b%LBUILD%   ^(in code\^)
+echo    installed         b%LBUILD%
 if defined SVER echo    newest release    %SVER%
 echo    newest nightly    b%MAXB%   %MAXD%
 if defined NOTE echo    note              %NOTE%
@@ -148,7 +148,7 @@ if defined CHECKONLY (
     exit /b 0
 )
 if defined AUTO goto :confirmed
-choice /c yn /n /m "    Install b%TB% into code\, replacing b%LBUILD%?  [Y]es / [N]o "
+choice /c yn /n /m "    Install b%TB% here, replacing b%LBUILD%?  [Y]es / [N]o "
 if errorlevel 2 goto :declined
 :confirmed
 %PS% "try{ $f=[System.IO.File]::Open('%ROOT%llama.dll','Open','ReadWrite','None'); $f.Close(); exit 0 }catch{ exit 1 }" >nul 2>&1
@@ -190,18 +190,24 @@ echo         it carries llama-server.exe - safe to replace the old build
 
 rem ---- 6  replace -------------------------------------------------------
 echo.
-echo  [6/7] deleting the old build in code\, then copying the new one in
-for %%f in ("%ROOT%*") do (
+echo  [6/7] deleting the old build here, then copying the new one in
+for /d %%d in ("%SELF%\*") do (
+    if /i not "%%~nxd"=="models" if /i not "%%~nxd"==".temp" rmdir /s /q "%%d"
+)
+for %%f in ("%SELF%\*") do (
     set "FN=%%~nxf"
     set "KEEP="
-    if /i "!FN:~-4!"==".dll" if /i "!FN:~0,6!"=="cublas" set "KEEP=1"
-    if /i "!FN:~-4!"==".dll" if /i "!FN:~0,6!"=="cudart" set "KEEP=1"
+    if /i "!FN!"=="update.bat" set "KEEP=1"
+    if /i "!FN!"==".llama_build" set "KEEP=1"
+    if /i "!FN:~-3!"==".md" set "KEEP=1"
+    if /i "!FN:~0,6!"=="cublas" set "KEEP=1"
+    if /i "!FN:~0,6!"=="cudart" set "KEEP=1"
     if not defined KEEP del /f /q "%%f" >nul 2>nul
 )
-echo         kept: cublas*/cudart* ^(not shipped in the zip^)
-robocopy "!SRC!" "%ROOT%" /E /LEV:1 /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
+echo         kept: update.bat  models\  *.md  .llama_build  cublas*/cudart*
+robocopy "!SRC!" "%SELF%" /E /LEV:1 /NFL /NDL /NJH /NJS /R:1 /W:1 >nul
 if errorlevel 8 goto :install_failed
-echo         new files copied into code\
+echo         new files copied in
 
 rem ---- 7  verify --------------------------------------------------------
 echo.
@@ -292,14 +298,14 @@ exit /b 8
 
 :installed_unverified
 echo  [!] Files are in place but llama-server.exe does not answer --version.
-echo      Check by hand:  code\llama-server.exe --version
+echo      Check by hand:  llama-server.exe --version
 pause
 endlocal
 exit /b 9
 
 :version_mismatch
 echo  [!] Files are in place but llama-server.exe reports b%NEWOK%, not b%TB%.
-echo      Check by hand:  code\llama-server.exe --version
+echo      Check by hand:  llama-server.exe --version
 pause
 endlocal
 exit /b 9

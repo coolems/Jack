@@ -720,11 +720,6 @@ class LlmBackendRegistry:
         # fired when a backend flips healthy/unhealthy and on each poller heartbeat.
         # The WS layer subscribes here to push live 'fleet_status' frames to clients.
         self._health_change_cbs: list = []
-        # (2026-12 fast-boot) Boot-loop verdict cache: key -> (monotonic time, healthy).
-        # start_all() fills it; probe_all(reuse_boot=True) consumes it at the serving-loop
-        # hand-off instead of paying a SECOND full fleet round-trip (~5 s with blackhole
-        # endpoints whose connect timeout cannot be reused across event loops).
-        self._boot_verdicts: dict[tuple, tuple[float, bool]] = {}
         # de-dup by key (loader already dedupes; defensive for direct construction)
         seen = set()
         self.backends: dict[tuple, LlmBackend] = {}
@@ -1024,91 +1019,47 @@ class LlmBackendRegistry:
             logger.debug("[REGISTRY] probe error for %s: %s", backend.label, e)
             return False
 
-    async def _start_one(self, backend: LlmBackend) -> bool:
-        """ensure_started() that NEVER raises - safe inside asyncio.gather."""
-        try:
-            return await backend.ensure_started()
-        except Exception as e:  # pragma: no cover - defensive
-            logger.warning("[REGISTRY] start/attach error for %s: %s", backend.label, e)
-            return False
-
-    BOOT_VERDICT_TTL_SEC: float = 60.0
-
-    async def probe_all(self, reuse_boot: bool = False) -> list[tuple[LlmBackend, bool]]:
+    async def probe_all(self) -> list[tuple[LlmBackend, bool]]:
         """Probe every routable backend + every hosted endpoint, IN PARALLEL.
 
-        N down nodes would otherwise cost 5 s each (connect timeout) before the
+        A of down nodes would otherwise cost 5 s each (connect timeout) before the
         server can accept its first client. Hosted endpoints are probed (GET /models)
         and their per-model children are (re)built from the answer afterwards.
-
-        ``reuse_boot=True`` (serving-loop hand-off only): targets whose boot verdict is
-        younger than BOOT_VERDICT_TTL_SEC skip the network probe entirely - DOWN nodes
-        included, which no timestamp check could ever cover. Boot ran on a temporary
-        asyncio.run() loop whose httpx pool died with it, so a re-probe on the serving
-        loop pays every dead endpoint's connect timeout AGAIN; reusing the stored
-        verdict removes that whole second round (~5 s with blackhole endpoints).
-        The periodic poller always calls with False and does real probes.
-
-        Skipped targets keep their boot verdict in the result list (no network call);
-        probed targets get the fresh answer. Health flags/events are untouched either way.
         """
         targets = [e for e in self.endpoints.values()] + [
             b for b in self.backends.values() if b.parent is None
         ]
-        results: list[tuple[LlmBackend, bool]] = []
-        probes = []
-        now_mono = time.monotonic()
-        for b in targets:
-            cached = self._boot_verdicts.get(b.key) if reuse_boot else None
-            if cached is not None and (now_mono - cached[0]) < self.BOOT_VERDICT_TTL_SEC:
-                logger.debug("[REGISTRY] %s reuses boot-loop verdict (%.1fs old)",
-                             b.label, now_mono - cached[0])
-                results.append((b, cached[1]))
-            else:
-                probes.append((b, self._probe_one(b)))
-        probed = await asyncio.gather(*(coro for _, coro in probes))
-        results.extend((b, ok) for (b, _), ok in zip(probes, probed))
-        # Verdicts are spent once the hand-off probe completes; steady-state polling
-        # must never trust them again.
-        self._boot_verdicts.clear()
+        results = await asyncio.gather(*(self._probe_one(b) for b in targets))
         if self.endpoints:
             self.sync_hosted_models()
         self._remember_models()
         # Heartbeat: push a fresh fleet snapshot even when nothing flipped (keeps an open
         # outage dialog's slot counts / busy state current between transitions).
         self.fire_health_change()
-        return results
+        return list(zip(targets, results))
 
     def log_fleet_table(self, title: str = "LLAMA FLEET") -> None:
-        """Log the startup/refresh table as ONE aggregated line per state group.
-
-        (2026-12 fast-boot) Logging ~110 rows individually cost ~5.5 s of synchronous
-        file I/O PER TABLE PRINT - twice at boot. One grouped summary keeps every node
-        visible (name/state/slots/model) in a single logger.info call; DEBUG still gets
-        the full per-row dump for operators who need it.
-        """
+        """Log the startup/refresh table (model, slots, ctx/slot, build)."""
         rows = self.snapshot()
-        ready = [r for r in rows if r["healthy"]]
-        down = [r for r in rows if not r["healthy"]]
-
-        def _fmt(r: dict) -> str:
-            slots = f"{r['slots']}/{r['reported_slots'] or r['configured'] or '?'}"
-            ctx = r["ctx_per_slot"] if r["ctx_per_slot"] else "?"
-            err = ""
-            if not r["healthy"]:
-                err = f" err={r['error'][:40]}" if r["error"] else ""
-            return (f"{r['name']}({r['host']}:{r['port']}) {slots} slots ctx/{ctx} "
-                    f"{r['model'] or '(unknown model)'}{err}")
-
         logger.info("=" * 78)
         logger.info("%s (%d node(s), %d healthy slot(s) total):",
                     title, len(rows), self.total_slots())
-        if ready:
-            logger.info("  READY  x%d | %s", len(ready), "; ".join(map(_fmt, ready)))
-        if down:
-            logger.info("  DOWN   x%d | %s", len(down), "; ".join(map(_fmt, down)))
         for r in rows:
-            logger.debug("[FLEET] %s | %s", "READY" if r["healthy"] else "DOWN ", _fmt(r))
+            if r["healthy"]:
+                state = "READY "
+            elif r["healthy"] is False:
+                state = "DOWN  "
+            else:
+                state = "?     "
+            ctx = f"{r['ctx_per_slot']}" if r["ctx_per_slot"] else "?"
+            slots = f"{r['slots']}/{r['reported_slots'] or r['configured'] or '?'}"
+            logger.info(
+                "  %-12s %-21s %s slots %-7s ctx/slot %-7s %-28s %s%s",
+                r["name"], f"{r['host']}:{r['port']}", state, slots, ctx,
+                (r["model"] or "(unknown model)"), (r["build"] or ""),
+                f"  busy={r['busy']}" if r["healthy"] else
+                (f"  err={r['error'][:60]}" if r["error"] else ""),
+            )
         logger.info("=" * 78)
 
     def _kinds(self) -> set[str]:
@@ -1170,23 +1121,17 @@ class LlmBackendRegistry:
         Returns True when at least one backend is healthy (the SERVER can serve).
         """
         results = []
-        # (2026-12 fast-boot) PARALLEL start/attach: every endpoint AND standalone backend
-        # probe runs concurrently - N down nodes used to cost their connect timeouts one by
-        # one (~5 s each, sequential) before the SERVER could accept its first client.
-        targets = list(self.endpoints.values()) + [
-            b for b in self.backends.values() if b.parent is None
-        ]
-        oks = await asyncio.gather(*(self._start_one(b) for b in targets))
-        results = list(zip(targets, oks))
-        # Hosted model children are expanded AFTER the endpoints answered.
+        for e in self.endpoints.values():
+            ok = await e.ensure_started()
+            results.append((e, ok))
         if self.endpoints:
             self.sync_hosted_models()
 
-        # Remember every boot verdict so the serving-loop hand-off can reuse them
-        # instead of paying a second full fleet round-trip on its own fresh loop.
-        now_mono = time.monotonic()
-        for b, ok in results:
-            self._boot_verdicts[b.key] = (now_mono, bool(ok))
+        for b in self.backends.values():
+            if b.parent is not None:
+                continue   # its endpoint already probed it
+            ok = await b.ensure_started()
+            results.append((b, ok))
 
         self.log_fleet_table(self.registry_title())
 
@@ -1240,18 +1185,13 @@ class LlmBackendRegistry:
             return task  # already polling on this loop
         if task is not None and not task.done():
             logger.info("[REGISTRY] Replacing health poller bound to a different event loop")
-            task.cancel()   # fire-and-forget; _poll_loop returns quietly on cancellation
+            task.cancel()
 
         async def _poll_loop():
             while True:
-                try:
-                    await asyncio.sleep(interval_sec)
-                    if self._poller_task is not asyncio.current_task():
-                        return  # replaced/stopped: never probe on a stale binding
-                    # Parallel probes: one dead/slow node must not delay the others.
-                    await self.probe_all()
-                except asyncio.CancelledError:
-                    return      # expected shutdown/replacement path
+                await asyncio.sleep(interval_sec)
+                # Parallel probes: one dead/slow node must not delay the others.
+                await self.probe_all()
 
         self._poller_task = asyncio.create_task(_poll_loop(), name="llama-registry-health-poller")
         logger.info("[REGISTRY] Health poller started (every %ds)", interval_sec)
@@ -1260,8 +1200,7 @@ class LlmBackendRegistry:
     def stop_health_poller(self) -> None:
         task = getattr(self, "_poller_task", None)
         if task is not None and not task.done():
-            task.cancel()   # _poll_loop swallows CancelledError - no retrieval warning
-        self._poller_task = None
+            task.cancel()
 
     # --- health-change listeners (2026-11 strata outage) --------------------------
 

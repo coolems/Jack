@@ -13,7 +13,6 @@ Log Files (rotating, 10 MB max x 3 backups each):
     logs/coolems.log - passes the ACTIVE MODE filter (base/mid hide most INFO noise)
     logs/errors.log  - ERROR+ only, always active regardless of mode
 
-Every handler also carries SensitiveLogFilter redaction (keys/tokens/emails never reach disk).
 Child COOLEMS.* loggers inherit levels by propagation; setting COOLEMS to DEBUG
 makes the whole subtree verbose with no per-module plumbing.
 """
@@ -116,85 +115,6 @@ class ModeFilter(logging.Filter):
         return any(kw in low for kw in _LIFECYCLE_KEYWORDS)
 
 
-def key_fingerprint(api_key: str) -> str:
-    """Stable sha256 prefix identifying a key WITHOUT revealing any part of it.
-
-    H1 hardening (2026-11-16): server log lines used to embed raw slices like
-    ``key={api_key[:8]}...`` -- an 8-char slice of a long-lived credential plus
-    its position is exactly what a redaction regex cannot catch (no param name
-    to anchor on), and 'mid'/'full' modes write those lines straight to disk.
-    A hash prefix keeps the operational value (two DIFFERENT keys are still
-    told apart, same key correlates across lines) while leaking nothing usable.
-    Same style as CLIENT/app/providers/bootstrap.py.
-    """
-    import hashlib
-    return hashlib.sha256((api_key or "").encode()).hexdigest()[:12]
-
-
-class SensitiveLogFilter(logging.Filter):
-    """Redact sensitive data from log records before any handler writes them.
-
-    SERVER-side port of CLIENT/entry/sensitive_filter.py::SensitiveLogFilter
-    (H1 hardening, 2026-11-16): the CLIENT attached this filter to every handler
-    since 2026-10-01, but the SERVER never did -- so websockets/uvicorn frame dumps
-    propagating to the root logger could land RAW in coolems.log/errors.log
-    (auth handshakes carry the full API key; chat content rides along). The
-    third-party pins below keep those dumps at INFO by default; this filter is the
-    defense-in-depth layer if they ever surface again (verbose mode, new transport).
-    Runs BEFORE formatting: record.getMessage() is formatted early so even bare-value
-    secrets ('logger.info("key=%s", KEY)' - no param name for a regex to anchor on)
-    get redacted from whatever actually reaches disk.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        msg = getattr(record, "msg", None)
-        if isinstance(msg, str):
-            try:
-                formatted = record.getMessage()
-            except Exception:
-                formatted = None
-            if isinstance(formatted, str):
-                redacted = _redact_sensitive_text(formatted)
-                if redacted != formatted:
-                    record.msg = redacted
-                    record.args = None  # baked into msg; Formatter uses it directly
-            return True
-        # Fallback: redact pre-format fields (bare-string args shapes).
-        args = getattr(record, "args", None)
-        if isinstance(args, str):
-            record.args = _redact_sensitive_text(args)
-        elif isinstance(args, (tuple, list)):
-            record.args = tuple(
-                _redact_sensitive_text(a) if isinstance(a, str) else a
-                for a in args
-            )
-        return True
-
-
-def _redact_sensitive_text(text: str) -> str:
-    """Replace every secret-shaped pattern in *text* with [REDACTED].
-
-    Covers URL-parameter form (api_key=..., token=..., Authorization: Bearer ...)
-    AND JSON form ("api_key": "...") - the latter because WS auth frames are logged
-    verbatim when library debug output surfaces. Mirrors the CLIENT ruleset minus
-    the email rule (the SERVER's own audit lines legitimately mention emails).
-    """
-    text = re.sub(r'(?i)api_key=(?:%[0-9a-fA-F]{2}|[A-Za-z0-9_\-.])+(?:={0,2})?', 'api_key=[REDACTED]', text)
-    text = re.sub(r'(?i)(?:[a-zA-Z_\-]|%[0-9a-fA-F]{2})+key=(?:%[0-9a-fA-F]{2}|[A-Za-z0-9_\-.])+(?:={0,2})?', '[REDACTED_PARAM]=[REDACTED]', text)
-    text = re.sub(r'(?i)access_token=[A-Za-z0-9_\-.]+(?:={0,2})?', 'access_token=[REDACTED]', text)
-    text = re.sub(r'(?i)(?<!access_)token=[A-Za-z0-9_\-.]+(?:={0,2})?', 'token=[REDACTED]', text)
-    text = re.sub(r'(?i)secret=[A-Za-z0-9_\-.]+(?:={0,2})?', 'secret=[REDACTED]', text)
-    text = re.sub(r'(?i)bearer=[A-Za-z0-9_\-.]+(?:={0,2})?', 'bearer=[REDACTED]', text)
-    text = re.sub(r'(?i)Authorization:\s*Bearer\s+[A-Za-z0-9_\-.]+(?:={0,2})?', 'Authorization: Bearer [REDACTED]', text)
-    # JSON object form
-    text = re.sub(r'(?i)("(?:api_?key|apikey)"\s*:\s*)"(?:[^"\\]|\\.)*"', r'\1"[REDACTED]"', text)
-    text = re.sub(r'(?i)("(?:access_?token|refresh_?token|id_?token)"\s*:\s*)"(?:[^"\\]|\\.)*"', r'\1"[REDACTED]"', text)
-    text = re.sub(r'(?i)("token"\s*:\s*)"(?:[^"\\]|\\.)*"', r'\1"[REDACTED]"', text)
-    text = re.sub(r'(?i)("[a-z_]*secret[a-z_]*"\s*:\s*)"(?:[^"\\]|\\.)*"', r'\1"[REDACTED]"', text)
-    text = re.sub(r'(?i)("(?:authorization|auth)"\s*:\s*)"Bearer\s+[A-Za-z0-9._\-]+"', r'\1"Bearer [REDACTED]"', text)
-    return text
-
-
 def _resolve_mode(explicit: str | None = None) -> str:
     """Pick the active log mode: argument > env var > CLI arg > config.LOG_MODE > default."""
     candidate = (explicit or "").strip().lower()
@@ -224,9 +144,8 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     """Configure logging for COOLEMS SERVER. Returns the main COOLEMS logger.
 
     Sets up rotating file handlers (coolems.log filtered by the active MODE, errors.log
-    ERROR+ always), ONE colored console handler on the main COOLEMS logger, SensitiveLogFilter
-    redaction on every handler, and pins the chatty third-party library loggers so their
-    internals never flood our files.
+    ERROR+ always), ONE colored console handler on the main COOLEMS logger, and pins the
+    chatty third-party library loggers so their internals never flood our files.
     """
     log_mode = _resolve_mode(mode)
     os.makedirs(_LOGS_DIR, exist_ok=True)
@@ -260,15 +179,6 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     errors_handler.setFormatter(logging.Formatter(log_format))
     errors_handler.setLevel(logging.ERROR)
 
-    # --- Sensitive-data redaction on FILE + CONSOLE handlers (H1 hardening, 2026-11-16) ---
-    # Mirrors CLIENT/app/logging_config.py: uvicorn/websockets records PROPAGATE up to the
-    # root logger and were written RAW into coolems.log/errors.log -- including auth-frame
-    # dumps carrying full API keys. The INFO pins below keep those dumps out by default;
-    # this filter is the defense-in-depth layer for anything that still reaches a handler.
-    redact = SensitiveLogFilter()
-    coolems_handler.addFilter(redact)
-    errors_handler.addFilter(redact)
-
     # Configure root logger with ONLY file handlers (no StreamHandler
     # here to avoid duplicate console output)
     root = logging.getLogger()
@@ -299,8 +209,6 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(ColoredFormatter(log_format))
     console_handler.setLevel(logging.INFO)
-    # Same redaction on the console stream as the files (CLIENT parity).
-    console_handler.addFilter(redact)
     console_handler.addFilter(mode_filter)
     logger.addHandler(console_handler)
 

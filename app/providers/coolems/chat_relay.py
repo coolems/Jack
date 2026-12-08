@@ -1,10 +1,10 @@
 """Chat relay - send a chat request to the local LLM and stream the response back over
 WebSocket.
 
-run_chat_core() is the transport-independent core every chat request runs through: the
-queue worker pool (app/server_queue/worker_pool.py) drives it for both transports.
-Streaming chunks and the final response/token_stats/done/error frames all go through
-the same sink (send_text).
+run_chat_core() is the transport-independent core, shared by the two entry points below
+and by the queue worker pool (app/server_queue/worker_pool.py); relay_chat_websocket /
+relay_chat_websocket_direct are shims over it. Streaming chunks and the final
+response/token_stats/done/error frames all go through the same sink (send_text).
 """
 
 import json
@@ -312,3 +312,73 @@ async def run_chat_core(server_provider, provider, sink, *, model: str, messages
             await _sink_send_frame(sink, {"type": "error", "message": f"LLM request failed on SERVER: {str(e)[:800]}"})
 
     return False
+
+
+# ---------------------------------------------------------------------------
+# Legacy entry points — thin shims over run_chat_core (signatures unchanged)
+# ---------------------------------------------------------------------------
+
+async def relay_chat_websocket_direct(server_provider, msg: dict, ws):
+    """Forward a chat request to the local LLM and relay the answer over Direct WebSocket.
+
+    Filters tools by the user's profile permissions. _server_stop_event from msg (injected by
+    direct_ws.ws_loop) is passed to chat_stream so generation aborts when the client
+    disconnects. Thin shim over run_chat_core().
+    """
+    model = msg.get("model", "")
+    messages = msg.get("messages", [])
+    temperature = msg.get("temperature", LLAMA_SERVER_TEMP)
+    # Verbatim on purpose: a bool or a canonical level
+    # ("none"/"low"/"medium"/"high"). bool() here would erase the user's level.
+    enable_thinking = msg.get("enable_thinking", False)
+    conv_id = msg.get("conv_id", "")
+    tools = _filter_tools_by_profile(server_provider, getattr(ws, "_user_info", None),
+                                     msg.get("tools") if msg.get("tools") else None)
+
+    # Extract server-side stop event (injected by direct_ws.ws_loop before relay)
+    server_stop_event = msg.pop("_server_stop_event", None)
+
+    sink = _make_direct_ws_adapter(ws)
+    local = server_provider._get_local_provider()
+    await run_chat_core(
+        server_provider, local, sink,
+        model=model, messages=messages, temperature=temperature,
+        enable_thinking=enable_thinking, conv_id=conv_id, tools=tools,
+        stop_event=server_stop_event,
+        user_info=getattr(ws, "_user_info", None),
+    )
+
+
+async def relay_chat_websocket(server_provider, msg: dict, ws, user_info=None):
+    """Forward a chat request to the local LLM and relay the answer over the web relay.
+
+    *user_info* is the relayed client's profile: it drives tool-schema filtering and routes
+    every outgoing frame back to that client over the shared brain<->relay socket. None means
+    no extra filtering. _server_stop_event (keyed per relayed client) aborts generation on
+    'stop' or disconnect. Thin shim over run_chat_core().
+    """
+    # Extract server-side stop event (injected by ws_brain_relay per relayed client)
+    server_stop_event = msg.pop("_server_stop_event", None)
+
+    model = msg.get("model", "")
+    messages = msg.get("messages", [])
+    temperature = msg.get("temperature", LLAMA_SERVER_TEMP)
+    # Verbatim: bool or canonical level, never coerced.
+    enable_thinking = msg.get("enable_thinking", False)
+    conv_id = msg.get("conv_id", "")
+    tools = _filter_tools_by_profile(server_provider, user_info,
+                                     msg.get("tools") if msg.get("tools") else None)
+
+    # (2026-09-01 S1 fix / Phase 3) route EVERY outgoing frame back to the requesting
+    # relayed client: the adapter tags each JSON frame with target_client.
+    from .ws_brain_relay import _RelayTargetAdapter
+    sink = _make_relay_ws_adapter(_RelayTargetAdapter(ws, msg.get("_relay_from") or ""))
+
+    local = server_provider._get_local_provider()
+    await run_chat_core(
+        server_provider, local, sink,
+        model=model, messages=messages, temperature=temperature,
+        enable_thinking=enable_thinking, conv_id=conv_id, tools=tools,
+        stop_event=server_stop_event,
+        user_info=user_info,
+    )

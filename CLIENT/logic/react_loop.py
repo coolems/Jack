@@ -19,6 +19,7 @@ ToolCompilationError terminates the loop immediately, without retry.
 
 import json
 import logging
+import re
 import time
 from typing import List, Dict, Any, Optional
 
@@ -28,6 +29,7 @@ from client_config import (
     AGENTIC_TOKEN_WARNING_THRESHOLD,
     AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION,
     AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
+    AGENTIC_REPEAT_CALL_WINDOW,
     AGENTIC_MAX_TOOL_ARGS_CHARS,
     AGENTIC_TRUNCATION_RESUME_THINKING,
     get_context_window,
@@ -57,7 +59,7 @@ from .tool_lock import tool_lock, SCREEN_BROWSER_TOOLS
 # instead of a single percentage line.
 from .context_report import build_budget_report, log_budget
 from .read_tasks import ReadTasks
-from .loop_guard import LoopGuard
+from .repeat_guard import RepeatToolCallGuard
 from .tool_arguments import argument_problem, input_error
 from .tool_markup import (
     parse_markup_tool_calls as _parse_markup_tool_calls,
@@ -422,9 +424,6 @@ async def run_react_loop(
     MAX_MARKUP_RECOVERIES = 3
     markup_injected_names: set = set()
 
-    # LOOP GUARD - one variable; window/hashes/cooldown live inside the class.
-    loop_guard = LoopGuard()
-
     # SERVER-TRUTH TOKEN ANCHOR (OVERHEAD form): after each provider call we remember the
     # REAL prompt_tokens llama.cpp reported for exactly the list we sent, and store it as
     # an OFFSET against our own estimate:
@@ -468,6 +467,11 @@ async def run_react_loop(
 
 
     reads = ReadTasks()
+
+    # REPEAT-TOOL-CALL GUARD (per turn): blocks the endless "same call -> same result ->
+    # same call" loop. When the last N executed calls all match an incoming one exactly,
+    # the duplicate is not executed and a [SYSTEM NOTICE] replaces its history entry.
+    repeat_guard = RepeatToolCallGuard(window=AGENTIC_REPEAT_CALL_WINDOW)
 
     async def run_read(name, arguments):
         result = await tool_executor.execute(tool_name=name, tool_args=arguments,
@@ -1068,6 +1072,9 @@ async def run_react_loop(
                     "content": None,
                     "tool_calls": tool_calls
                 }
+                _reasoning = _extract_reasoning_content(provider_result)
+                if _reasoning:
+                    assistant_msg["reasoning_content"] = _reasoning
                 messages.append(assistant_msg)
 
                 # ---- PRE-FLIGHT PAYLOAD BUDGET ----
@@ -1084,17 +1091,8 @@ async def run_react_loop(
                                     "one generation. Split the payload into smaller calls - e.g. "
                                     "write_file mode='a' repeatedly, or python_exec in chunks.")
                     for tc in tool_calls:
-                        _otc_func = tc.get("function") or {}
-                        _otc_name = _otc_func.get("name", "?")
-                        _otc_args = _otc_func.get("arguments", "{}")
-                        # Loop-guarded like every other result path: an identical oversized
-                        # call repeating gets the stub instead of re-appending the same text.
-                        if loop_guard.check(_otc_name, _otc_args, _skip_reason):
-                            messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
-                                             "content": LoopGuard.STUB})
-                        else:
-                            messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
-                                             "content": _skip_reason})
+                        messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
+                                         "content": _skip_reason})
                     messages.append({"role": "user", "content": (
                         f"[SYSTEM NOTICE] Tool call(s) {_oversized_names} were rejected: their "
                         f"arguments exceed the per-call budget ({AGENTIC_MAX_TOOL_ARGS_CHARS} chars). "
@@ -1104,18 +1102,6 @@ async def run_react_loop(
                         "[AGENTIC] Rejected oversized tool call(s) %s (args > %s chars)",
                         _oversized_names, AGENTIC_MAX_TOOL_ARGS_CHARS,
                     )
-                    # LOOP GUARD STEER for oversized batches too: this branch `continue`s past
-                    # the steer block below, so consume the flag HERE or a model looping purely
-                    # on oversized calls never gets the "you are in a loop" notice.
-                    if loop_guard.suppressed_this_batch:
-                        logger.warning("[AGENTIC.DEBUG] react_loop - LOOP GUARD: duplicate oversized call detected")
-                        messages.append({"role": "user", "content": (
-                            "[SYSTEM NOTICE] Your last tool call used the SAME arguments and returned the "
-                            "SAME result as your previous call(s) - you are in a loop. Repeating that exact "
-                            "call will not help again. Change your approach: use different arguments or a "
-                            "different tool, or finish with 'Agentic AI: TASK DONE'."
-                        )})
-                        loop_guard.suppressed_this_batch = False
                     tool_iteration += 1
                     continue
 
@@ -1144,12 +1130,6 @@ async def run_react_loop(
                             f"[AGENTIC.DEBUG] react_loop - steering pre-empted {_skipped} pending "
                             f"tool call(s) at index {tc_idx}; injected {_steers_applied} steering message(s)"
                         )
-                        # Consume any loop-guard flag BEFORE appending the steer user turn:
-                        # otherwise the LOOP GUARD STEER block below would land its "you are in
-                        # a loop" notice right AFTER the steering message (stale adjacency).
-                        if loop_guard.suppressed_this_batch:
-                            logger.debug("[AGENTIC.DEBUG] react_loop - LOOP GUARD flag consumed by steering pre-emption")
-                            loop_guard.suppressed_this_batch = False
                         break
 
                     # ---- request_tools intercept: grow the schema on demand ----
@@ -1158,16 +1138,11 @@ async def run_react_loop(
                     # re-count its cost so the budget chain matches what is actually sent.
                     _fn = (tc.get("function") or {}).get("name", "") if isinstance(tc, dict) else ""
                     if _fn not in schema:
-                        _unk_content = (f"Not executed: '{_fn}' is not in this turn's schema. "
-                                        "Call request_tools with its exact name (or its category "
-                                        "name from request_tools_categories) to load its full "
-                                        "schema, then re-issue the call.")
-                        # Loop-guarded: a hallucinated name re-issued identically must not
-                        # append the same rejection text forever.
-                        if loop_guard.check(_fn, (tc.get("function") or {}).get("arguments", "{}"), _unk_content):
-                            _unk_content = LoopGuard.STUB
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
-                                         "content": _unk_content})
+                                         "content": (f"Not executed: '{_fn}' is not in this turn's schema. "
+                                                     "Call request_tools with its exact name (or its category "
+                                                     "name from request_tools_categories) to load its full "
+                                                     "schema, then re-issue the call.")})
                         continue
                     if _fn in ("start_background_read", "collect_background_read"):
                         args = tc["function"].get("arguments", {})
@@ -1176,20 +1151,17 @@ async def run_react_loop(
                             content = await reads.handle(_fn, args, schema, run_read)
                         except Exception as exc:
                             content = f"Background read failed: {str(exc)[:500]}"
-                        if not loop_guard.check(_fn, args, content):
-                            messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": content})
-                        else:
-                            messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": LoopGuard.STUB})
+                        messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": content})
                         continue
                     if _fn == "request_tools_categories":
-                        _new_schema = await _handle_request_tools_categories_call(tc, config, messages, loop_guard)
+                        _new_schema = await _handle_request_tools_categories_call(tc, config, messages)
                         if _new_schema is not None:
                             _tools_for_est = _new_schema
                             est_tools_tokens = await _schema_token_cost(config, _new_schema)
                             schema = _schema_by_name(config)
                         continue
                     if _fn == "request_tools":
-                        _new_schema = await _handle_request_tools_call(tc, config, messages, loop_guard)
+                        _new_schema = await _handle_request_tools_call(tc, config, messages)
                         if _new_schema is not None:
                             _tools_for_est = _new_schema
                             est_tools_tokens = await _schema_token_cost(config, _new_schema)
@@ -1200,22 +1172,9 @@ async def run_react_loop(
 
                     await _execute_single_tool_call(
                         tc, tool_executor, config, messages,
-                        conversation_history, loop_guard
+                        conversation_history, repeat_guard
                     )
 
-                # ---- LOOP GUARD STEER ----
-                # A duplicate call+result was suppressed this batch: tell the model it is
-                # looping instead of letting it burn iterations silently. One notice per
-                # burst; fresh progress clears the flag inside the guard.
-                if loop_guard.suppressed_this_batch:
-                    logger.warning("[AGENTIC.DEBUG] react_loop - LOOP GUARD: duplicate tool call/result detected")
-                    messages.append({"role": "user", "content": (
-                        "[SYSTEM NOTICE] Your last tool call used the SAME arguments and returned the "
-                        "SAME result as your previous call(s) - you are in a loop. Repeating that exact "
-                        "call will not help again. Change your approach: use different arguments or a "
-                        "different tool, or finish with 'Agentic AI: TASK DONE'."
-                    )})
-                    loop_guard.suppressed_this_batch = False
 
                 tool_iteration += 1
 
@@ -1546,37 +1505,19 @@ def _mcp_instructions_for_tools(config: Any, tool_names: List[str]) -> str:
         return ""
 
 
-def _append_tool_result(messages: List[Dict], tool_id: str, content: str,
-                        guard: Optional[LoopGuard], name: str, args_raw: object) -> None:
-    """Append ONE role="tool" result, replacing an identical recent repeat with the stub.
-
-    Single choke point for every synthetic/error result text so no channel can re-append
-    the same failure forever. The OpenAI contract is kept valid either way: one tool
-    message per tool_call id; only the CONTENT differs (stub vs full text).
-    """
-    dup = bool(guard) and guard.check(name, args_raw, content)
-    messages.append({"role": "tool", "content": LoopGuard.STUB if dup else content,
-                     "tool_call_id": tool_id})
-
-
-async def _handle_request_tools_categories_call(
-    tc: Dict, config: Any, messages: List[Dict],
-    guard: Optional[LoopGuard] = None,
-) -> Optional[List[Dict]]:
+async def _handle_request_tools_categories_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
     """Intercept a request_tools_categories call: return the category index, never dispatch.
 
     The discovery step of the category-based flow: the model asks which tool categories
     exist, gets the SERVER-shipped category -> tools index as the tool result, and then
     calls request_tools with the category it needs. The schema is unchanged (the two
-    control-flow tools are already in it), so None is returned. Every result path goes
-    through _append_tool_result so repeated identical failures get the loop-guard stub.
+    control-flow tools are already in it), so None is returned.
     """
     tool_id = tc.get("id", "")
-    func = tc.get("function") or {}
     orch = getattr(config, "tool_orchestrator", None)
     if orch is None:
-        _append_tool_result(messages, tool_id, "Error: request_tools unavailable (no tool orchestrator).",
-                            guard, "request_tools_categories", func.get("arguments", "{}"))
+        messages.append({"role": "tool", "content": "Error: request_tools unavailable (no tool orchestrator).",
+                         "tool_call_id": tool_id})
         return None
     try:
         content = orch.get_tool_catalog().strip()
@@ -1589,15 +1530,12 @@ async def _handle_request_tools_categories_call(
     except Exception as e:
         logger.error(f"[AGENTIC.DEBUG] react_loop - request_tools_categories failed: {e}")
         content = f"Error listing categories: {e}"
-    _append_tool_result(messages, tool_id, content, guard, "request_tools_categories", func.get("arguments", "{}"))
+    messages.append({"role": "tool", "content": content, "tool_call_id": tool_id})
     logger.info(f"[AGENTIC.DEBUG] react_loop - request_tools_categories -> {len(content)} chars of category index")
     return None
 
 
-async def _handle_request_tools_call(
-    tc: Dict, config: Any, messages: List[Dict],
-    guard: Optional[LoopGuard] = None,
-) -> Optional[List[Dict]]:
+async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
     """Intercept a request_tools call: grow the schema, never dispatch to ToolExecutor.
 
     request_tools is the lazy-schema escape hatch owned by the loop. It resolves the
@@ -1615,16 +1553,14 @@ async def _handle_request_tools_call(
         args = {}
     names = args.get("names") if isinstance(args, dict) else []
     if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n.strip() for n in names):
-        _append_tool_result(
-            messages, tool_id,
-            input_error("request_tools", "names must be a non-empty array of category or tool names"),
-            guard, "request_tools", args_raw)
+        messages.append({"role": "tool", "tool_call_id": tool_id,
+                         "content": input_error("request_tools", "names must be a non-empty array of category or tool names")})
         return None
 
     orch = getattr(config, "tool_orchestrator", None)
     if orch is None:
-        _append_tool_result(messages, tool_id, "Error: request_tools unavailable (no tool orchestrator).",
-                            guard, "request_tools", args_raw)
+        content = "Error: request_tools unavailable (no tool orchestrator)."
+        messages.append({"role": "tool", "content": content, "tool_call_id": tool_id})
         return None
 
     def _name_of(d: Any) -> str:
@@ -1665,8 +1601,7 @@ async def _handle_request_tools_call(
         content = f"Error adding tools: {e}"
         new_schema = None
 
-    # Loop-guarded like every other result channel: an identical repeat gets the stub.
-    _append_tool_result(messages, tool_id, content, guard, "request_tools", args_raw)
+    messages.append({"role": "tool", "content": content, "tool_call_id": tool_id})
     return new_schema
 
 
@@ -1773,6 +1708,25 @@ def _extract_tool_calls(result: Any) -> list:
     return []
 
 
+def _extract_reasoning_content(result: Any) -> str:
+    """Reasoning content the provider returned alongside a tool-call batch.
+
+    The SERVER echoes reasoning_content in the tool_calls JSON so the next provider call
+    of the SAME turn can send it back (DeepSeek requires it in thinking mode). Returns ""
+    when the result is plain text or carries no reasoning.
+    """
+    if isinstance(result, dict):
+        return result.get("reasoning_content") or ""
+    if isinstance(result, str):
+        try:
+            parsed = json.loads(result)
+            if isinstance(parsed, dict):
+                return parsed.get("reasoning_content") or ""
+        except json.JSONDecodeError:
+            pass
+    return ""
+
+
 def _repair_json_arguments(args_str):
         """Repair and parse malformed JSON from streamed tool call arguments.
 
@@ -1821,7 +1775,7 @@ async def _execute_single_tool_call(
     config: Any,
     messages: List[Dict],
     conversation_history: List[Dict],
-    loop_guard: Optional[LoopGuard] = None,
+    repeat_guard: Optional[Any] = None,
 ) -> None:
     """Execute one tool call and append its result message to *messages*.
 
@@ -1838,22 +1792,17 @@ async def _execute_single_tool_call(
         config: AgenticModeConfig.
         messages: Current message list (modified in place).
         conversation_history: Full conversation history for context.
+        repeat_guard: RepeatToolCallGuard for this turn (blocks identical repeated calls).
     """
     # Tool call structure nests name/arguments inside the "function" key.
     func = tc.get("function", {}) if isinstance(tc, dict) else {}
     tool_name = func.get("name", "unknown") if isinstance(func, dict) else "unknown"
     tool_id = tc.get("id", "")
 
-    # Raw arguments string for the loop-guard signature on early error paths.
-    raw_args = func.get("arguments", "{}") if isinstance(func, dict) else "{}"
 
-    # Parse arguments - handle both JSON strings and already-parsed dicts.
-    # ``_args_repaired`` tracks whether args were salvaged by bracket-completion so the
-    # loop guard can fingerprint them in their own namespace (a repaired payload must not
-    # collide with the raw-text signature the failure path uses for the same broken input).
-    _args_repaired = False
+    # Parse arguments - handle both JSON strings and already-parsed dicts
     try:
-        args_str = raw_args
+        args_str = func.get("arguments", "{}") if isinstance(func, dict) else "{}"
         if isinstance(args_str, str):
             try:
                 parsed_args = json.loads(args_str)
@@ -1862,7 +1811,6 @@ async def _execute_single_tool_call(
                 parsed_args = _repair_json_arguments(args_str)
                 if parsed_args is None:
                     raise ValueError("invalid argument JSON")
-                _args_repaired = True
         else:
             parsed_args = args_str
     except (ValueError, RecursionError):
@@ -1877,11 +1825,13 @@ async def _execute_single_tool_call(
             ' call with a SMALLER argument (e.g. split the code into multiple smaller python_exec calls)'
         )
 
-        # Add tool result message with error (loop-guarded: identical broken args repeat too)
-        if loop_guard and loop_guard.check(tool_name, raw_args, error_msg):
-            messages.append({"role": "tool", "content": LoopGuard.STUB, "tool_call_id": tool_id})
-            return
-        messages.append({"role": "tool", "content": error_msg, "tool_call_id": tool_id})
+        # Add tool result message with error
+        tool_result_msg = {
+            "role": "tool",
+            "content": error_msg,
+            "tool_call_id": tool_id
+        }
+        messages.append(tool_result_msg)
         return
 
 
@@ -1891,11 +1841,19 @@ async def _execute_single_tool_call(
     problem = argument_problem(parsed_args, schema)
     if problem:
         logger.info("Rejected invalid arguments for %s", tool_name)
-        _err_text = input_error(tool_name, problem)
-        if loop_guard and loop_guard.check(tool_name, parsed_args, _err_text, repaired=_args_repaired):
-            messages.append({"role": "tool", "content": LoopGuard.STUB, "tool_call_id": tool_id})
-            return
-        messages.append({"role": "tool", "content": _err_text, "tool_call_id": tool_id})
+        messages.append({"role": "tool", "content": input_error(tool_name, problem), "tool_call_id": tool_id})
+        return
+
+    # ---- REPEAT-TOOL-CALL GUARD ----
+    # When the last N executed calls all match this one exactly (same name + same args),
+    # do NOT run it again and do NOT add its result to history. The OpenAI contract still
+    # requires a role="tool" result per tool_call id, so a synthetic "not re-run" result
+    # keeps the batch valid, followed by ONE [SYSTEM NOTICE] telling the model to read the
+    # existing results carefully instead of repeating the call.
+    if repeat_guard is not None and repeat_guard.is_repeat(tool_name, parsed_args):
+        notice = repeat_guard.build_notice(tool_name, parsed_args)
+        messages.append({"role": "tool", "content": notice["tool_content"], "tool_call_id": tool_id})
+        messages.append({"role": "user", "content": notice["system_content"]})
         return
 
     try:
@@ -1931,20 +1889,28 @@ async def _execute_single_tool_call(
             )
 
         # Add tool result message (full result - no history cap; the context-budget
-        # chain (warning/trim/guardian) is what keeps the window safe). A duplicate of a
-        # recent identical call+result becomes a 1-line stub instead (loop guard).
-        result_str = str(result_text)
-        if loop_guard and loop_guard.check(tool_name, parsed_args, result_str, repaired=_args_repaired):
-            messages.append({"role": "tool", "content": LoopGuard.STUB, "tool_call_id": tool_id})
-        else:
-            messages.append({"role": "tool", "content": result_str, "tool_call_id": tool_id})
+        # chain (warning/trim/guardian) is what keeps the window safe).
+        tool_result_msg = {
+            "role": "tool",
+            "content": str(result_text),
+            "tool_call_id": tool_id
+        }
+        messages.append(tool_result_msg)
+
+        # Record the EXECUTED call in the repeat guard so an identical future call can be
+        # detected against it (last N window, see logic/repeat_guard.py).
+        if repeat_guard is not None:
+            repeat_guard.record(tool_name, parsed_args, result_text)
+
 
     except Exception as e:
         logger.error(f"[AGENTIC.DEBUG] react_loop - Tool execution failed for {tool_name}: {e}")
         error_msg = f"Tool execution error: {str(e)[:500]}"
-
-        # Add tool result message with error (also loop-guarded: same failure repeating)
-        if loop_guard and loop_guard.check(tool_name, parsed_args, error_msg, repaired=_args_repaired):
-            messages.append({"role": "tool", "content": LoopGuard.STUB, "tool_call_id": tool_id})
-            return
-        messages.append({"role": "tool", "content": error_msg, "tool_call_id": tool_id})
+    
+        # Add tool result message with error
+        tool_result_msg = {
+            "role": "tool",
+            "content": error_msg,
+            "tool_call_id": tool_id
+        }
+        messages.append(tool_result_msg)

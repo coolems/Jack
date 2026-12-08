@@ -88,7 +88,7 @@ def parse_models(payload: dict, override: Optional[dict] = None) -> List[Dict]:
             "ctx": meta.get("ctx"),
             "max_output": meta.get("max_output"),
             "vision": bool(meta.get("vision")),
-            "thinking": OpenAIThinkingPolicy.from_model(meta, override, model_id=mid),
+            "thinking": OpenAIThinkingPolicy.from_model(meta, override),
             "raw": m,
         })
     return out

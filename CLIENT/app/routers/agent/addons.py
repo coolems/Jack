@@ -62,6 +62,9 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
 
         Body: {"addons": [ {name, enabled, provider, ...}, ... ]} - every entry is
         validated with the startup validator; on ANY problem nothing is written."""
+        import json
+        import os
+
         from app.addons.config import ADDONS_FILE, _entry, load_addons, save_addons
         from app.addons.registry import rewire
 

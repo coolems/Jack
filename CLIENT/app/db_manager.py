@@ -80,6 +80,21 @@ def init_db_manager(db_path: str) -> None:
     finally:
         conn.close()
 
+def get_db_path() -> str:
+    """Absolute path of the database this process has open.
+
+    Lets other components (e.g. the background download worker) address the SAME store
+    instead of resolving a path of their own - two paths would mean two stores.
+
+    Raises:
+        RuntimeError: If init_db_manager() has not been called yet.
+    """
+    if not _initialized or _db_path is None:
+        raise RuntimeError(
+            "Database manager not initialized! Call init_db_manager() at startup."
+        )
+    return _db_path
+
 def get_db_connection() -> sqlite3.Connection:
     """Create a NEW safe database connection with proper settings.
 
