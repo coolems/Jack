@@ -62,18 +62,20 @@ function mdTableAligns(line) {
     return aligns;
 }
 
-/** One <table> for a header row, its alignments and its body rows (all cells pre-rendered). */
-function mdBuildTable(header, aligns, rows) {
+/** One <table> for a header row, its alignments and its body rows. `cell` renders one cell's
+ *  text (message.js passes the inline markdown pass, so a cell can carry bold/em/a link). */
+function mdBuildTable(header, aligns, rows, cell) {
+    const render = (typeof cell === 'function') ? cell : (s) => s;
     const n = header.length;
     const open = (tag, i) => '<' + tag + (aligns[i] ? ' class="md-' + aligns[i] + '"' : '') + '>';
     let html = '<div class="md-table-wrap"><table class="md-table"><thead><tr>';
-    for (let i = 0; i < n; i++) html += open('th', i) + header[i] + '</th>';
+    for (let i = 0; i < n; i++) html += open('th', i) + render(header[i]) + '</th>';
     html += '</tr></thead>';
     if (rows.length) {
         html += '<tbody>';
         for (const row of rows) {
             html += '<tr>';
-            for (let i = 0; i < n; i++) html += open('td', i) + (row[i] || '') + '</td>';
+            for (let i = 0; i < n; i++) html += open('td', i) + render(row[i] || '') + '</td>';
             html += '</tr>';
         }
         html += '</tbody>';
@@ -88,8 +90,9 @@ function mdBuildTable(header, aligns, rows) {
  *
  * A block counts as a table only when a row with at least 2 cells is followed by a delimiter
  * row of the SAME width - that keeps prose such as "a | b" or a lone `---` rule out of it.
+ * `cell` (optional) renders one cell's inline markdown - see mdBuildTable().
  */
-function mdExtractTables(text) {
+function mdExtractTables(text, cell) {
     const lines = String(text).split('\n');
     const tables = [];
     const out = [];
@@ -115,7 +118,7 @@ function mdExtractTables(text) {
             if (out.length && out[out.length - 1].trim() !== '') out.push('');
             out.push(MD_TABLE_MARK + tables.length + MD_TABLE_MARK);
             out.push('');
-            tables.push(mdBuildTable(headCells, aligns, rows));
+            tables.push(mdBuildTable(headCells, aligns, rows, cell));
             i = j;
             continue;
         }

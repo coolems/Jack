@@ -104,7 +104,8 @@ async function _renderHistory(convId, data) {
             continue;
         }
         // SECURITY fix 2026-10-05: appendMessage is async (media tokens are minted via header auth).
-        await appendMessage(it.msg.role, it.msg.content, false, it.msg.media_urls, it.msg.file_contents);
+        // (2026-12-08) the row's own timestamp feeds the message action bar's clock label.
+        await appendMessage(it.msg.role, it.msg.content, false, it.msg.media_urls, it.msg.file_contents, it.msg.timestamp);
         // Tag the node with its DB id so a later rebuild can anchor a turn block to it.
         const appended = container ? container.lastElementChild : null;
         if (appended && it.msg.id) appended.dataset.msgId = it.msg.id;

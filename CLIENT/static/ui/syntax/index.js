@@ -24,12 +24,20 @@ class SyntaxRegistry {
 
         // List of highlighter classes to register
         // These are defined in separate files loaded before this one
+        // ORDER MATTERS: register() maps extension -> highlighter, and a later registration
+        // wins. script.js comes last on purpose - it takes js/ts/json/yaml off the HTML
+        // highlighter and sh/bat/diff off the plain-text one (2026-12-08).
         const highlighterClasses = [
             window.TextHighlighter,
             window.PythonHighlighter,
             window.JavaHighlighter,
             window.CppHighlighter,
-            window.HtmlHighlighter
+            window.HtmlHighlighter,
+            window.CssHighlighter,
+            window.ScriptHighlighter,
+            window.ShellHighlighter,
+            window.DataHighlighter,
+            window.DiffHighlighter
         ];
 
         for (const HighlighterClass of highlighterClasses) {

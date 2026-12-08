@@ -37,39 +37,36 @@
 .history-status-display #historyStatusText { font-variant-numeric: tabular-nums; }
 
 /* ===== CHAT MESSAGES ===== */
-.chat-container { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 24px; width: 100%; }
+.chat-container { flex: 1; overflow-y: auto; padding: 22px 24px 36px; display: flex; flex-direction: column; gap: 14px; width: 100%; }
 .welcome { text-align: center; margin-top: 20vh; }
 .welcome h1 { font-size: 48px; margin-bottom: 16px; font-weight: 700; letter-spacing: 4px; }
 .welcome p { color: var(--text-secondary); font-size: 16px; }
 
-.message { width: 100%; display: flex; gap: 16px; animation: fadeIn 0.3s ease; }
+/* A message row owns a 24px band under its bubble for the hover action bar (Copy / Edit /
+   time) - css/13-markdown.css places the bar there, so revealing it never shifts the chat. */
+.message { width: 100%; display: flex; gap: 16px; position: relative; padding-bottom: 24px; animation: fadeIn 0.3s ease; }
 .message.user { flex-direction: row-reverse; }
 .avatar { width: 32px; height: 32px; border-radius: 50%; background: var(--bg-tertiary); display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; }
 .message.user .avatar { background: var(--accent); }
 
-/* FLEXIBLE ANSWER FRAME (2026-11-08, user request): the AI bubble used to size itself to
-   its content, so a long answer sat in a narrow frame and the text got cut off at the
-   edge. It now grows to the available width of the chat (still capped by max-width so it
-   never crosses the avatar), and it has NO max-height - the whole answer is visible;
-   #chatContainer scrolls. */
-/* MINIMUM SIZE (2026-11-08, user request: "when we add a message in UI we must have a
-   minimum length there just to fit those copy and edit buttons"). A short answer ("hi")
-   shrank the bubble to one line, so the Copy chip at top:8px and the Copy chip at
-   bottom:8px overlapped each other. Chip height is ~18px (11px text + 2px padding + 1px
-   border, css below), so the bubble must be taller than 8+18+gap+18+8 = 52px: min-height
-   56px gives the two chips a 4px gap. min-width 200px already keeps the chip inside. */
+/* ANSWER BUBBLE (revised 2026-12-08, width default reset 2026-12-09: "my frames there are not
+   so wide as before")
+   * the width comes from ONE place - --chat-measure (css/13-markdown.css), the same variable
+     the prompt bubble and the cycle answer strip follow; its default is the full pane width,
+     so an answer runs as wide as it always did until the user picks a narrower reading width
+     in Settings > Runtime > Chat Display;
+   * the old min-width/min-height existed only to keep the two floating Copy chips from
+   collapsing onto each other - the action bar now lives UNDER the bubble, so a one-word
+   answer is one line high again;
+   * code inside keeps its own horizontal scroll (`pre` rules live in css/13-markdown.css). */
 .message-content {
-    background: var(--bg-secondary); padding: 16px;
+    background: var(--bg-secondary); padding: 14px 18px;
     border-radius: 12px; border: 1px solid var(--border);
-    max-width: calc(100% - 60px); width: auto; min-width: 200px;
-    min-height: 56px;            /* room for the top Copy chip and the bottom one */
-    line-height: 1.6; overflow-wrap: break-word;
-    position: relative; transition: all 0.2s;
+    max-width: min(calc(100% - 60px), var(--chat-measure, 100%));
+    width: auto; min-width: 0;
+    overflow-wrap: break-word;
+    position: relative; transition: border-color 0.2s, background 0.2s;
 }
-
-/* Code inside an answer keeps its own horizontal scroll and grows vertically, so a long
-   block is never clipped inside the bubble. */
-.message-content pre { overflow-x: auto; overflow-y: visible; }
 
 .message.user .message-content { background: var(--accent); border-color: var(--accent); }
 .message-images { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
@@ -213,46 +210,15 @@
     color: var(--text-secondary); background: var(--bg-primary); line-height: 1.5;
 }
 
-/* ===== COPY & EDIT BUTTONS =====
-   Repo shape kept (git HEAD): floating chips on the bubble edge, hidden until hover, dark
-   chip, accent on hover, green "Copied!". Only the SIZE is reduced (2026-11-08 user request
-   "they were smaller before"): 12px -> 11px text, 4px 8px -> 2px 6px padding, 4px -> 3px
-   radius, icon 14 -> 12 (message.js / cycle-block.js). The Edit chip's right offset follows
-   the narrower Copy chip so the pair still sits side by side with the repo's gap. */
-.copy-btn {
-    position: absolute; right: 8px;
-    background: rgba(38, 38, 38, 0.9); border: 1px solid var(--border);
-    color: var(--text-secondary); padding: 2px 6px; border-radius: 3px;
-    font-size: 11px; cursor: pointer; opacity: 0;
-    transition: all 0.2s; display: flex; align-items: center; gap: 3px;
-    z-index: 10; backdrop-filter: blur(4px);
-}
-
-.copy-btn.copy-top { top: 8px; }
-.copy-btn.copy-bottom { bottom: 8px; }
-.message-content:hover .copy-btn { opacity: 1; }
-.copy-btn:hover { background: var(--accent); color: white; border-color: var(--accent); }
-.copy-btn.copied { background: #22c55e; color: white; border-color: #22c55e; opacity: 1; }
-
-.edit-btn {
-    position: absolute; right: 68px;
-    background: rgba(38, 38, 38, 0.9); border: 1px solid var(--border);
-    color: var(--text-secondary); padding: 2px 6px; border-radius: 3px;
-    font-size: 11px; cursor: pointer; opacity: 0;
-    transition: all 0.2s; display: flex; align-items: center; gap: 3px;
-    z-index: 10; backdrop-filter: blur(4px);
-}
-
-.edit-btn.copy-top { top: 8px; }
-.edit-btn.copy-bottom { bottom: 8px; }
-.message-content:hover .edit-btn { opacity: 1; }
-.edit-btn:hover { background: var(--accent); color: white; border-color: var(--accent); }
+/* ===== COPY & EDIT =====
+   The floating chips this section used to define are gone (2026-12-08): Copy, Edit and the
+   message time are one action bar under each bubble (.msg-actions / .act-btn in
+   css/13-markdown.css), so no chip sits on top of the text and the bubble needs no
+   min-height reserve. What stays here is the edit mode itself. */
 .message.editing .content-text { display: none; }
 .message.editing .message-content {
     flex: 1 1 auto; width: auto; max-width: none; min-width: 0;
 }
-/* keep floating copy/edit buttons out of the way while editing */
-.message.editing .edit-btn, .message.editing .copy-btn { opacity: 0 !important; pointer-events: none; }
 
 .edit-textarea {
     width: 100%; min-height: 72px; max-height: 40vh; overflow-y: auto; box-sizing: border-box;

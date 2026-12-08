@@ -1,0 +1,315 @@
+/* =====================================================================
+   13-markdown.css — rendered chat markdown (2026-12-08)
+   Owns everything parseMarkdown() + markdown-blocks.js + markdown-code.js emit:
+   headings, paragraphs, lists, quotes, rules, inline code, code blocks, images,
+   the per-message action bar and the long-answer collapse.
+
+   Loaded LAST (see ../styles.css) so it can override the global `pre`, `code` and
+   `p` rules of css/05-input-modals-code.css without touching the preview pane.
+   The emitted classes are md-* only, because the same HTML lands in three hosts:
+   .content-text (assistant bubble), .cycle-ai-answer (turn strip) and
+   .cycle-speech-text (expanded loop body).
+   ===================================================================== */
+
+:root {
+    /* Typeset size stays the 2026-12-08 scale (15px / 1.7) - the user reviewed it and only the
+       WIDTH felt wrong (2026-12-09: "my frames there are not so wide as before"). So a line may
+       run the full width of the pane again, exactly like before the overhaul; Settings >
+       Runtime > Chat Display (static/ui/chat-display.js) still writes both variables live. */
+    --chat-measure: 100%;
+    --md-text: 15px;
+    --md-line: 1.7;
+    --md-block-gap: 10px;
+}
+
+/* ===== TEXT COLUMN ===== */
+.content-text,
+.cycle-ai-answer,
+.cycle-speech-text {
+    font-size: var(--md-text);
+    line-height: var(--md-line);
+    overflow-wrap: break-word;
+}
+/* Answers inside the loop block are capped at the same reading measure as a bubble; the
+   strip/segment around them keeps its full width, so the frame stays aligned with the block
+   while the text itself stops at a comfortable line length. */
+.cycle-ai-answer,
+.cycle-speech-text { max-width: var(--chat-measure); }
+
+/* A prompt is NOT markdown: it keeps the bubble's own size (one pixel under the answers), so
+   the shared .content-text typing stops here. */
+.cycle-user-bubble .content-text {
+    font-size: inherit;
+    line-height: inherit;
+}
+
+/* ===== HEADINGS ===== */
+.md-h {
+    margin: 18px 0 8px;
+    font-weight: 650;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+}
+.md-h:first-child { margin-top: 0; }
+.md-h:last-child { margin-bottom: 0; }
+.md-h1 { font-size: 1.6em; }
+.md-h2 {
+    font-size: 1.3em;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+}
+.md-h3 { font-size: 1.12em; }
+.md-h4 { font-size: 1em; }
+.md-h5,
+.md-h6 {
+    font-size: 0.9em;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+}
+
+/* ===== PARAGRAPHS ===== */
+.md-p { margin: 0 0 var(--md-block-gap); }
+.md-p:last-child { margin-bottom: 0; }
+
+/* ===== LISTS ===== */
+.md-ul,
+.md-ol {
+    margin: 0 0 var(--md-block-gap);
+    padding-left: 1.5em;
+}
+.md-ul { list-style: disc; }
+.md-ol { list-style: decimal; }
+.md-ul .md-ul { list-style: circle; }
+.md-ul .md-ul .md-ul { list-style: square; }
+.md-li { margin: 3px 0; padding-left: 2px; }
+.md-li::marker { color: var(--text-muted); }
+.md-li:last-child { margin-bottom: 0; }
+.md-li > .md-ul,
+.md-li > .md-ol { margin: 4px 0 2px; }
+.md-ul:last-child,
+.md-ol:last-child { margin-bottom: 0; }
+/* A task item has no bullet: the box IS the marker. */
+.md-li-task { list-style: none; margin-left: -1.35em; }
+.md-task {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-right: 7px;
+    border-radius: 4px;
+    border: 1px solid var(--text-muted);
+    font-size: 10px;
+    line-height: 1;
+    vertical-align: -2px;
+    color: transparent;
+}
+.md-task-on {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+/* ===== BLOCKQUOTE ===== */
+.md-quote {
+    margin: var(--md-block-gap) 0;
+    padding: 6px 12px 6px 14px;
+    border-left: 3px solid var(--accent);
+    border-radius: 0 6px 6px 0;
+    background: rgba(59, 130, 246, 0.07);
+    color: var(--text-secondary);
+}
+.md-quote > .md-p:last-child { margin-bottom: 0; }
+
+/* ===== RULE ===== */
+.md-hr {
+    height: 1px;
+    margin: 18px 0;
+    border: 0;
+    background: var(--border);
+}
+
+/* ===== INLINE ===== */
+.md-icode {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.87em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid var(--border);
+    color: var(--text-primary);
+    white-space: break-spaces;
+}
+del { color: var(--text-muted); }
+.md-img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: var(--md-block-gap) 0;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+}
+
+/* ===== CODE BLOCKS (markdown-code.js) ===== */
+.md-code {
+    margin: 12px 0;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    overflow: hidden;
+    background: var(--md-code-bg, #1e1e1e);
+}
+.md-code:first-child { margin-top: 0; }
+.md-code:last-child { margin-bottom: 0; }
+.md-code-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 26px;
+    padding: 3px 6px 3px 12px;
+    background: rgba(255, 255, 255, 0.045);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+.md-code-lang {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.md-code-copy {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    font: inherit;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.md-code:hover .md-code-copy,
+.md-code-copy:focus-visible { opacity: 1; }
+.md-code-copy:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border-color: var(--border);
+}
+.md-code-copy.copied { opacity: 1; color: var(--success); border-color: var(--success); }
+.md-code-pre {
+    margin: 0;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: pre;
+    tab-size: 4;
+}
+.md-code-pre code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-primary);
+    background: transparent;
+    padding: 0;
+    border: 0;
+}
+/* Thin scrollbars inside a code block / table so the frame keeps its rounded shape. */
+.md-code-pre::-webkit-scrollbar,
+.md-table-wrap::-webkit-scrollbar { height: 8px; }
+.md-code-pre::-webkit-scrollbar-thumb,
+.md-table-wrap::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 4px;
+}
+.md-code-pre::-webkit-scrollbar-track,
+.md-table-wrap::-webkit-scrollbar-track { background: transparent; }
+
+/* ===== LONG-ANSWER COLLAPSE (message.js mdApplyCollapse) ===== */
+.md-clipped {
+    max-height: var(--md-clip-h, 540px);
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 86%, transparent);
+    mask-image: linear-gradient(to bottom, #000 86%, transparent);
+}
+.md-more {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;      /* a column flex host (.cycle-ai-seg) must not stretch it */
+    margin-top: 8px;
+    padding: 4px 12px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    cursor: pointer;
+    transition: color 0.12s ease, border-color 0.12s ease;
+}
+.md-more:hover { color: var(--text-primary); border-color: var(--accent); }
+
+/* ===== PER-MESSAGE ACTION BAR =====
+   One row under the bubble (Copy / Edit / time), revealed on hover of the message row.
+   It replaces the four floating chips that used to sit ON the text: same functions, no
+   overlap, no reserved min-height inside the bubble. The row lives in the 24px band that
+   .message / .cycle-user reserve with padding-bottom, so appearing never shifts the chat. */
+.msg-actions {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+}
+.message:hover > .msg-actions,
+.message:focus-within > .msg-actions,
+.cycle-user:hover > .msg-actions,
+.cycle-user:focus-within > .msg-actions,
+.cycle-ai:hover > .msg-actions,
+.cycle-ai:focus-within > .msg-actions { opacity: 1; pointer-events: auto; }
+.act-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.act-btn:hover {
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border-color: var(--border);
+}
+.act-btn.copied { color: var(--success); border-color: var(--success); }
+.act-time {
+    padding: 0 4px;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Placement: an answer bar starts where the bubble starts (past the 32px avatar + 16px
+   gap), a prompt bar ends where its bubble ends. */
+.message > .msg-actions { left: 48px; bottom: 2px; }
+.cycle-user > .msg-actions { right: 2px; bottom: 2px; }
+.cycle-ai > .msg-actions { right: 6px; bottom: 2px; }
+.message.editing > .msg-actions,
+.cycle-user.editing > .msg-actions { display: none; }

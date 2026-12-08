@@ -58,11 +58,13 @@ const CycleBlock = {
 
     // ===== identity =====
 
-    /** Copy buttons for the AI answer strip (2026-11-08, restored to the REPO shape): in the
-     *  last repo version an answer was a .message-content bubble with a Copy chip floating
-     *  at its top-right AND bottom-right, revealed on hover. A turn's answer now lives in
-     *  this strip, so the strip gets the same two floating chips (.copy-top / .copy-bottom)
-     *  and the same hover reveal; copyCycleAnswer(this) reads the strip's raw answer text.
+    /** One action bar for the AI answer strip (2026-12-08).
+     *
+     *  Before: two Copy chips floated at the strip's top and bottom edge and covered the
+     *  first/last line of the answer, which forced `.cycle-ai` to reserve a 56px min-height.
+     *  Now a single `.msg-actions` row (same markup as the chat bubbles, css/13-markdown.css)
+     *  sits in the strip's own padding band and is revealed on hover, so it never overlaps
+     *  text and the strip is exactly as tall as its answer.
      *
      *  data-visible="0" (2026-11-09, user request "the AI response block shows every turn's
      *  response, I only need the last one"): a fresh strip starts hidden, because a loop's
@@ -70,11 +72,12 @@ const CycleBlock = {
      *  refreshAiVisibilityBlock(). Nothing about the answer is lost: the turn's speech rows are
      *  still built in the expanded body and persisted in the turn_log payload. */
     _aiStripHtml() {
-        const copyIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg> Copy';
+        const copyIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
         return '<div class="cycle-ai" data-empty="1" data-visible="0">' +
-            '<button class="copy-btn copy-top" onclick="copyCycleAnswer(this)">' + copyIcon + '</button>' +
             '<div class="cycle-ai-empty">Waiting for the AI\u2026</div>' +
-            '<button class="copy-btn copy-bottom" onclick="copyCycleAnswer(this)">' + copyIcon + '</button></div>';
+            '<div class="msg-actions">' +
+                '<button class="act-btn" type="button" title="Copy this turn\'s answer" onclick="copyCycleAnswer(this)">' + copyIcon + ' Copy</button>' +
+            '</div></div>';
     },
 
     ownerOf(turnId) { return turnId ? (this.owners[turnId] || '') : ''; },

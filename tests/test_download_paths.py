@@ -109,5 +109,24 @@ class WorkerRetryTests(unittest.TestCase):
         self.assertEqual(worker.BROWSER_HEADERS.get('Accept-Encoding'), 'identity')
 
 
+class ReplyRuleTests(unittest.TestCase):
+    """The tool result is the assistant's prompt: one short line, and no link verification."""
+
+    def setUp(self):
+        self.mod = _load('download_file_under_test', 'tools/web_interact/download_file.py')
+
+    def test_every_result_carries_the_reply_contract(self):
+        rule = self.mod.REPLY_RULE
+        self.assertIn('ONE very short line', rule)
+        self.assertIn('Never verify', rule)
+        for banned in ('browser', 'check_url'):
+            self.assertIn(banned, rule)
+        self.assertEqual(self.mod._with_rule('x'), 'x' + rule)
+
+    def test_tool_description_refuses_pre_verification(self):
+        desc = self.mod.__tool_description__['function']['description']
+        self.assertIn('NO browser verification', desc)
+
+
 if __name__ == '__main__':
     unittest.main()

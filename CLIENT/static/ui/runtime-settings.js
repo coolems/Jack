@@ -257,6 +257,9 @@ function _ensureDefaultRadioSelection() {
 /** Fill the Runtime tab UI from a /api/settings response (called on every openSettings). */
 async function loadRuntimeSettings() {
     await refreshRuntimeSettingsFromApi(); // openSettings path: always take the freshest values from the backend
+    // (2026-12-08) the Chat Display group (text size / reading width / code theme) is stored in
+    // localStorage, not in settings.json, so it fills itself from the client-side preference.
+    if (typeof chatDisplayFill === 'function') chatDisplayFill();
 }
 
 // (2026-10-03) Check the ONE image-tier radio matching *tier* and uncheck the rest, so the

@@ -27,10 +27,63 @@ function _markCopied(btn) {
     setTimeout(() => { btn.classList.remove('copied'); btn.innerHTML = orig; }, 2000);
 }
 
+/**
+ * The bubble a Copy/Edit chip belongs to. Since 2026-12-08 the chips live in ONE action bar
+ * under the bubble (instead of four floating chips over the text), so the button is a SIBLING
+ * of the bubble inside the row - `closest('.message-content')` no longer reaches it.
+ * Both row shapes are supported: a prompt (.cycle-user > .cycle-user-bubble) and a plain
+ * answer bubble (.message.assistant > .message-content).
+ */
+function _messageBody(el) {
+    const row = el ? (el.closest('.cycle-user') || el.closest('.message')) : null;
+    if (!row) return null;
+    return row.querySelector('.cycle-user-bubble') || row.querySelector('.message-content');
+}
+
+/** Clock label for the action bar: HH:MM today, DD.MM. HH:MM for an older row. */
+function mdTimeLabel(ts) {
+    const n = Number(ts || 0);
+    if (!n) return '';
+    const d = new Date(n > 1e12 ? n : n * 1000);
+    if (isNaN(d.getTime())) return '';
+    const pad = (v) => String(v).padStart(2, '0');
+    const hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    return d.toDateString() === new Date().toDateString()
+        ? hm
+        : pad(d.getDate()) + '.' + pad(d.getMonth() + 1) + '. ' + hm;
+}
+
+/**
+ * Collapse a very long answer (2026-12-08): above MD_CLIP_CHARS the text is clipped by CSS
+ * with a fade and a "Show more" toggle under it, so one 40k-char answer no longer pushes the
+ * rest of the conversation off the page. The decision uses the SOURCE length, not a layout
+ * measurement: a rebuilt turn's segment is still display:none when it is painted, so
+ * scrollHeight would read 0 and the clip would never be applied.
+ */
+const MD_CLIP_CHARS = 4000;
+
+function mdApplyCollapse(el, rawLength) {
+    if (!el || !el.parentNode) return;
+    const prev = el.nextElementSibling;
+    if (prev && prev.classList && prev.classList.contains('md-more')) prev.remove();
+    el.classList.remove('md-clipped');
+    if (!rawLength || rawLength <= MD_CLIP_CHARS) return;
+    el.classList.add('md-clipped');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'md-more';
+    btn.textContent = 'Show more';
+    btn.onclick = function () {
+        const clipped = el.classList.toggle('md-clipped');
+        btn.textContent = clipped ? 'Show more' : 'Show less';
+    };
+    el.parentNode.insertBefore(btn, el.nextSibling);
+}
+
 async function copyMessage(btn) {
     // (2026-11-08) works on both shapes: a user prompt (.cycle-user-bubble) and a plain
     // assistant bubble (.message-content).
-    const holder = btn.closest('.cycle-user-bubble') || btn.closest('.message-content');
+    const holder = _messageBody(btn);
     const raw = holder ? holder.getAttribute('data-raw-content') : null;
     if (!raw) { showNotification('Nothing to copy', 'warning'); return; }
     try {
@@ -68,7 +121,7 @@ function startEditMessage(btn) {
     // (2026-11-08) the user prompt is a .cycle-user node now; the old .message shape is
     // still supported so an edit box works in either view.
     const messageDiv = btn.closest('.cycle-user') || btn.closest('.message');
-    const messageContent = btn.closest('.cycle-user-bubble') || btn.closest('.message-content');
+    const messageContent = _messageBody(btn);
     const rawContent = messageContent.getAttribute('data-raw-content');
     if (!rawContent) { showNotification('Cannot edit this message', 'warning'); return; }
     if (COOLEMS.isStreaming) { showNotification('Please wait', 'warning'); return; }
@@ -93,7 +146,7 @@ function startEditMessage(btn) {
 
 function saveEditMessage(btn) {
     const messageDiv = btn.closest('.cycle-user') || btn.closest('.message');
-    const messageContent = btn.closest('.cycle-user-bubble') || btn.closest('.message-content');
+    const messageContent = _messageBody(btn);
     const newContent = messageContent.querySelector('.edit-textarea').value.trim();
     if (!newContent) { showNotification('Message cannot be empty', 'warning'); return; }
     messageDiv.classList.remove('editing');
@@ -106,7 +159,7 @@ function saveEditMessage(btn) {
 
 function cancelEditMessage(btn) {
     const messageDiv = btn.closest('.cycle-user') || btn.closest('.message');
-    const messageContent = btn.closest('.cycle-user-bubble') || btn.closest('.message-content');
+    const messageContent = _messageBody(btn);
     messageDiv.classList.remove('editing');
     const ta = messageContent.querySelector('.edit-textarea'); const act = messageContent.querySelector('.edit-actions');
     if (messageDiv._editCleanup) { messageDiv._editCleanup(); delete messageDiv._editCleanup; } else { if (ta) ta.remove(); if (act) act.remove(); }
@@ -114,6 +167,21 @@ function cancelEditMessage(btn) {
 
 
 
+/**
+ * The chat markdown renderer (2026-12-08 rewrite).
+ *
+ * PIPELINE - the order is the contract, each pass hands a clean shape to the next:
+ *   1. fenced code      -> markdown-code.js (chrome + highlighting), stored as a placeholder
+ *   2. unclosed fence   -> same, while an answer is still streaming
+ *   3. inline code      -> placeholder, so no later pass can touch its content
+ *   4. HTML-escape      -> & < > become entities exactly once
+ *   5. GFM tables       -> markdown-table.js; cells get the inline pass (markdown-blocks.js)
+ *   6. blocks           -> markdown-blocks.js: headings, lists, quotes, rules, paragraphs
+ *   7. restore          -> tables first, then code/inline-code placeholders
+ *
+ * Steps 1-3 only lift the code out of the way; steps 5-6 never see a fence, so a "```" or a
+ * "|" inside a snippet cannot open a block, and step 6 never sees raw HTML from the user.
+ */
 function parseMarkdown(text, isStreaming = false) {
     if (!text) return '';
 
@@ -123,58 +191,43 @@ function parseMarkdown(text, isStreaming = false) {
         placeholders.push(html);
         return '\x00' + idx + '\x00';
     }
+    const inline = (t) => mdInline(t, store);
 
-    text = text.replace(/```[\w]*\n([\s\S]*?)```/g, function(match, code) {
-        return store('<pre><code>' + escapeHtml(code) + '</code></pre>');
+    text = text.replace(/```([^\n`]*)\n([\s\S]*?)```/g, function(match, info, code) {
+        return store(mdCodeHtml(code, info, false));
     });
 
-    if (COOLEMS.isStreaming) {
-        text = text.replace(/```[\w]*\n([\s\S]*)$/g, function(match, code) {
-            return store('<pre class="streaming-code"><code>' + escapeHtml(code) + '</code></pre>');
+    if (isStreaming || (typeof COOLEMS !== 'undefined' && COOLEMS.isStreaming)) {
+        text = text.replace(/```([^\n`]*)\n([\s\S]*)$/g, function(match, info, code) {
+            return store(mdCodeHtml(code, info, true));
         });
     }
 
     text = text.replace(/`([^`]+)`/g, function(match, code) {
-        return store('<code>' + escapeHtml(code) + '</code>');
+        return store('<code class="md-icode">' + escapeHtml(code) + '</code>');
     });
 
     let html = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-    html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/\*(.*?)\*/g, '<em>$1</em>');
-
-    html = html.replace(/(?<!["'])((?:https?:\/\/)[^\s<>"']+(?:\.[^\s<>"']+)*)/gi, function(url) {
-        let cleanUrl = url, trailing = '';
-        const m = url.match(/[.,;:!?\)\]]+$/);
-        if (m) { trailing = m[0]; cleanUrl = url.slice(0, -m[0].length); }
-        return '<a href="' + cleanUrl + '" target="_blank" rel="noopener noreferrer" class="chat-link">' + cleanUrl + '</a>' + trailing;
-    });
-
-    // GFM tables (2026-11-28, markdown-table.js): this is the one correct moment for the
-    // table pass - the document is escaped and the inline rules are done, so a cell already
-    // carries its <strong>/<em>/<a>, and a code span inside a cell is still a \x00N\x00
-    // placeholder (restored below), so a `|` in a snippet cannot split a row. Each table
-    // leaves a \x02N\x02 sentinel that the <p>/<br> pass must not wrap.
+    // GFM tables (2026-11-28, markdown-table.js) run here: the document is escaped and code
+    // spans are placeholders, so a `|` inside a snippet cannot split a row. Each table leaves
+    // a \x02N\x02 sentinel that the block pass must not wrap in <p>.
     let tables = [];
-    if (typeof mdExtractTables === 'function') {
-        const found = mdExtractTables(html);
-        if (found) { html = found.text; tables = found.tables; }
-    }
+    const found = mdExtractTables(html, inline);
+    if (found) { html = found.text; tables = found.tables; }
 
-    html = html.split(/\n\n+/).map(function(p) {
-        if (p.trim() === '' || p.indexOf('<pre>') !== -1 || p.indexOf('\x02') !== -1) return p;
-        return '<p>' + p.replace(/\n/g, '<br>') + '</p>';
-    }).join('');
+    html = mdRenderBlocks(html, inline);
 
-    // Tables first: their cells may still hold \x00 code placeholders.
     for (let i = 0; i < tables.length; i++) {
         html = html.split('\x02' + i + '\x02').join(tables[i]);
     }
-
-    for (let i = 0; i < placeholders.length; i++) {
+    // RESTORE IN REVERSE: a placeholder can CONTAIN another one - a link label may hold an
+    // inline code span (`[see `x.py`](url)`), and the label's span was stored BEFORE the
+    // anchor. Restoring newest-first puts the anchor in first, so the older placeholder it
+    // wraps is still in the text when its own turn comes.
+    for (let i = placeholders.length - 1; i >= 0; i--) {
         html = html.split('\x00' + i + '\x00').join(placeholders[i]);
     }
-
     return html;
 }
 
@@ -397,7 +450,7 @@ async function sendMessage() {
     const fileContents = files.filter(f => f.content).map(f => ({ filename: f.name, content: f.content, type: 'text' }));
     preparingChatSend = true;
     try {
-        await appendMessage('user', message, false, payload.media_files, fileContents);
+        await appendMessage('user', message, false, payload.media_files, fileContents, Date.now() / 1000);
     } finally {
         preparingChatSend = false;
     }
@@ -479,7 +532,27 @@ function messageImageError(img) {
 }
 
 
-async function appendMessage(role, content, streaming = false, mediaUrls = [], fileContents = null) {
+/**
+ * The message action bar (2026-12-08): ONE row under the bubble, revealed on hover, holding
+ * Copy (+ Edit on a prompt) and the time the message was stored. Before this the chips were
+ * absolutely positioned INSIDE the bubble at its top and bottom edge, so they covered the
+ * first/last line of text; that is also why .message-content and .cycle-user-bubble carried a
+ * min-height reserve. The row is a flex child of the message row and is positioned absolutely
+ * by CSS in the padding-free band under the bubble, so it never shifts the conversation.
+ */
+const MD_ICON_COPY = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+const MD_ICON_EDIT = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>';
+
+function messageActionsHtml(isUser, ts) {
+    const time = mdTimeLabel(ts);
+    return '<div class="msg-actions">'
+        + (isUser ? '<button class="act-btn" type="button" title="Edit and resend" onclick="startEditMessage(this)">' + MD_ICON_EDIT + ' Edit</button>' : '')
+        + '<button class="act-btn" type="button" title="Copy the markdown source" onclick="copyMessage(this)">' + MD_ICON_COPY + ' Copy</button>'
+        + (time ? '<span class="act-time">' + escapeHtml(time) + '</span>' : '')
+        + '</div>';
+}
+
+async function appendMessage(role, content, streaming = false, mediaUrls = [], fileContents = null, ts = 0) {
     const container = document.getElementById('chatContainer');
     const welcome = document.getElementById('welcome');
     if (welcome && welcome.style.display !== 'none') welcome.style.display = 'none';
@@ -531,22 +604,16 @@ async function appendMessage(role, content, streaming = false, mediaUrls = [], f
             }).join('') + '</div>';
         }
     }
-    const copyIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg> Copy';
-    const editIcon = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg> Edit';
-
     if (role === 'user') {
-        // (2026-11-08) THE REPO SHAPE (git HEAD message.js): Copy and Edit are floating
-        // chips anchored to the bubble - a pair at the top edge and a pair at the bottom
-        // edge (.copy-top / .copy-bottom), revealed by hovering the bubble. No actions row.
+        // (2026-12-08) The prompt stays PLAIN text (that is the convention everywhere: what
+        // you typed is what you see). The four floating chips are now one action bar under
+        // the bubble, so no chip can cover a line of the prompt.
         messageDiv.innerHTML =
             '<div class="cycle-user-bubble">' +
-                '<button class="edit-btn copy-top" onclick="startEditMessage(this)">' + editIcon + '</button>' +
-                '<button class="copy-btn copy-top" onclick="copyMessage(this)">' + copyIcon + '</button>' +
                 mediaHtml + fileContentHtml +
                 '<div class="content-text">' + escapeHtml(content).replace(/\n/g, '<br>') + '</div>' +
-                '<button class="edit-btn copy-bottom" onclick="startEditMessage(this)">' + editIcon + '</button>' +
-                '<button class="copy-btn copy-bottom" onclick="copyMessage(this)">' + copyIcon + '</button>' +
-            '</div>';
+            '</div>' +
+            messageActionsHtml(true, ts);
         messageDiv.querySelector('.cycle-user-bubble').setAttribute('data-raw-content', content);
     } else {
         // (2026-12-01 response language tag) The answer opens with [LANG:xx] where
@@ -559,12 +626,12 @@ async function appendMessage(role, content, streaming = false, mediaUrls = [], f
         messageDiv.innerHTML =
             '<div class="avatar">AI</div>' +
             '<div class="message-content">' +
-                '<button class="copy-btn copy-top" onclick="copyMessage(this)">' + copyIcon + '</button>' +
                 mediaHtml + fileContentHtml +
                 '<div class="content-text">' + contentHtml + '</div>' +
-                '<button class="copy-btn copy-bottom" onclick="copyMessage(this)">' + copyIcon + '</button>' +
-            '</div>';
+            '</div>' +
+            messageActionsHtml(false, ts);
         messageDiv.querySelector('.message-content').setAttribute('data-raw-content', content);
+        mdApplyCollapse(messageDiv.querySelector('.content-text'), content.length);
     }
 
     // SECURITY fix 2026-10-05: mint media tokens now (appendMessage is async; every

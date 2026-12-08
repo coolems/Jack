@@ -192,3 +192,50 @@
                             <div id="questionColorPalette" class="color-swatch-row"></div>
                         </div>
 
+                        <!-- Chat Display (2026-12-08) - client-side reading preferences for the
+                             message body: text size, how wide a line may run, and the colour
+                             theme used inside code blocks. chat-display.js stores them in
+                             localStorage (no backend field) and applies them live as the CSS
+                             variables --md-text / --chat-measure on :root, so the whole chat -
+                             bubbles, loop blocks and code frames - rescales at once. -->
+                        <div class="form-group" style="border-top: 1px solid var(--border); padding-top: 16px; margin-top: 8px;">
+                            <label>&#128221; Chat Display</label>
+                            <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                                How answers are typeset: text size, how wide a line may run, and the
+                                palette used inside code blocks. Applies to every workspace immediately.
+                            </p>
+                            <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center;">
+                                <label style="display:flex; gap:6px; align-items:center; font-size:13px; color: var(--text-secondary);">
+                                    Text size
+                                    <select id="chatTextSize" onchange="chatDisplaySave()"
+                                            style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary);">
+                                        <option value="14">14 px</option>
+                                        <option value="15">15 px</option>
+                                        <option value="16">16 px</option>
+                                        <option value="17">17 px</option>
+                                    </select>
+                                </label>
+                                <label style="display:flex; gap:6px; align-items:center; font-size:13px; color: var(--text-secondary);">
+                                    Reading width
+                                    <select id="chatMeasure" onchange="chatDisplaySave()"
+                                            style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary);">
+                                        <option value="72">narrow (72 ch)</option>
+                                        <option value="82">comfortable (82 ch)</option>
+                                        <option value="96">wide (96 ch)</option>
+                                        <option value="0">full width</option>
+                                    </select>
+                                </label>
+                                <label style="display:flex; gap:6px; align-items:center; font-size:13px; color: var(--text-secondary);">
+                                    Code theme
+                                    <select id="chatCodeTheme" onchange="chatDisplaySave()"
+                                            style="padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-tertiary); color: var(--text-primary);">
+                                    </select>
+                                </label>
+                                <button type="button" onclick="chatDisplayReset()"
+                                        style="padding: 6px 12px; background: var(--bg-tertiary); color: var(--text-secondary);
+                                               border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 13px;">
+                                    Reset to default
+                                </button>
+                            </div>
+                        </div>
+

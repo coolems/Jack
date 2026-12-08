@@ -23,10 +23,20 @@
     <script src="/static/ui/workspace-activity-bar.js?v=20261128b"></script>
     <script src="/static/ui/websocket.js?v=20261202b">
     </script>
-    <script src="/static/ui/markdown-table.js?v=20261128a"></script>
-    <script src="/static/ui/message.js?v=20261128a">
+    <script src="/static/ui/markdown-table.js?v=20261208a"></script>
+    <!-- Chat markdown renderer parts (2026-12-08): blocks (headings/lists/quotes/rules) and
+         fenced code chrome. Both are plain function libraries that message.js calls; they must
+         load BEFORE message.js and AFTER markdown-table.js (cells call back into mdInline). -->
+    <script src="/static/ui/markdown-blocks.js?v=20261208a"></script>
+    <script src="/static/ui/markdown-code.js?v=20261208a"></script>
+    <script src="/static/ui/message.js?v=20261208a">
     
     </script>
+    <!-- Chat reading preferences (2026-12-08): text size / reading width / code theme, stored in
+         localStorage and applied as --md-text / --chat-measure. Runs early so a stored size is
+         in place before the first message is painted; its theme listener binds on DOMContentLoaded
+         (SchemaManager loads later). -->
+    <script src="/static/ui/chat-display.js?v=20261209a"></script>
     <script src="/static/ui/setup-progress.js?v=20261116a"></script>
     
     <!-- Syntax Highlighting Modules (load in order) -->
@@ -44,7 +54,12 @@
     </script>
     <script src="/static/ui/syntax/html.js?v=20260830a">
     </script>
-    <script src="/static/ui/syntax/index.js?v=20260830a">
+    <!-- (2026-12-08) js/ts/json/yaml/sh/bat/diff highlighters - registered AFTER html.js on
+         purpose: a later registration wins the extension, so `js`/`json` leave the HTML
+         highlighter and `sh`/`bat` leave plain text. -->
+    <script src="/static/ui/syntax/script.js?v=20261208a">
+    </script>
+    <script src="/static/ui/syntax/index.js?v=20261208a">
     
     </script>
     

@@ -178,22 +178,25 @@ class HtmlHighlighter extends BaseHighlighter {
                 continue;
             }
 
-            // Handle selectors (class, id, element)
-            if (char === '.' || char === '#' || this.isLetter(char)) {
+            // Handle selectors (class .x, id #x). Fixed 2026-12-08: extractWord() does not
+            // accept '#' or a leading '.', so on a '#' (a #fff colour, an id selector) it
+            // returned an empty token and the index never moved - the loop spun until the
+            // string exploded. The prefix is consumed here instead.
+            if (char === '.' || char === '#') {
+                let end = i + 1;
+                while (end < line.length && (this.isLetter(line[end]) || this.isDigit(line[end])
+                    || line[end] === '_' || line[end] === '-')) end++;
+                result += this.wrapToken(this.escapeHtml(line.slice(i, end)),
+                    char === '#' ? 'keyword' : 'function', schema);
+                i = end;
+                continue;
+            }
+
+            // Handle element selectors and property names
+            if (this.isLetter(char)) {
                 const wordMatch = this.extractWord(line, i);
                 const word = wordMatch.text;
-                let tokenType = 'class';
-
-                if (word[0] === '#') {
-                    tokenType = 'keyword';
-                } else if (word[0] === '.') {
-                    tokenType = 'function';
-                } else if (this.cssProperties.has(word)) {
-                    tokenType = 'keyword';
-                } else {
-                    tokenType = 'type';
-                }
-
+                const tokenType = this.cssProperties.has(word) ? 'keyword' : 'type';
                 result += this.wrapToken(this.escapeHtml(word), tokenType, schema);
                 i = wordMatch.nextIndex;
                 continue;

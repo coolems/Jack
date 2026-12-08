@@ -526,6 +526,9 @@ const CycleShell = {
             el.classList.add('live');
             el.textContent = el.dataset.raw;
         }
+        // A very long answer collapses behind "Show more" (2026-12-08) - same rule and same
+        // button as a plain assistant bubble, so the whole chat behaves the same way.
+        if (typeof mdApplyCollapse === 'function') mdApplyCollapse(el, el.dataset.raw.length);
     },
 
     /** Whether this segment's block is expanded (the markdown renderer honours it). */

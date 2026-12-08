@@ -331,7 +331,6 @@
 /* ---- AI speech inside the block ---- */
 .cycle-speech-label { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted, #6b7686); }
 .cycle-speech-text { color: var(--text-primary, #e6edf3); }
-.cycle-speech-text p { margin: 0 0 6px; }
 .cycle-row-speech[data-speech-kind="thinking"] { opacity: 0.75; }
 .cycle-row-speech[data-speech-kind="thinking"] .cycle-speech-text {
     font-size: 12px; color: var(--text-secondary, #9aa4b2);
@@ -431,7 +430,10 @@
 
 /* ---- AI response strip ---- */
 .cycle-ai {
-    padding: 10px 14px;
+    /* bottom padding is the band the hover action bar (css/13-markdown.css) sits in, so the
+       Copy button never lands on the last line of the answer and the strip needs no
+       min-height reserve (removed 2026-12-08 with the floating chips). */
+    padding: 10px 14px 26px;
     border-top: 1px solid var(--border-color, #2a2f3a);
     display: flex;
     flex-direction: column;
@@ -469,15 +471,10 @@
    markdown path. It stays for the no-renderer fallback (parseMarkdown missing), where the
    answer is plain text and newlines must survive - pre-wrap, never clipped. */
 .cycle-ai-answer.live { white-space: pre-wrap; word-break: break-word; }
-.cycle-ai-answer p { margin: 0 0 6px; }
-.cycle-ai-answer pre {
-    background: var(--bg-tertiary, #1b2029);
-    border: 1px solid var(--border-color, #232833);
-    border-radius: 6px;
-    padding: 8px;
-    overflow-x: auto;
-    font-size: 12px;
-}
+/* Paragraphs and code frames inside any answer host are owned by css/13-markdown.css
+   (.md-p / .md-code), so the old per-host `p` margin and `pre` frame rules were removed
+   (2026-12-08): a `.cycle-ai-answer pre` rule would otherwise outrank `.md-code-pre` and
+   draw a second border inside the code chrome. */
 /* ---- AI segments: ONE BOX PER REASONING STEP (user request 2026-11-08) ----
    "in turn 5 the AI told something1 and in turn 6 something2, but in the AI response block
    I see them one after another, not one under another". The strip used to be ONE element
@@ -522,22 +519,12 @@
 .cycle-ai-answer[data-final="1"] { font-weight: 500; }
 .cycle-ai-seg[data-final="1"] { border-left-color: var(--border-color, #2a2f3a); }
 
-/* ---- AI strip Copy buttons (2026-11-08, restored to the REPO shape) ----
-   In the last repo version an AI answer was a .message-content bubble whose Copy chip
-   floated at the top-right and bottom-right edge and appeared only on hover
-   (css/04-chat-messages.css). A turn's answer now lives in this strip, so the strip is the
-   anchor: same base .copy-btn rules (absolute, opacity 0), same hover reveal, same
-   hover and green "Copied!" colours - all from 04-chat-messages.css, nothing overridden here.
-   cycle-block.js renders the two chips; message.js copyCycleAnswer() copies the strip's raw
-   answer text. */
-.cycle-ai { position: relative; }        /* the chips anchor to the answer strip */
-.cycle-ai:hover .copy-btn { opacity: 1; }
-/* No answer yet (turn still waiting): no chip, so nothing can copy an empty strip. */
-.cycle-ai[data-empty="1"] .copy-btn { display: none; }
-/* Same minimum as the prompt bubble (2026-11-08): a one-line answer would put the top Copy
-   chip on top of the bottom one. Only once the strip has an answer - an empty strip keeps
-   its compact height because it shows no chips. */
-.cycle-ai:not([data-empty="1"]) { min-height: 56px; }
+/* ---- AI strip actions (2026-12-08) ----
+   The two floating Copy chips were replaced by one .msg-actions bar (css/13-markdown.css):
+   it anchors to the strip through `.cycle-ai > .msg-actions` and is hidden while the strip
+   still has no answer, so nothing can copy an empty strip. */
+.cycle-ai { position: relative; }
+.cycle-ai[data-empty="1"] .msg-actions { display: none; }
 
 /* No steer chip and no steer_ack row here (2026-11-08): the interactive card lives in the
    live strip, a steering message lives in the expanded BODY (.cycle-row-steer) and its
@@ -550,50 +537,40 @@
     display: flex;
     gap: 12px;
     justify-content: flex-end;
-    margin: 10px 0;
+    position: relative;          /* anchors the hover action bar (css/13-markdown.css) */
+    padding-bottom: 24px;        /* its band - revealing the bar never shifts the chat */
     animation: fadeIn 0.3s ease;
 }
-/* MINIMUM SIZE (2026-11-08, user request: "when we add a message in UI we must have a
-   minimum length there just to fit those copy and edit buttons"). A one-word prompt like
-   "hi" made the bubble shrink to the text, so the two floating chips spilled past its edge
-   and the top chip overlapped the bottom one. The numbers come from the chip geometry in
-   css/04-chat-messages.css (11px text, 2px 6px padding, 1px border, 12px icon + 3px gap):
-     * chip height ~18px, anchored top:8px / bottom:8px -> they collide unless the bubble is
-       taller than 8+18+gap+18+8 = 52px, so min-height 56px (a 4px gap between the chips);
-     * Copy spans right 8..62, Edit spans right 68..119 -> min-width 132px keeps the pair
-       inside the bubble with ~13px of clearance on the left.
-   min-width/min-height never limit a longer prompt (max-width still caps it). */
+/* PROMPT BUBBLE (2026-12-09, user request: "only thing i do not like is that my frames there
+   are not so wide as before"). The 2026-12-08 pass capped the bubble at a fixed 64ch, so every
+   prompt sat in a frame narrower than the chat. Restored:
+     * max-width follows Settings > Runtime > Chat Display (--chat-measure) exactly like an
+       answer bubble does - one owner of the width, no hardcoded character count, and the
+       default is the full width it always had;
+     * min-width 132px / min-height 56px are back, so a one-word prompt keeps its old frame
+       (the action bar lives under the bubble now, the size is pure appearance);
+     * the text stays one pixel under the answer size (14px at the 15px default) - unchanged. */
 .cycle-user-bubble {
-    max-width: calc(100% - 50px);
-    min-width: 132px;            /* room for the Edit + Copy chip pair side by side */
-    min-height: 56px;            /* room for the top chip and the bottom chip, no overlap */
+    max-width: min(calc(100% - 50px), var(--chat-measure, 100%));
+    min-width: 132px;
+    min-height: 56px;
     padding: 10px 14px;
     border-radius: 10px;
     background: var(--accent, #4f8cff);
     color: #fff;
-    font-size: 14px;
+    font-size: calc(var(--md-text, 15px) - 1px);
+    line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-word;
 }
 .cycle-user-images { display: flex; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
 .cycle-user-images img { max-width: 300px; max-height: 200px; border-radius: 8px; cursor: pointer; }
 
-/* ---- COPY + EDIT ON THE USER PROMPT (2026-11-08, restored to the REPO shape) ----
-   In the last repo version a prompt was `.message.user .message-content`: Copy and Edit
-   floated at the bubble's top-right and bottom-right edge (css/04-chat-messages.css base
-   rules: position absolute, opacity 0) and appeared only while the bubble was hovered.
-   A prompt is now a .cycle-user-bubble, so that bubble must become the anchor again:
-   `position: relative` + the same hover reveal. The buttons keep the repo's dark chip
-   colour; on the accent-blue bubble it reads as a solid chip, exactly as before. */
-.cycle-user-bubble { position: relative; }
-.cycle-user-bubble:hover .copy-btn,
-.cycle-user-bubble:hover .edit-btn { opacity: 1; }
-/* While editing, the prompt text and the floating buttons go away - the bubble itself must
-   STAY, because startEditMessage() inserts the textarea INSIDE the bubble: hiding the bubble
-   hid the editor too. Mirrors the repo's `.message.editing` rules. */
+/* ---- EDIT MODE ON A PROMPT ----
+   While editing, the prompt text goes away - the bubble itself must STAY, because
+   startEditMessage() inserts the textarea INSIDE the bubble: hiding the bubble hid the editor
+   too. The action bar is hidden by css/13-markdown.css for `.cycle-user.editing`. */
 .cycle-user.editing .content-text { display: none; }
-.cycle-user.editing .copy-btn,
-.cycle-user.editing .edit-btn { opacity: 0 !important; pointer-events: none; }
 /* The repo let the edited bubble take the full chat width (`.message.editing .message-content`),
    so the edit box is not squeezed into the bubble's own text width. */
 .cycle-user.editing .cycle-user-bubble {
