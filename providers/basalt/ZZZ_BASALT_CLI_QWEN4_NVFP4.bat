@@ -73,10 +73,10 @@ rem an engine flag". Slots now come from the model's KV pool on their own;
 rem "max-running" only caps how many requests run at once (1..64), the rest
 rem queue - at 1 it does exactly what "parallel": 1 did before.
 set "MAX_RUNNING=2"
-rem 512k cells (native ceiling is 1,048,576). kv int8 keeps the KV small
+rem ~350k cells (native ceiling is 1,048,576). kv int8 keeps the KV small
 rem enough that the experts get the room; if the engine plans fewer cells than
 rem MAX_CONTEXT, raise VRAM_RESERVE or drop back down.
-set "MAX_CONTEXT=524288"
+set "MAX_CONTEXT=360448"
 set "KV=int8"
 rem One card (this machine has one). Two cards: "0,1" with GPU_MODE=peer.
 set "GPU=0"
@@ -176,6 +176,7 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
 >> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
 >> "%CFG%" echo     "spec": %SPEC%,
+>> "%CFG%" echo     "stall-seconds": 180,
 >> "%CFG%" echo     "ple-io": "%PLE_IO%"
 >> "%CFG%" echo   },
 >> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
