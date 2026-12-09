@@ -29,10 +29,15 @@ class RepeatToolCallGuard:
         guard.record(tool_name, parsed_args, result_text)
     """
 
-    def __init__(self, window: int = 3):
+    def __init__(self, window: int = 3, same_tool_limit: int = 6):
         self.window = max(1, int(window))
+        self.same_tool_limit = max(2, int(same_tool_limit))
         # (name, normalized_arguments, result_text) of the last executed calls
         self._history: deque = deque(maxlen=self.window)
+        # Consecutive same-tool tracking (any arguments, different from the identical-repeat
+        # check above): last tool name + how many calls in a row hit that same name.
+        self._last_tool: Optional[str] = None
+        self._same_tool_run: int = 0
 
     @staticmethod
     def _normalize_args(args: Any) -> str:
@@ -58,6 +63,36 @@ class RepeatToolCallGuard:
     def record(self, tool_name: str, args: Any, result_text: str) -> None:
         """Store one EXECUTED call so future duplicates can be detected against it."""
         self._history.append((tool_name, self._normalize_args(args), str(result_text)))
+
+    def track_same_tool(self, tool_name: str) -> Optional[str]:
+        """Advance the consecutive-same-tool counter; return a convergence notice on the
+        threshold, else None.
+
+        The identical-repeat guard only sees byte-identical calls; a reasoning model that
+        re-searches with DIFFERENT arguments (grep pattern A, B, C, ...) slips past it and
+        can spin for the whole iteration budget. This counts calls to the SAME name in a row
+        and, at the limit, returns ONE [SYSTEM NOTICE] - a nudge to converge, never a hard
+        stop. A different tool name resets the run.
+        """
+        if not tool_name:
+            return None
+        if tool_name == self._last_tool:
+            self._same_tool_run += 1
+        else:
+            self._last_tool = tool_name
+            self._same_tool_run = 1
+        if self._same_tool_run >= self.same_tool_limit:
+            notice = (
+                f"[SYSTEM NOTICE] You have called '{tool_name}' {self._same_tool_run} times in a "
+                "row with different arguments. Read the tool results already in your context "
+                "carefully - they likely already contain what you need. Do not keep re-issuing "
+                f"'{tool_name}': change your approach, or if the task is finished, end with "
+                "'Agentic AI: TASK DONE'."
+            )
+            self._last_tool = None
+            self._same_tool_run = 0
+            return notice
+        return None
 
     def last_result_preview(self, tool_name: str, args: Any, chars: int = 400) -> str:
         """Short excerpt of the most recent matching result, for the system notice."""

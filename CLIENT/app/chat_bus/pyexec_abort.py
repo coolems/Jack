@@ -47,3 +47,18 @@ def abort(conv_id: str, call_id: str) -> bool:
     ev.set()
     logger.info(f"[PYEXEC-ABORT] conv={conv_id} call={call_id} -> abort signalled")
     return True
+
+
+def abort_all(conv_id: str) -> int:
+    """Signal EVERY live python_exec call of one conversation; returns how many.
+
+    Used by the stop path (ChatBus.stop / stop_all): a chat Stop must also kill the code
+    the AI is running right now, otherwise the turn unwinds while the child process keeps
+    working in the background. Conversation-scoped: other chats keep running.
+    """
+    with _lock:
+        targets = [(key[1], ev) for key, ev in _events.items() if key[0] == conv_id]
+    for call_id, ev in targets:
+        ev.set()
+        logger.info(f"[PYEXEC-ABORT] conv={conv_id} call={call_id} -> abort signalled (chat stop)")
+    return len(targets)

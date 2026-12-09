@@ -721,6 +721,13 @@ AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS: int = 3  # Max times per run the near-l
 #: the model it already made this exact call and must read the existing results carefully.
 #: Prevents the endless "same call -> same result -> same call" loop. See logic/repeat_guard.py.
 AGENTIC_REPEAT_CALL_WINDOW: int = 3
+#: (2026-12-09) Consecutive same-tool guard: when the model issues N tool calls in a row to
+#: the SAME tool name with DIFFERENT arguments (grep pattern A, B, C, ...), the identical-only
+#: repeat guard never fires and a reasoning model can spin for the whole
+#: AGENTIC_MAX_TOOL_ITERATIONS budget. On the threshold ONE [SYSTEM NOTICE] is injected asking
+#: it to read the results already in context and converge - a nudge, never a hard stop (same
+#: pattern as the thinking-stall guard). Calling a different tool resets the counter.
+AGENTIC_MAX_CONSECUTIVE_SAME_TOOL: int = 6
 #: (2026-11-09) The old AGENTIC_CONTEXT_GUT_FRACTION ("a trim pass that removed >= 50% of the
 #: context is a GUT") was REMOVED: it gated nothing. With the LOOP RULE (utils/history_trimmer
 #: safe_trim_history loop_start) a big pass can only eat PREVIOUS turns of the session, which is

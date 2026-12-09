@@ -38,6 +38,11 @@ from app.logging_config import current_mode, is_verbose
 
 logger = logging.getLogger("COOLEMS.Provider.Llama.Registry")
 
+# Strong references for health-change listener tasks. asyncio keeps only WEAK references to
+# tasks, so a listener task that nobody else holds could be garbage collected before it runs
+# (documented CPython caveat). Parked here until done.
+_listener_tasks: set[asyncio.Task] = set()
+
 
 def _is_local(host: str) -> bool:
     """Local instances are the ones we may spawn processes for."""
@@ -1263,12 +1268,15 @@ class LlmBackendRegistry:
             if coro is None or not hasattr(coro, "__await__"):
                 continue
             try:
-                asyncio.get_running_loop().create_task(coro)
+                task = asyncio.get_running_loop().create_task(coro)
             except RuntimeError:  # pragma: no cover - no running loop (sync caller)
                 try:
-                    asyncio.ensure_future(coro)
+                    task = asyncio.ensure_future(coro)
                 except RuntimeError:
-                    pass
+                    task = None
+            if task is not None:
+                _listener_tasks.add(task)
+                task.add_done_callback(_listener_tasks.discard)
 
     # (2026-10 fleet) Model switching was REMOVED: each node is started with a fixed
     # model, and requests are routed to the model group they name. Nothing reloads llama

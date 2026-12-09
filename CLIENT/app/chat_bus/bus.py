@@ -34,6 +34,36 @@ logger = logging.getLogger("COOLEMS.ChatBus")
 # the graceful path normally wins within milliseconds to a couple of seconds.
 STOP_HARD_CANCEL_GRACE_SEC = 5.0
 
+# Strong references for the tasks this module fires and forgets. The event loop only keeps
+# WEAK references to tasks, so an unreferenced task may be garbage collected mid-execution
+# (documented CPython asyncio caveat) - for the stop backstop that would silently leave a
+# stuck turn running. Every such task is parked here and dropped when it finishes.
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _spawn_background(coro, *, name: str) -> asyncio.Task:
+    """Schedule *coro* and keep a strong reference until it finishes."""
+    task = asyncio.create_task(coro, name=name)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def _abort_live_tools(conv_id: str) -> int:
+    """Kill the code this chat is running right now (best-effort); returns how many calls.
+
+    A chat Stop cannot unblock a tool that runs in a worker thread (asyncio.to_thread):
+    cancelling the turn only cancels the AWAIT, so the child process would keep working.
+    Tools that support an out-of-band kill (python_exec) are signalled here instead, so the
+    call returns an "aborted" result and the turn unwinds on its own.
+    """
+    try:
+        from . import pyexec_abort
+        return pyexec_abort.abort_all(conv_id)
+    except Exception as e:  # pragma: no cover - a broken registry must never break Stop
+        logger.debug(f"[CHATBUS] tool abort for conv={conv_id} failed: {e}")
+        return 0
+
 
 class ChatBus:
     """conv_id -> ChatChannel registry with background generation tasks."""
@@ -121,6 +151,9 @@ class ChatBus:
                 pass
             if not ch.stop_event.is_set():
                 ch.stop_event.set()
+            # Same rule as stop(): a tool running in a worker thread is not reachable by
+            # task.cancel(), so kill the abortable ones explicitly before cancelling.
+            _abort_live_tools(ch.conv_id)
             task = ch.task
             try:
                 if task is not None and not task.done():
@@ -361,11 +394,19 @@ class ChatBus:
                 except asyncio.CancelledError:
                     return  # bus stopped / app shutting down - nothing to enforce anymore
                 if not t.done():
+                    # A tool that started AFTER the stop request is still killable work:
+                    # signal it once more before the await itself is cancelled.
+                    _abort_live_tools(conv_id)
                     logger.warning(f"[CHATBUS] conv={conv_id} did not stop within "
                                    f"{self._stop_grace_sec:.0f}s of the stop request - hard-cancelling task")
                     t.cancel()
 
-            asyncio.create_task(_backstop(), name=f"chat-stop-backstop-{conv_id[:8]}")
+            _spawn_background(_backstop(), name=f"chat-stop-backstop-{conv_id[:8]}")
+
+        # The turn may be inside a tool running in a worker thread (asyncio.to_thread);
+        # cancelling the task would only cancel the AWAIT and leave that work running. Kill
+        # the abortable calls now so the graceful path wins within the grace window.
+        _abort_live_tools(conv_id)
 
         logger.info(f"[CHATBUS] Stop requested for conv={conv_id} "
                     f"(status={ch.status.value}, task_running={bool(ch.task and not ch.task.done())})")

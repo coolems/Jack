@@ -30,6 +30,7 @@ from client_config import (
     AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION,
     AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
     AGENTIC_REPEAT_CALL_WINDOW,
+    AGENTIC_MAX_CONSECUTIVE_SAME_TOOL,
     AGENTIC_MAX_TOOL_ARGS_CHARS,
     AGENTIC_TRUNCATION_RESUME_THINKING,
     get_context_window,
@@ -472,7 +473,10 @@ async def run_react_loop(
     # REPEAT-TOOL-CALL GUARD (per turn): blocks the endless "same call -> same result ->
     # same call" loop. When the last N executed calls all match an incoming one exactly,
     # the duplicate is not executed and a [SYSTEM NOTICE] replaces its history entry.
-    repeat_guard = RepeatToolCallGuard(window=AGENTIC_REPEAT_CALL_WINDOW)
+    repeat_guard = RepeatToolCallGuard(
+        window=AGENTIC_REPEAT_CALL_WINDOW,
+        same_tool_limit=AGENTIC_MAX_CONSECUTIVE_SAME_TOOL,
+    )
 
     async def run_read(name, arguments):
         result = await tool_executor.execute(tool_name=name, tool_args=arguments,
@@ -1205,6 +1209,24 @@ async def run_react_loop(
                         tc, tool_executor, config, messages,
                         conversation_history, repeat_guard
                     )
+
+
+                # CONSECUTIVE SAME-TOOL GUARD (nudge, never a stop): a reasoning model can
+                # spin through the SAME tool with DIFFERENT arguments (grep pattern A, B, C,
+                # ...) that the identical-only repeat guard cannot see. Count calls to one
+                # tool name in a row; at the threshold inject ONE gentle convergence notice
+                # instead of burning the whole AGENTIC_MAX_TOOL_ITERATIONS budget.
+                for _tc in tool_calls:
+                    _tc_name = ((_tc.get("function") or {}).get("name", "")
+                                if isinstance(_tc, dict) else "")
+                    _notice = repeat_guard.track_same_tool(_tc_name)
+                    if _notice:
+                        messages.append({"role": "user", "content": _notice})
+                        logger.warning(
+                            "[AGENTIC.DEBUG] react_loop - SAME-TOOL SPIN: '%s' called repeatedly; "
+                            "injected convergence notice", _tc_name,
+                        )
+                        break
 
 
                 tool_iteration += 1
