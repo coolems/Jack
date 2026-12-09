@@ -81,6 +81,16 @@ const APPROVAL_DIALOG_CONFIG = {
         statusRunAll: '\u26A1 Allow-until-task-done enabled: network access requests will be approved without asking until this task ends.',
         statusDeny: '\u274C Connection denied - it stays blocked and the AI was told.'
     },
+    import: {
+        icon: '\u{1F4E6}',                    // 📦 (loading a native/restricted module)
+        title: 'Restricted import request',
+        allowLabel: '&#10003; Allow this import',
+        denyLabel: '&times; Block import',
+        runAllLabel: '&#9889; Allow until task done',
+        statusAllow: '\u2705 Import allowed - the module may load now for this run.',
+        statusRunAll: '\u26A1 Allow-until-task-done enabled: restricted imports will be approved without asking until this task ends.',
+        statusDeny: '\u274C Import blocked - the module did not load and the AI was told.'
+    },
     desktop: {
         icon: '\u{1F5A5}\uFE0F',              // 🖥️ (this machine's desktop / an app on it)
         title: 'Desktop access request',

@@ -202,3 +202,66 @@
             "user denied it or did not answer in time. Shells, interpreters and network "
             "tools are blocked from python_exec by default." % (what, str(detail)[:120]))
 
+    # ---- OUT-OF-SANDBOX NATIVE-IMPORT CONSENT GATE (2026-12-09) -------------
+    # A blocked native-code / child-process import (ctypes, cffi, multiprocessing,
+    # pty, webbrowser, venv, ensurepip, nt, _winapi, winreg) no longer dies instantly
+    # when BOTH a UI relay is live AND the profile allows native imports
+    # (JACK_PYEXEC_NATIVE_IMPORT=1 -- set by the parent only for profiles whose
+    # blocked-libs set is EMPTY, i.e. the admin clean set). Otherwise the original
+    # instant hard block stands (same fail-closed outcome, no waiting, no files).
+    # The gate writes a request file <working_root>/.temp/.jack_netreq/<id>.json with
+    # kind="import" and waits (same budget as the file/network/subprocess gates) for
+    # the parent's decision file. Decisions are cached per top-level module name for
+    # THIS run only; concurrent asks for the same module wait on ONE request. The
+    # relay infra (_NET_CONSENT_ON / _NATIVE_IMPORT_ALLOWED / _NET_REQ_DIR / _NET_LOCK
+    # / _jps_time / _jps_json / _jps_th2 / _NET_ASK_TIMEOUT) is DEFINED LATER in this
+    # same function and resolved at CALL time -- exactly like _exec_gate.
+    _IMPORT_DECIDED = {}   # module name -> "allow" | "deny"  (this run only)
+    _IMPORT_INFLIGHT = {}  # module name -> request_id       (dedupe concurrent asks)
+    def _import_gate(what, name):
+        if not (_NET_CONSENT_ON and _NATIVE_IMPORT_ALLOWED and _NET_REQ_DIR is not None):
+            raise PermissionError(
+                "python_exec sandbox: import of %r is blocked -- %s." % (name, what))
+        with _NET_LOCK:
+            d = _IMPORT_DECIDED.get(name)
+            rid = _IMPORT_INFLIGHT.get(name)
+            if d is None and rid is None:
+                import uuid as _jps_uuid
+                rid = _jps_uuid.uuid4().hex[:12]
+                req_path = _jps_os.path.join(_NET_REQ_DIR, rid + ".json")
+                try:
+                    with open(req_path, "w", encoding="utf-8") as _rf:
+                        _jps_json.dump({"request_id": rid, "kind": "import",
+                                        "module": name, "what": what}, _rf)
+                except Exception:
+                    raise PermissionError(
+                        "python_exec sandbox: import of %r is blocked -- %s." % (name, what))
+                _IMPORT_INFLIGHT[name] = rid
+        if d is None:
+            deadline = _jps_time.monotonic() + _NET_ASK_TIMEOUT
+            dec = None
+            while True:
+                try:
+                    with open(_jps_os.path.join(_NET_REQ_DIR, rid + ".decision.json"),
+                              "r", encoding="utf-8") as _df:
+                        dec = (_jps_json.load(_df) or {}).get("decision")
+                except Exception:
+                    dec = None
+                if dec in ("allow", "deny"):
+                    break
+                if _jps_time.monotonic() >= deadline:
+                    break  # no answer in time -> deny (fail-closed)
+                try:
+                    _jps_th2.Event().wait(0.15)
+                except Exception:
+                    _jps_time.sleep(0.15)
+            with _NET_LOCK:
+                _IMPORT_DECIDED[name] = dec if dec in ("allow", "deny") else "deny"
+                _IMPORT_INFLIGHT.pop(name, None)
+            d = _IMPORT_DECIDED[name]
+        if d == "allow":
+            return  # the user allowed this module -- let the import proceed
+        raise PermissionError(
+            "python_exec sandbox: import of %r was NOT allowed -- %s. The local user "
+            "denied it or did not answer in time." % (name, what))
+

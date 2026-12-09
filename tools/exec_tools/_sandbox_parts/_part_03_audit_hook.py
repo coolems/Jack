@@ -76,21 +76,19 @@
             elif event == "import":
                 name = str(args[0]).split(".")[0]
                 if name in ("ctypes", "_ctypes", "cffi"):
-                    _deny("import of native-code escape primitive", name)
+                    _import_gate("native-code escape primitive", name)
                 elif name in ("multiprocessing", "pty", "webbrowser", "venv", "ensurepip"):
-                    raise PermissionError(
-                        "python_exec sandbox: import of %r is blocked -- it can spawn "
-                        "unsandboxed child processes or launch external programs." % name
-                    )
+                    _import_gate(
+                        "it can spawn unsandboxed child processes or launch external programs",
+                        name)
                 elif name in ("nt", "_winapi", "winreg"):
                     # Raw Win32 file/registry APIs (hardening 2026-09-17). NOTE: on
                     # CPython 3.12 Windows these modules are PRELOADED before this
                     # hook runs, so the block is a no-op there -- the raw functions
                     # themselves are patched directly in stage "RAW WIN32" below.
-                    raise PermissionError(
-                        "python_exec sandbox: import of %r is blocked -- raw OS-level "
-                        "file/registry APIs bypass working_root containment." % name
-                    )
+                    _import_gate(
+                        "raw OS-level file/registry APIs bypass working_root containment",
+                        name)
             elif event == "subprocess.Popen":
                 # Fires for EVERY spawn path (subprocess.run/Popen, asyncio
                 # create_subprocess_*, popen2/os.system internals). Shape in 3.12:

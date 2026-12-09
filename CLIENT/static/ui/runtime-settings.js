@@ -42,7 +42,7 @@
 // gate, and an auto-answered question would invent an answer the user never gave. The
 // backend pins it to manual (config.CONSENT_NEVER_AUTO_KINDS), so there is no row for it
 // here and no key is ever posted for it.
-const CONSENT_KINDS = ['python', 'url', 'file', 'network', 'subprocess', 'desktop'];
+const CONSENT_KINDS = ['python', 'url', 'file', 'network', 'subprocess', 'import', 'desktop'];
 
 // --- Question dialog colour ---------------------------------------------------------
 // The tint of the ask_user_question card. settings.json key 'question_dialog_color';
@@ -113,7 +113,7 @@ async function resetQuestionDialogColor() {
     await saveRuntimeSettings();
 }
 
-COOLEMS.runtimeSettings = { mode: 'manual', seconds: 5, imageGenTier: 'auto', imageGenWidth: 600, imageGenHeight: 400, questionDialogColor: QUESTION_COLOR_DEFAULT, approvals: { python: { mode: 'manual', seconds: 5 }, url: { mode: 'manual', seconds: 5 }, file: { mode: 'manual', seconds: 5 }, network: { mode: 'manual', seconds: 5 }, subprocess: { mode: 'manual', seconds: 5 }, desktop: { mode: 'manual', seconds: 5 } } };
+COOLEMS.runtimeSettings = { mode: 'manual', seconds: 5, imageGenTier: 'auto', imageGenWidth: 600, imageGenHeight: 400, questionDialogColor: QUESTION_COLOR_DEFAULT, approvals: { python: { mode: 'manual', seconds: 5 }, url: { mode: 'manual', seconds: 5 }, file: { mode: 'manual', seconds: 5 }, network: { mode: 'manual', seconds: 5 }, subprocess: { mode: 'manual', seconds: 5 }, import: { mode: 'manual', seconds: 5 }, desktop: { mode: 'manual', seconds: 5 } } };
 COOLEMS._runtimeSettingsLoaded = false;   // true once a /api/settings sync succeeded this page session
 let _runtimeRefreshInFlight = null;       // in-flight promise guard (no duplicate concurrent fetches)
 
@@ -244,6 +244,7 @@ function _ensureDefaultRadioSelection() {
         ['fileConsentManual', 'fileConsentAuto'],
         ['networkConsentManual', 'networkConsentAuto'],
         ['subprocessConsentManual', 'subprocessConsentAuto'],
+        ['importConsentManual', 'importConsentAuto'],
         ['desktopConsentManual', 'desktopConsentAuto'],
         ['imgTierAuto', 'imgTierHigh', 'imgTierMid', 'imgTierLow']
     ];
@@ -387,6 +388,9 @@ async function saveRuntimeSettings() {
                     // but never sent - its selection was silently dropped on every save.
                     subprocess_consent_auto_approve: approvalsNow.subprocess.mode,
                     subprocess_consent_auto_approve_seconds: approvalsNow.subprocess.seconds,
+                    // (2026-12-09) import (Restricted import) consent - same detached pair.
+                    import_consent_auto_approve: approvalsNow.import.mode,
+                    import_consent_auto_approve_seconds: approvalsNow.import.seconds,
                     // (2026-11-07) desktop (Computer Use) consent - same detached pair.
                     desktop_consent_auto_approve: approvalsNow.desktop.mode,
                     desktop_consent_auto_approve_seconds: approvalsNow.desktop.seconds

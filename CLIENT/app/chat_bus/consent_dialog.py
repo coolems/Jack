@@ -7,6 +7,7 @@ Card kinds:
     file        sandboxed python_exec outside working_root             op + path line
     network     sandboxed python_exec connecting outside this machine  socket call line
     subprocess  sandboxed python_exec spawning a shell/tool            the command
+    import      sandboxed python_exec importing a native/child module  module + reason
     desktop     a Computer Use tool driving an application             app + description
     question    an ask_user_question card (not a permission gate)      the question JSON
 
@@ -35,7 +36,7 @@ logger = logging.getLogger("COOLEMS.ChatBus.ConsentDialog")
 #: AI asks the human, and the answer is free text. It has no auto-approve setting on
 #: purpose - auto-answering a question would invent an answer the user never gave, so the
 #: UI never starts a countdown for this kind (see static/ui/approval-dialog.js).
-KINDS = ("python", "url", "file", "network", "subprocess", "desktop", "question")
+KINDS = ("python", "url", "file", "network", "subprocess", "import", "desktop", "question")
 
 #: Every kind's card offers the "Allow until task done" (allow_category_until_done) button. 2026-07-18 rev4:
 #: grants are PER KIND - clicking it on a python card only unlocks later python cards; url /

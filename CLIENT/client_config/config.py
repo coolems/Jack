@@ -438,7 +438,7 @@ IMAGE_GEN_SIZE_MIN, IMAGE_GEN_SIZE_MAX = 32, 4096
 #: free text. It is listed here so every kind-driven loop stays complete, but it has NO
 #: UI row in Settings > Runtime and its pair is pinned to 'manual' - auto-answering a
 #: question would invent an answer the user never gave.
-CONSENT_KINDS = ("python", "url", "file", "network", "subprocess", "desktop", "question")
+CONSENT_KINDS = ("python", "url", "file", "network", "subprocess", "import", "desktop", "question")
 #: settings.json key names per kind (python keeps its historical python_exec_* keys).
 CONSENT_SETTING_KEYS = {
     "python":  ("python_exec_auto_approve",        "python_exec_auto_approve_seconds"),
@@ -446,6 +446,7 @@ CONSENT_SETTING_KEYS = {
     "file":    ("file_consent_auto_approve",       "file_consent_auto_approve_seconds"),
     "network": ("network_consent_auto_approve",    "network_consent_auto_approve_seconds"),
     "subprocess": ("subprocess_consent_auto_approve", "subprocess_consent_auto_approve_seconds"),  # (2026-10-24)
+    "import":  ("import_consent_auto_approve",     "import_consent_auto_approve_seconds"),  # (2026-12-09)
     "desktop": ("desktop_consent_auto_approve",    "desktop_consent_auto_approve_seconds"),  # (2026-11-07)
     "question": ("question_consent_auto_approve",  "question_consent_auto_approve_seconds"),  # pinned manual
 }

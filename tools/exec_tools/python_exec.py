@@ -246,6 +246,15 @@ def _make_net_ask_callback(ctx, working_dir):
                 payload = ("# attempted by the approved python_exec code (operation: %s)" % op)
                 description = ("The Python code you approved is trying to ACCESS A FILE OUTSIDE your "
                                "working_root. Operation: %s on path: %s." % (op, fpath))
+            elif kind == "import":
+                # OUT-OF-SANDBOX NATIVE-IMPORT CONSENT (2026-12-09): the approved script wants
+                # to import a native/child-process module the sandbox blocks by default
+                # (ctypes/cffi/multiprocessing/pty/webbrowser/venv/ensurepip/nt/_winapi/winreg).
+                module = str(req.get("module", "?"))
+                what = str(req.get("what", "?"))
+                payload = ("import %s   # attempted by the approved python_exec code" % module)
+                description = ("The Python code you approved is trying to IMPORT A RESTRICTED "
+                               "MODULE (%s). Reason: %s." % (module, what))
             else:
                 host = str(req.get("host", "?"))
                 port = req.get("port", "")
@@ -1005,6 +1014,12 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
     # is live for this run. =1 -> its socket gate writes .temp/.jack_netreq/<id>.json and
     # waits for our decision file; =0 -> original instant hard block, no waiting.
     env["JACK_PYEXEC_NET_CONSENT"] = "1" if net_ask_callback is not None else "0"
+    # NATIVE-IMPORT CONSENT (2026-12-09): tell the child whether this profile's blocked-libs
+    # set is EMPTY (admin clean set) so its import gate can ASK instead of hard-blocking
+    # native/child-process imports. A non-empty (restricted) set keeps the original hard
+    # block even when a UI relay is live. Cleared above with all other JACK_PYEXEC_* state,
+    # so only THIS process's env counts.
+    env["JACK_PYEXEC_NATIVE_IMPORT"] = "1" if not _get_blocked_libs() else "0"
     _netask_to = os.environ.get("JACK_PYEXEC_NET_ASK_TIMEOUT", "").strip()
     if _netask_to:
         env["JACK_PYEXEC_NET_ASK_TIMEOUT"] = _netask_to  # optional admin override of the child's ask timeout

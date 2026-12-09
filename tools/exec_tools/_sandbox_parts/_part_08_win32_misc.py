@@ -221,6 +221,13 @@
     # Without a responder we keep the ORIGINAL instant hard block -- no waiting, no files.
     _NET_CONSENT_ON = (_jps_os.environ.get("JACK_PYEXEC_NET_CONSENT", "0") or "").strip() in ("1", "true", "yes")
 
+    # NATIVE-IMPORT CONSENT SWITCH (2026-12-09): the PARENT sets JACK_PYEXEC_NATIVE_IMPORT=1
+    # only when the authenticated profile's python_exec blocked-libs set is EMPTY (admin
+    # clean set). With it off, a blocked native/child-process import keeps the original
+    # hard block even when a UI relay is live -- a restricted profile can never be talked
+    # into importing ctypes/multiprocessing etc.
+    _NATIVE_IMPORT_ALLOWED = (_jps_os.environ.get("JACK_PYEXEC_NATIVE_IMPORT", "0") or "").strip() in ("1", "true", "yes")
+
     import json as _jps_json
     import time as _jps_time
     _NET_REQ_DIR = None
@@ -505,7 +512,7 @@
                     # loader load of _ctypes.pyd fires no import event (verified F8), so
                     # apply the identical policy here.
                     if top in ("ctypes", "_ctypes", "cffi"):
-                        _deny("native extension load of blocked native-code primitive", name)
+                        _import_gate("native-code escape primitive", name)
                     p = getattr(self, "path", None)
                     if isinstance(p, (str, bytes)):
                         s = p.decode("utf-8", "replace") if isinstance(p, bytes) else str(p)
