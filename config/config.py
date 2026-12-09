@@ -28,6 +28,11 @@ CONTEXT_WINDOW_TOKENS: int = 185000             # Total token budget for model c
 # budget, see. To actually run 185000 on Strata, start Strata itself with --max-context 185000 -
 # Jack never resizes a backend it only attaches to.
 
+# (2026-12 context overflow) Agentic/tool turns need room for the system prompt + tool schema
+# + the user message; a node with fewer tokens per slot can never serve one. Nodes below this
+# floor stay usable for simple non-tool chats but are refused up front for tool requests.
+MIN_AGENTIC_CONTEXT_TOKENS: int = 8192
+
 # --- Provider / Model ---
 PROVIDER: str = "coolems_server"                        # Relay mode for server
 # Local LLM engine behind coolems_server (2026-11 strata backend, 2026-11 deepseek backend):

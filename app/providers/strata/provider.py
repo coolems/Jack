@@ -30,7 +30,7 @@ from ..llama.non_streaming import chat_non_streaming as _chat_non_streaming
 from ..llama.server import get_current_model as _get_current_model
 from ..llama.model_identity import model_key as model_key_of
 from ..llama.vision_support import VisionNotAvailableError
-from ..llama.errors import BackendUnavailableError
+from ..llama.errors import BackendUnavailableError, ContextWindowExceededError
 
 logger = logging.getLogger("COOLEMS.Provider.Strata")
 
@@ -89,6 +89,17 @@ class StrataProvider(LlamaProvider):
                 model=getattr(exc, "model", None),
                 retry_after_sec=getattr(exc, "retry_after_sec", None),
                 oom=bool(getattr(exc, "oom", False)),
+                reason=getattr(exc, "reason", "") or reworded,
+            )
+        if isinstance(exc, ContextWindowExceededError):
+            # Preserve the typed signal AND its numbers (prompt_tokens / context_window)
+            # through the reword, so run_chat_core still tags the frame and the CLIENT can
+            # trim/switch. A bare type(exc)(reworded) would drop both fields.
+            return ContextWindowExceededError(
+                reworded,
+                model=getattr(exc, "model", None),
+                prompt_tokens=getattr(exc, "prompt_tokens", None),
+                context_window=getattr(exc, "context_window", None),
                 reason=getattr(exc, "reason", "") or reworded,
             )
         if isinstance(exc, ConnectionError):

@@ -13,7 +13,7 @@ import asyncio
 import logging
 from typing import Optional
 
-from config import CONTEXT_WINDOW_TOKENS, QUEUE_MODEL_WAIT_SEC
+from config import CONTEXT_WINDOW_TOKENS, MIN_AGENTIC_CONTEXT_TOKENS, QUEUE_MODEL_WAIT_SEC
 from app.logging_config import lifecycle
 from .queue_manager import RequestQueue
 from .request import ChatRequest
@@ -252,6 +252,25 @@ class WorkerPool:
             logger.error("[WORKERS] %s", msg)
             await self._send(req.sink, {
                 "type": "error", "message": msg, "retryable": True,
+                "backend": backend.info(),
+            })
+            return
+
+        # (2026-12 context overflow) A node whose per-slot context is below the agentic floor
+        # cannot hold the system prompt + tool schema + user message: the backend answers an
+        # HTTP 400 "exceeds the available context size" on EVERY tool request. Refuse up front
+        # with an actionable message so the user fixes the node (raise max-context / fewer
+        # slots) instead of getting a bare provider error. Non-tool chats still work.
+        if req.tools and backend.ctx_per_slot is not None \
+                and backend.ctx_per_slot < MIN_AGENTIC_CONTEXT_TOKENS:
+            msg = (f"Backend {backend.label} has only {backend.ctx_per_slot} tokens of context "
+                   f"per slot - too small for tool use (need >= {MIN_AGENTIC_CONTEXT_TOKENS}). "
+                   f"Restart the node with a higher max-context / fewer slots, or pick a "
+                   f"larger model.")
+            backend.bump_error(msg)
+            logger.error("[WORKERS] %s", msg)
+            await self._send(req.sink, {
+                "type": "error", "message": msg, "retryable": False,
                 "backend": backend.info(),
             })
             return

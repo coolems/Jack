@@ -83,6 +83,7 @@ def _is_backend_unavailable(status_code: int, body: str) -> bool:
 #: rejects these BEFORE generation; the fix is to send less context, never to wait.
 _CONTEXT_WINDOW_MARKERS = (
     "exceeds the context window",
+    "exceeds the available context size",
     "requests are never truncated",
     "prompt is too long",
     "prompt too long",
@@ -91,6 +92,21 @@ _CONTEXT_WINDOW_MARKERS = (
 #: "request exceeds the context window: prompt (305082/321877 tokens) > 262144; ..."
 _CONTEXT_WINDOW_400_RE = re.compile(
     r"prompt\s*\(\s*(\d+)\s*/\s*(\d+)\s*tokens?\s*\)\s*>\s*(\d+)", re.IGNORECASE)
+
+#: llama.cpp "request (5429 tokens) exceeds the available context size (4096 tokens)".
+_CONTEXT_WINDOW_LLAMACPP_RE = re.compile(
+    r"request\s*\(\s*(\d+)\s*tokens?\s*\)\s*exceeds\s+the\s+available\s+context\s+size"
+    r"\s*\(\s*(\d+)\s*tokens?\s*\)", re.IGNORECASE)
+
+#: Basalt "request exceeds the context window: prompt (68020 tokens) leaves no room to answer
+#: in the context (65536); requests are never truncated", and its max-tokens variant
+#: "prompt (N tokens) + max tokens (M) exceeds the context (C); requests are never truncated".
+_CONTEXT_WINDOW_BASALT_RE = re.compile(
+    r"prompt\s*\(\s*(\d+)\s*tokens?\s*\)\s*(?:"
+    r"leaves no room to answer in the context\s*\(\s*(\d+)\s*\)"
+    r"|"
+    r"\+ max tokens\s*\(\s*\d+\s*\)\s*exceeds the context\s*\(\s*(\d+)\s*\)"
+    r")", re.IGNORECASE)
 
 
 def _is_context_window_exceeded(status_code: int, body: str) -> bool:
@@ -106,7 +122,105 @@ def _parse_context_window_400(body: str):
     m = _CONTEXT_WINDOW_400_RE.search(body or "")
     if m:
         return int(m.group(1)), int(m.group(3))
+    m = _CONTEXT_WINDOW_LLAMACPP_RE.search(body or "")
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = _CONTEXT_WINDOW_BASALT_RE.search(body or "")
+    if m:
+        return int(m.group(1)), int(m.group(2) or m.group(3))
     return None, None
+
+
+#: Fraction of the window above which the chars/4 estimate is no longer trusted for the
+#: OUTPUT clamp and the engine's own tokenizer is asked instead. Below it the clamp is inert
+#: (the free room is already larger than LLAMA_SERVER_MAX_NEW_TOKENS), so a normal chat never
+#: pays for the extra probe.
+_TOKENIZE_PROBE_WINDOW_FRACTION = 0.55
+
+#: Short timeout for the /tokenize probe: it is advisory, so it may never delay a request.
+_TOKENIZE_TIMEOUT_SEC = 10.0
+
+#: Nodes that answered /tokenize with "no such endpoint" (Basalt, Ollama, hosted APIs).
+#: Remembered per api_url so the probe is not re-paid on every request of a non-llama node.
+_TOKENIZE_UNSUPPORTED = set()
+
+
+def _prompt_text_for_tokenize(messages, tools=None):
+    """(flattened prompt text, attached image count) for an exact /tokenize count.
+
+    Mirrors what _msg_chars charges MINUS the image blobs: text and tool-call arguments are
+    tokenized for real, while every image keeps its flat VISION estimate (the CLIP encoder's
+    cost, not the base64 payload size). Chat-template markers are not reproduced, so the count
+    sits a few tokens below the engine's own - close enough to steer the output clamp, and
+    never used to refuse a request.
+    """
+    parts = []
+    images = 0
+    for m in messages:
+        if not isinstance(m, dict):
+            continue
+        content = m.get("content", "")
+        if isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "text":
+                    parts.append(str(part.get("text", "")))
+                elif part.get("type") == "image_url":
+                    images += 1
+            imgs = m.get("images")
+            if isinstance(imgs, list):
+                images += len(imgs)
+        else:
+            parts.append(str(content))
+        tcs = m.get("tool_calls")
+        if tcs:
+            try:
+                parts.append(json.dumps(tcs))
+            except (TypeError, ValueError):
+                parts.append(str(tcs))
+        parts.append("\n")
+    if tools:
+        try:
+            parts.append(json.dumps(tools))
+        except (TypeError, ValueError):
+            parts.append(str(tools))
+    return "".join(parts), images
+
+
+async def _count_prompt_tokens(api_url: str, text: str) -> Optional[int]:
+    """Exact prompt token count from the engine's /tokenize, or None when it cannot be had.
+
+    Strictly advisory. Every failure path (endpoint missing, timeout, odd body, unparsable
+    JSON) returns None so the caller keeps its chars/4 estimate; a chat request must never
+    fail or hang because a tokenizer probe did.
+    """
+    if not text:
+        return None
+    if api_url in _TOKENIZE_UNSUPPORTED:
+        return None
+    try:
+        client = await get_async_client()
+        resp = await client.post(
+            f"{api_url}/tokenize",
+            json={"content": text},
+            timeout=_TOKENIZE_TIMEOUT_SEC,
+        )
+        if resp.status_code in (404, 405, 501):
+            _TOKENIZE_UNSUPPORTED.add(api_url)
+            logger.debug(f"[CONTEXT-GUARD] {api_url} exposes no /tokenize - using estimate")
+            return None
+        if resp.status_code != 200:
+            logger.debug(
+                f"[CONTEXT-GUARD] /tokenize HTTP {resp.status_code} - using chars/4 estimate")
+            return None
+        tokens = resp.json().get("tokens")
+        if isinstance(tokens, list) and tokens:
+            return len(tokens)
+        return None
+    except Exception as e:
+        logger.debug(f"[CONTEXT-GUARD] /tokenize probe failed ({e}) - using chars/4 estimate")
+        return None
 
 
 def _thinking_policy_for(api_url: str, model: str) -> ThinkingPolicy:
@@ -451,6 +565,32 @@ async def chat_stream(
         _THINK_RESERVE_TOKENS = dict(_THINK_RESERVE_TOKENS)
         _THINK_RESERVE_TOKENS[_thinking_mode] = _budget
     _reserve = _THINK_RESERVE_TOKENS.get(_thinking_mode, 0) if think_display else 0
+    # ---- SIZE DECISION: never on a guess ----
+    # chars/4 is only an average, and a bad one: measured on real prompts it runs ~5.9
+    # chars/token for repetitive prose and ~3.7 for digit/JSON-heavy text, so it is wrong in
+    # BOTH directions. Refusing here on that guess rejected a prompt the engine answered fine
+    # (over-estimate) and still let an overflowing one through (under-estimate). The engine is
+    # the authority: an oversized prompt comes back as an HTTP 400 that
+    # _is_context_window_exceeded turns into ContextWindowExceededError WITH the real token
+    # counts, and the CLIENT trims history and re-sends - that is how the whole answer is got.
+    # The estimate is still needed for the OUTPUT clamp, which only bites when the window is
+    # nearly full: that is the one place an exact count is worth asking the engine for.
+    if est_prompt_tokens > int(window * _TOKENIZE_PROBE_WINDOW_FRACTION):
+        _probe_text, _probe_images = _prompt_text_for_tokenize(messages, tools)
+        _exact = await _count_prompt_tokens(api_url, _probe_text)
+        if _exact:
+            est_prompt_tokens = _exact + _probe_images * _VISION_TOKENS_PER_IMAGE
+            logger.info(
+                f"[CONTEXT-GUARD] /tokenize reports {est_prompt_tokens} prompt tokens "
+                f"({_exact} text + {_probe_images} image(s) charged at "
+                f"{_VISION_TOKENS_PER_IMAGE}) of the {window}-token window"
+            )
+            if est_prompt_tokens > window:
+                logger.warning(
+                    f"[CONTEXT-GUARD] Prompt ({est_prompt_tokens}) exceeds the window "
+                    f"({window}) - the engine will reject it and the CLIENT will trim and "
+                    f"re-send. Output room is 0 for this attempt."
+                )
     _room = max(0, window - est_prompt_tokens - 512)
     # max_tokens is a ceiling, so it is never raised above the room the window actually has.
     # The reserve only says how much of that room reasoning is likely to take.

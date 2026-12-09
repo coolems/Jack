@@ -19,6 +19,7 @@ tools_response 'config_constants' (see app/providers/coolems/tool_scanner/config
 from .config import (
     # Context / Token Limits
     CONTEXT_WINDOW_TOKENS,
+    MIN_AGENTIC_CONTEXT_TOKENS,
 
     # Provider Selection
     PROVIDER,

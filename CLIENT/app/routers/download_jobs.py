@@ -418,9 +418,14 @@ def create_download_jobs_router() -> APIRouter:
                 return {"ok": True, "erased": "job", "erased_file": False,
                         "kept_job": False}
             live = _live_worker_pid(conn)
-            if live and int(row.get("pid") or 0) == live:
+            # "Being transferred" is a fact about THIS job, not about the worker: the row
+            # keeps the worker's pid after it finishes, and one worker serves every job, so
+            # a done row owned by a worker that is busy with ANOTHER job is not being
+            # written. Only a running row whose owner is the live worker is off limits.
+            if (row.get("status") == "running"
+                    and live and int(row.get("pid") or 0) == live):
                 # The transfer is being written right now: never pull the file out from
-                # under the worker. The panel hides the button in these states anyway.
+                # under the worker. The panel hides the button in this state anyway.
                 raise HTTPException(
                     status_code=409,
                     detail=f"cannot erase the file of a job that is being transferred"

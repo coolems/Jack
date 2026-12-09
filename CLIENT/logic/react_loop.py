@@ -107,6 +107,7 @@ def _is_context_exhaustion(err: BaseException) -> bool:
     text = str(err)
     return ("truncated its own tool-call" in text
             or "exceeds the context window" in text
+            or "exceeds the available context size" in text
             or "requests are never truncated" in text)
 
 
@@ -853,12 +854,42 @@ async def run_react_loop(
                         if messages[_pi].get("role") == "user":
                             live_protected.append(_pi)
                             break
-                    # Same LOCAL-estimate units as the other trims: 0.75 of the history budget
-                    # minus the tool schema AND the server overhead, so the aggressive trim
-                    # really leaves room in what llama.cpp counts. LOOP RULE: it may shrink the
-                    # CURRENT LOOP only after the guardian already spoke (a continue plan
-                    # exists) - otherwise it eats previous turns only.
-                    aggressive_limit = max(1024, int(token_limit * 0.75) - est_tools_tokens - anchor_overhead)
+                    # Same LOCAL-estimate units as the other trims, but sized against the
+                    # SERVER-reported window (not the fleet-wide budget): a node that answered
+                    # with a small window (e.g. 4096) must be trimmed to ITS limit, not the
+                    # 185000 the client assumed. Falls back to the local budget when the frame
+                    # carried no window. LOOP RULE: it may shrink the CURRENT LOOP only after
+                    # the guardian already spoke (a continue plan exists) - otherwise it eats
+                    # previous turns only.
+                    err_window = getattr(_prov_err, "context_window", None) or window_tokens or token_limit
+                    _protected = [messages[i] for i in dict.fromkeys(live_protected)]
+                    _floor = get_token_count(_protected) + est_tools_tokens + anchor_overhead
+                    # The local floor is a chars/4 estimate, and chars/4 runs ~5.9 chars/token
+                    # on repetitive prose but ~3.7 on digit/JSON-heavy text - giving up on it
+                    # alone would refuse payloads that actually fit. The engine reported the
+                    # REAL prompt size for the request it just rejected, so rescale the floor
+                    # by the measured error first. Only a floor that still does not fit the
+                    # window - the truly impossible case - stops the run here.
+                    _real_prompt = getattr(_prov_err, "prompt_tokens", None)
+                    _est_sent = get_token_count(messages) + est_tools_tokens + anchor_overhead
+                    _scale_note = "local estimate"
+                    if _real_prompt and _est_sent > 0:
+                        _floor = int(_floor * (_real_prompt / _est_sent))
+                        _scale_note = (f"engine reported {_real_prompt} tokens for an "
+                                       f"estimated {_est_sent}")
+                    if _floor >= err_window:
+                        logger.error(
+                            f"[AGENTIC.DEBUG] react_loop - CONTEXT RECOVERY IMPOSSIBLE: "
+                            f"irreducible payload (system prompt + tools + current input) "
+                            f"needs ~{_floor} of {err_window} tokens available "
+                            f"({_scale_note}). Use a larger model."
+                        )
+                        raise RuntimeError(
+                            "The request cannot fit this model's context window "
+                            f"(~{_floor} tokens needed vs {err_window} available). "
+                            "Switch to a larger model or a node with more context."
+                        )
+                    aggressive_limit = max(1024, int(err_window * 0.75) - est_tools_tokens - anchor_overhead)
                     messages = safe_trim_history(
                         messages, aggressive_limit, live_protected,
                         loop_start=_loop_boundary(messages),

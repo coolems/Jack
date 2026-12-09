@@ -314,6 +314,26 @@ async def run_chat_core(server_provider, provider, sink, *, model: str, messages
     return False
 
 
+def _shim_context_window(model: str) -> Optional[int]:
+    """ctx/slot of the backend serving *model*, for the legacy direct/relay shims.
+
+    The queue worker already threads backend.ctx_per_slot into run_chat_core; these shims
+    bypass the queue, so they look the window up from the registry. Best-effort: None when
+    the registry is unavailable or the model is unknown, which keeps the fleet-wide fallback.
+    """
+    try:
+        from ..llama.backend_registry import get_registry
+        reg = get_registry()
+        if reg is None:
+            return None
+        for b in reg.backends_for_model(model or ""):
+            if b.ctx_per_slot:
+                return int(b.ctx_per_slot)
+    except Exception:
+        pass
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Legacy entry points — thin shims over run_chat_core (signatures unchanged)
 # ---------------------------------------------------------------------------
@@ -345,6 +365,7 @@ async def relay_chat_websocket_direct(server_provider, msg: dict, ws):
         model=model, messages=messages, temperature=temperature,
         enable_thinking=enable_thinking, conv_id=conv_id, tools=tools,
         stop_event=server_stop_event,
+        context_window=_shim_context_window(model),
         user_info=getattr(ws, "_user_info", None),
     )
 
@@ -380,5 +401,6 @@ async def relay_chat_websocket(server_provider, msg: dict, ws, user_info=None):
         model=model, messages=messages, temperature=temperature,
         enable_thinking=enable_thinking, conv_id=conv_id, tools=tools,
         stop_event=server_stop_event,
+        context_window=_shim_context_window(model),
         user_info=user_info,
     )
