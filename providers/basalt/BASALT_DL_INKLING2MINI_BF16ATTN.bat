@@ -1,33 +1,35 @@
 @echo off
 setlocal EnableExtensions
-title Basalt pack download - Qwen4-35B-A3B Basalt NVFP4
+title Basalt pack download - Inkling-2-Mini NVFP4-MX8 BF16-ATTN
 color 0B
 
 rem ===========================================================================
-rem  Standalone, resumable download of the official jesdga Qwen4-35B-A3B-Basalt
-rem  NVFP4 pack. The worker runs fully detached (no console, no job object), so
-rem  it is not tied to this window or to the Jack UI. This window only watches
-rem  it: closing it or pressing Ctrl+C stops the watch, never the download.
+rem  Standalone, resumable download of the harshav Inkling-2-Mini
+rem  NVFP4-MX8-BF16-ATTN pack. The worker runs fully detached (no console, no
+rem  job object), so it is not tied to this window or to the Jack UI. This window
+rem  only watches it: closing it or pressing Ctrl+C stops the watch, never the
+rem  download.
 rem
-rem    BASALT_DL_QWEN4_NVFP4.bat            start or resume, then watch
-rem    BASALT_DL_QWEN4_NVFP4.bat status     one status line, exit
-rem    BASALT_DL_QWEN4_NVFP4.bat stop       stop the worker, resume later
-rem    BASALT_DL_QWEN4_NVFP4.bat clean      delete the .parts folder
+rem    BASALT_DL_INKLING2MINI_BF16ATTN.bat            start or resume, then watch
+rem    BASALT_DL_INKLING2MINI_BF16ATTN.bat status     one status line, exit
+rem    BASALT_DL_INKLING2MINI_BF16ATTN.bat stop       stop the worker, resume later
+rem    BASALT_DL_INKLING2MINI_BF16ATTN.bat clean      delete the .parts folder
 rem
-rem  Pack: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt
-rem  32.02 GiB (34,384,266,479 bytes), .basalt format v2,
-rem  NVFP4 routed experts, int8 dense rows, IQ4_NL n-gram table,
-rem  DFlash 2 drafter inside.
+rem  Pack: https://huggingface.co/harshav/Inkling-2-Mini-Basalt
+rem  18.82 GiB (20,210,354,301 bytes), .basalt format v2,
+rem  NVFP4 routed experts (layers 0-19), MXFP8 routed experts (layers 20-23),
+rem  BF16 attention projections, vision encoder and DSpark drafter inside.
+rem  Needs a Basalt build with BF16-ATTN support.
 rem ===========================================================================
 
-set "URL=https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/main/Qwen4-35B-A3B-NVFP4.basalt"
-set "DEST=D:\AI\ZZ_models\Basalt070_qwen4_nvfp4"
-set "NAME=Qwen4-35B-A3B-NVFP4.basalt"
 set "HERE=%~dp0"
+set "URL=https://huggingface.co/harshav/Inkling-2-Mini-Basalt/resolve/main/Inkling-2-Mini-NVFP4-MX8-BF16-ATTN.basalt"
+set "DEST=%HERE%models"
+set "NAME=Inkling-2-Mini-NVFP4-MX8-BF16-ATTN.basalt"
 set "PY=%HERE%.venv\Scripts\python.exe"
 set "MGR=%HERE%pack_manager.py"
 set "DL=%HERE%pack_downloader.py"
-set "SIZE_GIB=32.02"
+set "SIZE_GIB=18.82"
 set "ACTION=%~1"
 if "%ACTION%"=="" set "ACTION=run"
 
@@ -37,7 +39,7 @@ if not exist "%DL%" echo [x] missing %DL%& goto fail
 if not exist "%DEST%" mkdir "%DEST%" 2>nul
 
 echo ==============================================================
-echo  Basalt pack : Qwen4-35B-A3B Basalt NVFP4   %SIZE_GIB% GiB
+echo  Basalt pack : Inkling-2-Mini NVFP4-MX8 BF16-ATTN   %SIZE_GIB% GiB
 echo  target      : %DEST%\%NAME%
 echo  engine      : %HERE%bin\basalt.exe
 echo  action      : %ACTION%
@@ -76,8 +78,8 @@ goto afterclean
 echo [i] keeping the .parts folder - you can delete it later with: %~nx0 clean
 :afterclean
 echo.
-echo [i] next step:  ZZZ_BASALT_CLI_QWEN4_NVFP4.bat check
-echo                ZZZ_BASALT_CLI_QWEN4_NVFP4.bat
+echo [i] next step:  ZZZ_BASALT_CLI_INKLING2MINI_BF16ATTN.bat check
+echo                ZZZ_BASALT_CLI_INKLING2MINI_BF16ATTN.bat
 goto end_ok
 
 :stopped

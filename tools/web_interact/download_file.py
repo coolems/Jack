@@ -22,9 +22,10 @@ __tool_description__ = {
                 },
                 "download_dir": {
                     "type": "string",
-                    "description": ("Save directory - relative stays inside working_root, an ABSOLUTE "
-                                    "path (e.g. D:\\models) saves anywhere on this machine after the "
-                                    "local user allows that folder. '' (default) = .temp/downloads."),
+                    "description": ("Save directory, used exactly as given: an ABSOLUTE path "
+                                    "(e.g. D:\\models) is taken verbatim, any other name is "
+                                    "relative to working_root. '' (default) = "
+                                    ".temp/downloads."),
                     "default": ""
                 },
                 "use_browser_context": {
@@ -249,6 +250,41 @@ def _looks_like_challenge(status: int, content_type: str, body: bytes) -> bool:
             and "html" in (content_type or "").lower())
 
 
+# --- Download target (inline on purpose, 2026-12) ---------------------------------------
+# No alias table, no shell-folder lookup, no env expansion: the directory the caller names
+# IS the directory used. Absolute -> verbatim, relative -> against working_root,
+# '' / '.' / 'root' -> the default landing folder.
+DOWNLOADS_DIRNAME = ".temp"
+DOWNLOADS_SUBDIR = "downloads"
+
+
+def _norm_path(path: str) -> str:
+    """Absolute, realpath'd, case-folded form of a path ('' when empty)."""
+    text = str(path or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    return os.path.normcase(os.path.realpath(os.path.abspath(text)))
+
+
+def _resolve_target_dir(working_root: str, download_dir: str = "") -> str:
+    """Absolute directory a download is written to."""
+    root = os.path.normpath(os.path.abspath(str(working_root or ".")))
+    text = str(download_dir or "").strip().strip('"').strip("'")
+    if not text or text in (".", "root"):
+        return os.path.realpath(os.path.join(root, DOWNLOADS_DIRNAME, DOWNLOADS_SUBDIR))
+    if os.path.isabs(text) or os.path.splitdrive(text)[0]:
+        return os.path.realpath(text)
+    return os.path.realpath(os.path.normpath(os.path.join(root, text)))
+
+
+def _is_inside_working_root(path: str, working_root: str) -> bool:
+    """True when *path* is working_root itself or anything below it."""
+    target, root = _norm_path(path), _norm_path(working_root)
+    if not target or not root:
+        return False
+    return target == root or target.startswith(root + os.sep)
+
+
 async def download_file(url: str, filename: str = None, download_dir: str = "", use_browser_context: bool = True) -> str:
     """
         Queue a file download that runs in a DETACHED background worker process.
@@ -260,10 +296,9 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
         Args:
             url: The URL to download
             filename: Optional filename (inferred from URL if not provided)
-            download_dir: Directory to save to. Relative paths are resolved against
-                          working_root; an ABSOLUTE path is used as given, so the file can
-                          land anywhere on this machine. Default (''):
-                          <working_root>/.temp/downloads.
+            download_dir: Directory to save to, used exactly as given - an ABSOLUTE path is
+                          taken verbatim, any other name is resolved against working_root.
+                          Default (''): <working_root>/.temp/downloads.
             use_browser_context: Kept for API compatibility; queued downloads always use
                                  plain HTTP with full browser-like headers.
 
@@ -301,10 +336,8 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
     except Exception as e:
         return _with_rule(f"Error: working_root not configured, cannot resolve a safe download location ({e}).")
 
-    from tools.download_paths import is_inside_working_root, resolve_target_dir
-
     try:
-        download_dir = resolve_target_dir(wr, download_dir)
+        download_dir = _resolve_target_dir(wr, download_dir)
     except Exception as e:
         return _with_rule(f"Error: cannot resolve the download directory ({e}).")
 
@@ -329,7 +362,7 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
     # Belt and braces for the in-root case: realpath resolves symlinks/'..' so the file can
     # never slip out of working_root. An absolute out-of-root target is the caller's choice
     # and is used verbatim - no substitution, no second opinion.
-    if is_inside_working_root(download_dir, wr):
+    if _is_inside_working_root(download_dir, wr):
         from ..utils import guard_path_inside_working_root
         try:
             guard_path_inside_working_root(filepath, wr, label="Download file path")

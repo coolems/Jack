@@ -1,39 +1,51 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Basalt CLI - Qwen4-35B-A3B Uncensored NVFP4 endpoint (port 8087)
+title Basalt CLI - Qwen3.8-Flash-Next UD-IQ3_XXS endpoint (port 8084)
 
 rem ===========================================================================
-rem  ZZZ_BASALT_CLI_QWEN4_NVFP4_UNCENSORED.bat - one Basalt CLI call
-rem  (basalt serve) for the Qwen4-35B-A3B Uncensored NVFP4 pack, nothing else.
+rem  ZZZ_BASALT_CLI_QWEN38_FLASH_NEXT_IQ3_XXS.bat - one Basalt CLI call
+rem  (basalt serve) for the jesdga Qwen3.8-Flash-Next UD-IQ3_XXS pack,
+rem  nothing else.
 rem
-rem  Same layout as ZZZ_BASALT_CLI_QWEN4_NVFP4.bat; only the pack, the alias,
-rem  the port and the config name differ. This file lives in the providers\
-rem  basalt root (the folder holding bin\, serve\, cli\, .venv); paths under
-rem  this folder are built from "%~dp0", the pack itself is named absolutely.
+rem  This file lives in the providers\basalt root (the folder holding bin\,
+rem  serve\, cli\, .venv). Paths under this folder are built from "%~dp0";
+rem  the pack itself is on D: and is named absolutely at PACK / PACKJSON below.
 rem
-rem  - port 8087 bound to 0.0.0.0  -> broadcast on the local network
+rem  - port 8084 bound to 0.0.0.0  -> broadcast on the local network
 rem    (8081 Strata, 8082 the 27B CLI, 8083 the looped node, 8084 Flash-Next
 rem     256k, 8085 the EDUPEX teacher, 8086 Qwen4 Uncensored NVFP4, 8087 the
-rem     Q8_K_XL CLI, 8088 the Basalt NVFP4 CLI - 8087 is this one)
+rem     Q8_K_XL CLI - 8088 is the Qwen4 NVFP4 CLI - 8084 is this one)
 rem  - no API key by default. Set BASALT_API_KEY before calling to require one.
 rem  - writes its own run config per start:
-rem      cli\basalt-cli-qwen4-35b-a3b-uncensored-nvfp4.json
+rem      cli\basalt-cli-qwen3.8-flash-next-ud-iq3-xxs.json
 rem
 rem  Usage:
-rem    ZZZ_BASALT_CLI_QWEN4_NVFP4_UNCENSORED.bat          write the config,
-rem                                            validate it, start the endpoint
-rem    ZZZ_BASALT_CLI_QWEN4_NVFP4_UNCENSORED.bat check   write + validate the
-rem                                            config, print the GPU plan, exit
+rem    ZZZ_BASALT_CLI_QWEN38_FLASH_NEXT_IQ3_XXS.bat          write the config,
+rem                                                          validate it,
+rem                                                          start the endpoint
+rem    ZZZ_BASALT_CLI_QWEN38_FLASH_NEXT_IQ3_XXS.bat check    write + validate
+rem                                                          the config, print
+rem                                                          the GPU plan, exit
 rem
-rem  Pack (.basalt format v2), downloaded to
-rem      D:\AI\ZZ_models\Basalt070_qwen4_nvfp4_uncensored\Qwen4-35B-A3B-Uncensored-NVFP4.basalt
-rem  PACK_BYTES below is the FINAL byte count of that pack. The size check in
-rem  the preflight is advisory only: a mismatch prints a warning and the
-rem  endpoint starts anyway, so a finished download is never blocked by a stale
-rem  number in this file.
+rem  Pack (jesdga/Qwen3.8-Flash-Next-Basalt on Hugging Face, .basalt format v2):
+rem  Qwen3.8-FN-UD-IQ3_XXS.basalt, 87,602,085,467 bytes (81.59 GiB), downloaded
+rem      to D:\AI\ZZ_models\Basalt_qwen3.8-flash-next-iq3\
+rem  PACK_BYTES below is the FINAL byte count of the released pack. The size
+rem  check in the preflight is advisory only: a mismatch prints a warning and
+rem  the endpoint starts anyway, so a finished download is never blocked by a
+rem  stale number in this file.
 rem
-rem  Jack side: add it as an OpenAI endpoint http://<this PC's LAN IP>:8087/v1
+rem  Model notes that shape the knobs below (docs\models\qwen38-flash-next.md):
+rem  - 262,144-token native context (past it with YaRN, off here).
+rem  - KV cache grows with --max-context; int8 halves fp16's VRAM.
+rem  - The MTP drafter is on by default (--spec 8 is the engine default).
+rem  - Images and video are handled with --vision dynamic (frames decode on the
+rem    GPU with NVDEC).
+rem  - No PLE / n-gram table knob: this pack has no n-gram table (it is not an
+rem    IQ4_NL pack), so there is no --ple-io setting to pass.
+rem
+rem  Jack side: add it as an OpenAI endpoint http://<this PC's LAN IP>:8084/v1
 rem  (Basalt also speaks the Anthropic API on the same port).
 rem ===========================================================================
 
@@ -49,59 +61,54 @@ set "MODE=%~1"
 rem ---- the one pack this file starts ----------------------------------------
 rem Absolute, on D:. PACKJSON is the same path with forward slashes for the
 rem config JSON (no escaping); PACK is the Windows form for the exists checks.
-set "PACKJSON=D:/AI/ZZ_models/Basalt070_qwen4_nvfp4_uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt"
-set "PACK=D:\AI\ZZ_models\Basalt070_qwen4_nvfp4_uncensored\Qwen4-35B-A3B-Uncensored-NVFP4.basalt"
-rem Byte count measured on disk after the download finished.
-set "PACK_BYTES=46795561695"
-set "PACK_GIB=43.58"
+set "PACKJSON=D:/AI/ZZ_models/Basalt_qwen3.8-flash-next-iq3/Qwen3.8-FN-UD-IQ3_XXS.basalt"
+set "PACK=D:\AI\ZZ_models\Basalt_qwen3.8-flash-next-iq3\Qwen3.8-FN-UD-IQ3_XXS.basalt"
+rem Byte count of the released pack (jesdga HF repo: Qwen3.8-FN-UD-IQ3_XXS.basalt).
+set "PACK_BYTES=87602085467"
+set "PACK_GIB=81.59"
 
 rem ---- serving knobs --------------------------------------------------------
-set "PORT=8087"
+set "PORT=8084"
 set "HOST=0.0.0.0"
-rem Basalt 0.7.0 removed the config key "parallel" (and --batch/--slots): a
-rem config that still carries "parallel" stops at start with "--parallel is not
-rem an engine flag". Slots now come from the model's KV pool on their own;
-rem "max-running" only caps how many requests run at once (1..64), the rest
-rem queue - at 1 it does exactly what "parallel": 1 did before.
-set "MAX_RUNNING=2"
-rem 512k cells (native ceiling is 1,048,576). kv int8 keeps the KV small
-rem enough that the experts get the room; if the engine plans fewer cells than
-rem MAX_CONTEXT, raise VRAM_RESERVE or drop back down.
-set "MAX_CONTEXT=524288"
+rem Basalt 0.7.x makes as many slots as fit beside one conversation of the
+rem whole MAX_CONTEXT, up to this cap, and the start log says how many it made.
+rem "max-running" only caps how many requests run at once (1..64).
+set "MAX_RUNNING=4"
+rem The model's native ceiling: 262,144. The KV cache grows with it; int8 keeps
+rem it affordable on one card. Past it needs --rope-scaling yarn, which changes
+rem every position's rotation - left off here.
+set "MAX_CONTEXT=262144"
+rem fp16 | int8 | q4_0 | k8v4 | k8v5 | nvfp4. int8 halves fp16's VRAM and is
+rem the recommended setting for this pack.
 set "KV=int8"
 rem One card (this machine has one). Two cards: "0,1" with GPU_MODE=peer.
 set "GPU=0"
 set "GPU_MODE="
-rem NVFP4 experts on a 32 GB card: keep the dynamic vision tower available when
-rem the pack carries one (same convention as the sibling NVFP4 packs).
+rem dynamic keeps no card memory when no picture is in the request; the encoder
+rem borrows its region from the experts for the turn and gives it back.
 set "VISION=dynamic"
 rem Basalt keeps this much VRAM out of the KV pool, for the desktop and the
 rem dynamic vision tower. Raise it if the desktop flickers, lower it if the
 rem engine plans fewer cells than MAX_CONTEXT.
 set "VRAM_RESERVE=1024"
-rem The engine page-locks whatever experts do not fit the card in RAM plus its
-rem host buffers. This Uncensored pack is ~11 GiB larger than the sibling NVFP4
-rem pack, so the guard is raised to match - lower it if you run other model
-rem servers on the same box.
-set "RAM_RESERVE=12288"
-rem 8 = the engine's own default for this model (its drafter).
+rem RAM left free for the rest of the system. The engine holds the page-locked
+rem prompt buffers (largest chunk, hand-offs) above this.
+set "RAM_RESERVE=8192"
+rem 8 = the engine's own default for this model (its MTP drafter).
 set "SPEC=8"
-rem Default temperature for requests that leave the field out. A request's own
-rem "temperature" always wins over this.
-set "TEMPERATURE=0.5"
-rem The n-gram (PLE) table is most of the pack and is read from the SSD by
-rem default (--ple-io direct). "ram" locks it in page-locked RAM instead: no
-rem more per-prompt reads from D:, faster row reads, ~12 GiB more RAM used.
-set "PLE_IO=ram"
-set "ALIAS=qwen4-35b-a3b-uncensored-nvfp4"
+rem Default temperature for requests that leave the field out (the pack's own
+rem default is 1.0). A request's own "temperature" always wins over this.
+set "TEMPERATURE=1"
+set "ALIAS=qwen3.8-flash-next-ud-iq3-xxs"
 rem Refuse to start when the machine cannot hold the pack's RAM side plus
-rem buffers (NVFP4 keeps most of the pack on the card; this is the safety net).
+rem buffers (the experts that do not fit the card, the page-locked prompt
+rem buffers, host buffers).
 set "NEED_FREE_MIB=16384"
 
 set "EXE=%ROOT%bin\basalt.exe"
 set "PY=%ROOT%.venv\Scripts\python.exe"
 set "CLI=%ROOT%cli"
-set "CFG=%CLI%\basalt-cli-qwen4-35b-a3b-uncensored-nvfp4.json"
+set "CFG=%CLI%\basalt-cli-qwen3.8-flash-next-ud-iq3-xxs.json"
 
 set "ENGINEV=?"
 if exist "%ROOT%.basalt_version" for /f "usebackq delims=" %%v in ("%ROOT%.basalt_version") do set "ENGINEV=%%v"
@@ -112,7 +119,8 @@ if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% & pause & exit /b 2 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
     echo      The download is not finished yet ^(or the file has another name^).
-    echo      Folder: D:\AI\ZZ_models\Basalt070_qwen4_nvfp4_uncensored\
+    echo      Folder: D:\AI\ZZ_models\Basalt_qwen3.8-flash-next-iq3\
+    echo      Source: https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt/tree/main
     pause
     exit /b 2
 )
@@ -151,15 +159,12 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vision": "%VISION%",
 >> "%CFG%" echo     "fit-max-tokens": true,
 >> "%CFG%" echo     "max-running": %MAX_RUNNING%,
->> "%CFG%" echo     "temperature": %TEMPERATURE%,
->> "%CFG%" echo     "repetition-penalty": 1.1,
->> "%CFG%" echo     "penalty-last-n": 512
+>> "%CFG%" echo     "temperature": %TEMPERATURE%
 >> "%CFG%" echo   }],
 >> "%CFG%" echo   "engine": {
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
 >> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
->> "%CFG%" echo     "spec": %SPEC%,
->> "%CFG%" echo     "ple-io": "%PLE_IO%"
+>> "%CFG%" echo     "spec": %SPEC%
 >> "%CFG%" echo   },
 >> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
 >> "%CFG%" echo }
@@ -196,7 +201,7 @@ echo.
 echo  ============================================================
 echo   Basalt CLI endpoint  -  %ALIAS%
 echo   engine     v%ENGINEV%   %EXE%
-echo   pack       %PACK%   (%PACK_GIB% GiB^)
+echo   pack       %PACK%   (%PACK_GIB% GiB)
 echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
 echo   kv %KV%   spec %SPEC%   vision %VISION%
 echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB

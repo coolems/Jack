@@ -42,11 +42,7 @@ def get_all_shared_sources(tools_dir):
     # --- Core shared modules (top-level in tools/) ---
     # ORDER MATTERS (2026-09): ssrf_guard BEFORE ssrf_defense -- the shim imports
     # from it at exec time on the CLIENT, and same-depth keys install in send order.
-    # download_paths (2026-12-08): download target resolution + the 'file' consent grants for
-    # saving OUTSIDE working_root. download_file() imports it as tools.download_paths and the
-    # CLIENT's consent gate reads the SAME store, so it ships with these core modules instead
-    # of as a same-package dep of one tool.
-    for mod_name in ('utils', 'path_guard', 'download_paths', 'ssrf_guard', 'ssrf_defense',
+    for mod_name in ('utils', 'path_guard', 'ssrf_guard', 'ssrf_defense',
                      'tool_bootstrap'):
         path = os.path.join(tools_dir, f"{mod_name}.py")
         if os.path.exists(path):
