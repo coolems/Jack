@@ -398,15 +398,30 @@ const CycleBlock = {
 
     /** Live timer for the newest tool, ticking while that call executes.
      *  Same shape as the frozen value (_fmtMs: 0.4s / 1.2s / 1:04), so the number on the
-     *  info line reads consistently while running and after the result lands. */
-    startToolTimer(block, callId, startedAtSec) {
+     *  info line reads consistently while running and after the result lands.
+     *  `timeoutSec` (2026-12-09, user request): when the call carries a timeout
+     *  (python_exec), the tick shows "elapsed / limit" - the user sees exactly how much
+     *  of the allowed time the run already burned. */
+    startToolTimer(block, callId, startedAtSec, timeoutSec) {
         if (!block || !block.lastEl_) return;
         this.stopToolTimer(block);
         block.lastCallId = callId || '';
         const start = startedAtSec ? startedAtSec * 1000 : Date.now();
+        const limit = Number(timeoutSec) > 0 ? Number(timeoutSec) : 0;
         const timerEl = block.lastEl_.querySelector('.cycle-last-timer');
         if (!timerEl) return;
-        const tick = () => { timerEl.textContent = _fmtMs(Date.now() - start); };
+        if (limit) timerEl.classList.add('with-limit');
+        const tick = () => {
+            const elapsed = (Date.now() - start) / 1000;
+            let txt = _fmtMs(Date.now() - start);
+            if (limit) {
+                txt += ' / ' + _fmtSec(limit);
+                // Past 80% of the allowed time the number turns red: the run is about
+                // to hit its deadline - this is when the Abort button matters most.
+                timerEl.classList.toggle('near-limit', elapsed >= limit * 0.8);
+            }
+            timerEl.textContent = txt;
+        };
         tick();
         block.lastTimer = setInterval(tick, 250);
         this.timers.push(block.lastTimer);

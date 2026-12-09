@@ -1,0 +1,109 @@
+"""Tests for the pyexec-abort registry and its HTTP endpoint.
+
+Layers covered (the UI Abort button chain, minus the JS):
+  * CLIENT/app/chat_bus/pyexec_abort.py - the threading.Event registry:
+    register / abort / unregister semantics, including idempotency and the
+    no-live-call (False) path that the endpoint turns into a 404.
+  * CLIENT/app/routers/agent/python_exec_approval.py - POST
+    /api/pyexec-abort/{conv_id}/{call_id}: 200 when a live call was signalled,
+    404 when no such call is live.
+
+The endpoint module resolves the registry through `from app.chat_bus import
+pyexec_abort` at request time, so the fixture injects the REAL registry module
+under that package path - the test exercises the same import the server hits.
+"""
+
+import threading
+
+import pytest
+from fastapi import APIRouter
+from fastapi.testclient import TestClient
+
+# Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
+from tools.test_tools._client_imports import client_app_scope, load_module  # noqa: F401
+
+
+@pytest.fixture
+def registry():
+    """The real CLIENT abort registry, importable as app.chat_bus.pyexec_abort."""
+    mod = load_module("CLIENT/app/chat_bus/pyexec_abort.py", "app.chat_bus.pyexec_abort")
+    yield mod
+    # Defensive cleanup: never leak events between tests on key collisions.
+    with mod._lock:
+        mod._events.clear()
+
+
+@pytest.fixture
+def client(monkeypatch, registry):
+    """The abort endpoint on a bare router, wired to the real registry module."""
+    import sys
+    from types import ModuleType
+
+    bus_pkg = ModuleType("app.chat_bus")
+    bus_pkg.pyexec_abort = registry
+    monkeypatch.setitem(sys.modules, "app.chat_bus", bus_pkg)
+
+    module = load_module("CLIENT/app/routers/agent/python_exec_approval.py",
+                         "app.routers.agent._pyexec_abort_test")
+    router = APIRouter()
+    module.register(router, provider=None, model_name="test", api_timeout=1,
+                    agent=None, stop_events={})
+    return TestClient(router)
+
+
+# ---------------------------------------------------------------- registry --
+
+def test_register_returns_event_and_abort_signals_it(registry):
+    ev = registry.register("c1", "call-1")
+    assert isinstance(ev, threading.Event)
+    assert not ev.is_set()
+    assert registry.abort("c1", "call-1") is True
+    assert ev.is_set()
+
+
+def test_abort_unknown_call_returns_false(registry):
+    assert registry.abort("nope", "missing") is False
+
+
+def test_unregister_removes_entry_and_is_idempotent(registry):
+    registry.register("c2", "call-2")
+    registry.unregister("c2", "call-2")
+    assert registry.abort("c2", "call-2") is False
+    registry.unregister("c2", "call-2")  # second call must not raise
+
+
+def test_register_same_key_replaces_event(registry):
+    old = registry.register("c3", "call-3")
+    new = registry.register("c3", "call-3")
+    assert registry.abort("c3", "call-3") is True
+    assert new.is_set()
+    assert not old.is_set()  # only the live (latest) call is signalled
+
+
+def test_keys_are_scoped_per_conversation(registry):
+    registry.register("cA", "same-id")
+    assert registry.abort("cB", "same-id") is False
+    assert registry.abort("cA", "same-id") is True
+
+
+# ---------------------------------------------------------------- endpoint --
+
+def test_endpoint_200_when_call_is_live(client, registry):
+    ev = registry.register("conv-x", "call-9")
+    resp = client.post("/api/pyexec-abort/conv-x/call-9")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    assert ev.is_set()
+
+
+def test_endpoint_404_when_no_live_call(client, registry):
+    resp = client.post("/api/pyexec-abort/conv-x/call-unknown")
+    assert resp.status_code == 404
+    assert resp.json()["status"] == "error"
+
+
+def test_endpoint_404_after_call_finished(client, registry):
+    registry.register("conv-y", "call-done")
+    registry.unregister("conv-y", "call-done")
+    resp = client.post("/api/pyexec-abort/conv-y/call-done")
+    assert resp.status_code == 404

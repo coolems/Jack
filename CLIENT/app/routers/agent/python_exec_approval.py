@@ -56,6 +56,24 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
         logger.info(f"Stop requested for conversation {conv_id}: no active generation - nothing to stop")
         return {"status": "ok", "message": "No active generation - already stopped"}
 
+    # ===== PYTHON_EXEC USER ABORT (2026-12-09) ==================================
+    # The UI's Abort button on a running python_exec call posts here. The registry
+    # (app.chat_bus.pyexec_abort) holds one threading.Event per live call, keyed by
+    # (conv_id, call_id) - the same call_id the tool_start frame carried. Setting it
+    # makes python_exec's poll loop kill the child process tree and return an
+    # "EXECUTION ABORTED BY USER" result instead of waiting out the full timeout.
+
+    @router.post("/api/pyexec-abort/{conv_id}/{call_id}")
+    async def pyexec_abort_call(conv_id: str, call_id: str):
+        """Abort one running python_exec call. 404 when no such call is live."""
+        from app.chat_bus import pyexec_abort
+
+        if pyexec_abort.abort(conv_id, call_id):
+            return {"status": "ok", "message": "Abort signalled"}
+        return JSONResponse(status_code=404,
+                            content={"status": "error",
+                                     "message": "No running python_exec call for this id."})
+
     # ===== CONSENT CARD DECISION ENDPOINT (2026-09-24) ============================
     # FALLBACK transport of a consent-card decision. The PRIMARY path since 2026-11-15 is
     # the 'exec_approval_decision' frame on the chat's own WebSocket (app/websocket/

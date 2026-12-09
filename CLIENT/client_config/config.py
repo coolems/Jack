@@ -763,6 +763,11 @@ FILE_MAX_WRITE_BYTES: int = 3221225472
 FILE_EXEC_OUTPUT_TRUNCATE_CHARS: int = 10000
 FILE_EXEC_ERROR_TRUNCATE_CHARS: int = 2000
 FILE_EXEC_TIMEOUT: int = 300
+# Abort-result marker shared with the delivered python_exec tool (SERVER
+# config/config.py is the source of truth - keep this value in sync with it).
+# tool_executor.py detects the user abort with result_str.startswith(<this>), and
+# python_exec._format_aborted() starts the result with the same constant.
+PYEXEC_ABORT_RESULT_PREFIX: str = "EXECUTION ABORTED BY USER"
 
 # --- Image Generation / Self-Unpacking Tools (2026-08-23) ---
 # Single source of truth is SERVER config/config.py; these local values keep CLIENT disk code

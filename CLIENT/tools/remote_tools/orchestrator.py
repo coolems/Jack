@@ -687,14 +687,16 @@ class RemoteToolOrchestrator:
 
     @staticmethod
     def _call_pyexec_with_context(func, arguments, websocket=None, conversation_id: str = None,
-                                  loop=None, cycle=None):
+                                  loop=None, cycle=None, abort_event=None):
         """Run a python_exec tool call with the chat's relay context registered.
 
         tools.exec_tools.python_exec reads it (threading.local on a sys.modules anchor) to relay
         out-of-sandbox socket attempts to the UI approval card. Set/restored on THIS thread
         sync calls run via asyncio.to_thread, so chats never cross wires; *loop* must be captured
         on the event-loop thread first. Missing args -> no context. *cycle* is this turn's
-        CycleRecorder, so relay cards become its rows.
+        CycleRecorder, so relay cards become its rows. *abort_event* is the threading.Event the
+        UI's Abort button sets (app.chat_bus.pyexec_abort) - python_exec polls it and kills the
+        child process when it fires.
         """
         import sys as _sys, types as _types, threading as _threading
 
@@ -709,7 +711,8 @@ class RemoteToolOrchestrator:
             local.context = {"websocket": websocket,
                              "conversation_id": conversation_id,
                              "loop": loop,
-                             "cycle": cycle}
+                             "cycle": cycle,
+                             "abort_event": abort_event}
         else:
             local.context = None
         try:
@@ -746,7 +749,8 @@ class RemoteToolOrchestrator:
     api_key: str = None,
     websocket=None,
     conversation_id: str = None,
-    cycle=None
+    cycle=None,
+    abort_event=None
     ) -> Any:
         """Execute a tool by name with the given arguments. Fetches if needed.
 
@@ -819,7 +823,7 @@ class RemoteToolOrchestrator:
                 _net_loop = asyncio.get_running_loop()
                 result = await asyncio.to_thread(
                     self._call_pyexec_with_context, func, arguments,
-                    websocket, conversation_id, _net_loop, cycle)
+                    websocket, conversation_id, _net_loop, cycle, abort_event)
             elif tool_name.startswith("cua_"):
                 # COMPUTER USE (2026-11-07): the per-app grant lives on the
                 # tools._consent channel, keyed by conversation id. Set it for the

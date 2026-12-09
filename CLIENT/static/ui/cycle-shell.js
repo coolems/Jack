@@ -122,6 +122,20 @@ const CycleShell = {
         if (t.target) head.appendChild(this._span('cycle-last-target', t.target));
         head.appendChild(this._span('cycle-last-status', '\u23F3 running'));
         head.appendChild(this._span('cycle-last-timer', '0.0ms'));
+        // (2026-12-09 user request) python_exec only: an Abort button while the call
+        // runs. It POSTs /api/pyexec-abort/{conv}/{call_id}; the backend kills the
+        // child process tree and the tool returns "EXECUTION ABORTED BY USER".
+        if (t.abortable) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'cycle-last-abort';
+            btn.textContent = '\u23F9 Abort';
+            btn.title = 'Stop this execution - it is taking too long';
+            btn.dataset.callId = t.call_id || '';
+            btn.dataset.convId = t.conv_id || '';
+            btn.addEventListener('click', (e) => { e.stopPropagation(); this.abortTool(btn); });
+            head.appendChild(btn);
+        }
         wrap.appendChild(head);
         wrap.appendChild(this.pre(t.args || '', this.INPUT_LINES));
         const out = this.pre(t.output || '', this.OUTPUT_LINES);
@@ -132,6 +146,47 @@ const CycleShell = {
         block.lastEl_ = wrap;
         block.lastTool_ = t;
         return wrap;
+    },
+
+    /**
+     * (2026-12-09 user request) Abort button clicked on a running python_exec strip.
+     * POSTs /api/pyexec-abort/{conv}/{call_id}: the backend sets the call's abort
+     * Event, python_exec kills the child process tree and returns an
+     * "EXECUTION ABORTED BY USER" result - the normal tool_end frame then settles the
+     * strip (red "failed" + the abort message in the output frame), and the backend
+     * also pushes a 'system' notice so the abort is visible in the chat.
+     * The button disables itself while the request is in flight; a lost request
+     * re-enables it so the user can retry.
+     */
+    abortTool(btn) {
+        if (!btn || btn.disabled) return;
+        const conv = btn.dataset.convId || (window.COOLEMS && COOLEMS.currentConversation) || '';
+        const callId = btn.dataset.callId || '';
+        if (!conv || !callId) return;
+        btn.disabled = true;
+        btn.textContent = '\u23F3 Aborting\u2026';
+        const failed = () => {
+            btn.disabled = false;
+            btn.textContent = '\u23F9 Abort';
+            btn.title = 'The app did not answer - click to try again';
+        };
+        fetch('/api/pyexec-abort/' + encodeURIComponent(conv) + '/' + encodeURIComponent(callId), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}'
+        })
+            .then(r => r.json().catch(() => ({})).then(d => ({ ok: r.ok, d })))
+            .then(({ ok, d }) => {
+                if (!ok) {
+                    // 404 = the call already finished - the tool_end frame settles the strip.
+                    const msg = String((d && d.message) || '');
+                    if (/No running/i.test(msg)) { btn.textContent = '\u2713 finished'; return; }
+                    failed();
+                    return;
+                }
+                btn.textContent = '\u2715 aborted';
+            })
+            .catch(failed);
     },
 
     /** tool_start: fresh strip + live timer ticking from the call's own start time. */
@@ -146,9 +201,13 @@ const CycleShell = {
             name: data.tool, args: _asText(data.input), target: data.target || '',
             ok: false, call_id: data.call_id || '',
             step_no: block.counts.turns, no: (block.counts.tools || 0) + 1, started_at: data.started_at,
+            // (2026-12-09) python_exec only: the Abort button + the timeout shown next
+            // to the live timer ("elapsed / limit"). Frames of other tools carry none.
+            abortable: !!data.abortable, timeout_s: data.timeout_s || null,
+            conv_id: data.conv_id || (window.COOLEMS && COOLEMS.currentConversation) || '',
         } });
         if (!wrap) return;
-        CycleBlock.startToolTimer(block, data.call_id || '', data.started_at);
+        CycleBlock.startToolTimer(block, data.call_id || '', data.started_at, data.timeout_s);
         if (typeof SetupProgressUI !== 'undefined' && data.tool === 'generate_image') {
             SetupProgressUI.start('generate_tool', this.setupMount(block));
         }
@@ -187,6 +246,9 @@ const CycleShell = {
         if (status) status.textContent = ok ? '\u2713 done' : '\u2716 failed';
         const timer = block.lastEl_.querySelector('.cycle-last-timer');
         if (timer) timer.textContent = _fmtMs(t.duration_ms);
+        // The call is over - the Abort button must not stay clickable on a finished strip.
+        const abortBtn = block.lastEl_.querySelector('.cycle-last-abort');
+        if (abortBtn) { abortBtn.disabled = true; abortBtn.title = 'Call finished'; }
         const outs = block.lastEl_.querySelectorAll('.cycle-io-pre');
         if (outs.length > 1) {
             const out = outs[outs.length - 1];

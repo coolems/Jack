@@ -52,6 +52,10 @@ def extract_config_constants():
         'FILE_EXEC_OUTPUT_TRUNCATE_CHARS',
         'FILE_EXEC_ERROR_TRUNCATE_CHARS',
         'FILE_EXEC_TIMEOUT',
+        # User-abort result marker: python_exec._format_aborted() starts the result with
+        # it, CLIENT tool_executor.py detects the abort with the same constant (SERVER
+        # config/config.py is the single source of truth).
+        'PYEXEC_ABORT_RESULT_PREFIX',
     }
 
     # Locate config.py relative to SERVER root (app/providers/coolems/ -> local_ai/)

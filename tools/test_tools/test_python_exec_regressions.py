@@ -14,6 +14,8 @@ error messages.
 
 import os
 import sys
+import threading
+import time
 import unittest
 
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -207,6 +209,75 @@ class PythonExecRegressionTests(unittest.TestCase):
         self.assertIn("EXECUTION TIMEOUT", result)
         self.assertIn("started", result)
         self.assertIn("partial stdout", result)
+
+    # ---- USER ABORT (UI Abort button -> abort_event in the caller context) ----
+
+    def _with_abort_event(self, event):
+        """Install a fake orchestrator context bridge so python_exec sees *event*.
+
+        Mirrors RemoteToolOrchestrator._call_pyexec_with_context: a module anchor
+        holding a threading.local whose .context dict carries 'abort_event'.
+        """
+        import types
+        anchor = types.ModuleType(pe._PYEXEC_CTX_KEY)
+        anchor.context_local = threading.local()
+        anchor.context_local.context = {"abort_event": event}
+        return anchor
+
+    def _run_with_late_abort(self, code, delay=0.4):
+        """Run *code* and set the abort event after *delay* seconds."""
+        import types
+        ev = threading.Event()
+        anchor = self._with_abort_event(ev)
+        sys.modules[pe._PYEXEC_CTX_KEY] = anchor
+        try:
+            timer = threading.Timer(delay, ev.set)
+            timer.start()
+            try:
+                return pe.python_exec(code, timeout=30.0)
+            finally:
+                timer.cancel()
+        finally:
+            sys.modules.pop(pe._PYEXEC_CTX_KEY, None)
+
+    def test_abort_kills_child_and_uses_shared_prefix(self):
+        result = self._run_with_late_abort(
+            "import time\n"
+            "print('partial-marker', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        # Must start with the config constant (the contract with tool_executor.py),
+        # not a hardcoded literal.
+        self.assertTrue(result.startswith(pe.PYEXEC_ABORT_RESULT_PREFIX),
+                        "aborted result must start with PYEXEC_ABORT_RESULT_PREFIX")
+        self.assertIn("partial-marker", result)
+        self.assertIn("partial stdout", result)
+        self.assertIn("USER DECISION", result)
+        self.assertNotIn("EXECUTION TIMEOUT", result)
+
+    def test_abort_event_already_set_aborts_immediately(self):
+        ev = threading.Event()
+        ev.set()
+        t0 = time.time()
+        result = self._run_with_late_abort("import time\ntime.sleep(30)\n", delay=0.0)
+        self.assertTrue(result.startswith(pe.PYEXEC_ABORT_RESULT_PREFIX))
+        self.assertLess(time.time() - t0, 10.0, "pre-set event must abort at once")
+
+    def test_no_abort_event_still_times_out_normally(self):
+        # Regression guard: without a context bridge the poll loop must behave
+        # exactly as before (timeout path, not abort path).
+        result = pe.python_exec("import time\ntime.sleep(10)\n", timeout=1.0)
+        self.assertIn("EXECUTION TIMEOUT", result)
+        self.assertNotIn(pe.PYEXEC_ABORT_RESULT_PREFIX, result)
+
+    def test_format_aborted_output_shape(self):
+        exc = pe.AbortedByUserError(2.5, stdout="half done", stderr="warn")
+        out = pe._format_aborted(exc, 300)
+        self.assertTrue(out.startswith(pe.PYEXEC_ABORT_RESULT_PREFIX))
+        self.assertIn("killed after 2.5s of the 300s allowed", out)
+        self.assertIn("--- partial stdout (before abort) ---\nhalf done", out)
+        self.assertIn("--- partial stderr (before abort) ---\nwarn", out)
+        self.assertIn("Do NOT simply re-run", out)
 
     def test_invalid_timeout_has_clear_message(self):
         result = pe.python_exec("print(1)\n", timeout="soon")

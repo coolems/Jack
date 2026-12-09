@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Dict, Any
 
-from client_config import MODEL_NAME, AGENTIC_TOOL_OUTPUT_MAX_CHARS
+from client_config import MODEL_NAME, AGENTIC_TOOL_OUTPUT_MAX_CHARS, PYEXEC_ABORT_RESULT_PREFIX
 from app.providers import BaseProvider
 # The loop-history frames format a tool's input for the UI (app.turn_log.format_args) and
 # carry the file identity for the tool's row line (tool_target) plus the workspace file the
@@ -489,6 +489,34 @@ class ToolExecutor:
                                         (time.time() - exec_start) * 1000.0, call_id=call_id)
                 return deny_msg
 
+        # ============================================================
+        # USER ABORT GATE for python_exec (2026-12-09).
+        # A long-running python_exec can be killed by the user from the UI's Abort
+        # button on the running tool strip. One threading.Event per call, keyed by
+        # (conv_id, call_id) in app.chat_bus.pyexec_abort; the endpoint
+        # POST /api/pyexec-abort/{conv}/{call_id} sets it, python_exec's poll loop
+        # sees it and kills the child tree. The tool_start frame carries the
+        # effective timeout so the strip can show "elapsed / limit" and only show
+        # the Abort button for calls that can actually be aborted.
+        # ============================================================
+        _pyexec_abort = None
+        _pyexec_timeout_s = None
+        if tool_name == "python_exec":
+            # Register ONLY on the async-orchestrator path: that is the only dispatch that
+            # hands the event to the tool (orchestrator.execute_tool(abort_event=...)) and
+            # the only one whose finally unregisters it. Registering on any other path
+            # would leak the registry entry and show an Abort button that can never kill
+            # anything.
+            if self._is_async_orchestrator and conversation_id:
+                from app.chat_bus import pyexec_abort as _pyexec_abort_reg
+                _pyexec_abort = _pyexec_abort_reg.register(conversation_id, call_id)
+            from client_config import FILE_EXEC_TIMEOUT as _PYEXEC_DEFAULT_TIMEOUT
+            _tmo = (tool_args or {}).get("timeout") if isinstance(tool_args, dict) else None
+            try:
+                _pyexec_timeout_s = float(_tmo) if _tmo is not None else float(_PYEXEC_DEFAULT_TIMEOUT)
+            except (TypeError, ValueError):
+                _pyexec_timeout_s = float(_PYEXEC_DEFAULT_TIMEOUT)
+
         # Send tool start notification (skip if silent mode)
         if not silent:
             logger.debug(f"[AGENTIC.DEBUG] ToolExecutor.execute() - Sending tool_start notification for '{tool_name}'")
@@ -511,6 +539,11 @@ class ToolExecutor:
                 # so the duration shown is the real execution time, not a frame arrival time.
                 "started_at": exec_start,
                 "conv_id": conversation_id or "",
+                # (2026-12-09) python_exec only: the effective timeout in seconds (the UI
+                # shows "elapsed / limit" on the live strip) and whether this call can be
+                # aborted (an Abort button appears while it runs).
+                "timeout_s": _pyexec_timeout_s,
+                "abortable": _pyexec_abort is not None,
             }))
 
         # ============================================================
@@ -547,15 +580,21 @@ class ToolExecutor:
             )
         elif self._is_async_orchestrator:
             # RemoteToolOrchestrator -- execute_tool is a coroutine (may fetch from SERVER)
-            tool_result = await self.orchestrator.execute_tool(
-                tool_name,
-                tool_args,
-                conversation_history=conversation_history,
-                api_key=self.api_key,
-                websocket=websocket,
-                conversation_id=conversation_id,
-                cycle=self.cycle
-            )
+            try:
+                tool_result = await self.orchestrator.execute_tool(
+                    tool_name,
+                    tool_args,
+                    conversation_history=conversation_history,
+                    api_key=self.api_key,
+                    websocket=websocket,
+                    conversation_id=conversation_id,
+                    cycle=self.cycle,
+                    abort_event=_pyexec_abort
+                )
+            finally:
+                # The call returned (or died): its abort Event can never fire again.
+                if _pyexec_abort is not None:
+                    _pyexec_abort_reg.unregister(conversation_id, call_id)
         elif tool_name == 'generate_image':
             # Sync orchestrator + blocking subprocess -- run in thread
             tool_result = await asyncio.to_thread(
@@ -614,6 +653,47 @@ class ToolExecutor:
                 f"[AGENTIC.DEBUG] ToolExecutor.execute() - Sanitized image data from '{tool_name}': "
                 f"{original_len:,} -> {len(result_str):,} chars ({saved_tokens:,} tokens saved)"
             )
+
+        # (2026-12-09) USER ABORT NOTIFICATION: when python_exec came back aborted,
+        # surface the fact as a system message in the chat (websocket 'system' frame ->
+        # notification + a notice row inside the turn block), so the abort is visible
+        # to the user too, not only inside the tool result the AI reads.
+        # PYEXEC_ABORT_RESULT_PREFIX (config/config.py, mirrored in client_config) is the
+        # single source of truth shared with python_exec._format_aborted() - the aborted
+        # result is guaranteed to start with it.
+        if tool_name == "python_exec" and result_str.startswith(PYEXEC_ABORT_RESULT_PREFIX):
+            _abort_notice = "User aborted execution - it was taking a long time."
+            logger.info(f"[PYEXEC-ABORT] python_exec returned an aborted result for conv={conversation_id}")
+            try:
+                await websocket.send_text(json.dumps({
+                    "type": "system",
+                    "content": _abort_notice,
+                    "conv_id": conversation_id or "",
+                }))
+            except Exception as _note_err:
+                logger.warning(f"[PYEXEC-ABORT] system notice send failed (non-fatal): {_note_err}")
+            await self._rec("feedback", _abort_notice)
+            # The strip/row must settle RED, not green: the call did not succeed, the
+            # user stopped it. result_is_error() cannot see this marker, so force it.
+            await self._record_tool(tool_name, tool_args, False, result_str,
+                                    (time.time() - exec_start) * 1000.0, call_id=call_id)
+            if not silent:
+                try:
+                    await websocket.send_text(json.dumps({
+                        "type": "tool_end",
+                        "tool": tool_name,
+                        "output": result_str[:AGENTIC_TOOL_OUTPUT_MAX_CHARS],
+                        "input": _fmt_args(tool_name, tool_args),
+                        "target": _fmt_target(tool_name, tool_args),
+                        "sync_file": _fmt_file(tool_name, tool_args),
+                        "success": False,
+                        "call_id": call_id,
+                        "duration_ms": round((time.time() - exec_start) * 1000.0, 1),
+                        "conv_id": conversation_id or "",
+                    }))
+                except Exception as _te_err:
+                    logger.warning(f"[PYEXEC-ABORT] tool_end frame send failed (non-fatal): {_te_err}")
+            return result_str
 
         # Check if tool was blocked due to permissions
         if isinstance(result_str, str) and result_str.startswith("ERROR: Tool"):

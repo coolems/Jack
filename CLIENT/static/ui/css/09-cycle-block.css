@@ -414,6 +414,24 @@
     color: var(--warning, #f59e0b);                              /* running */
     flex-shrink: 0;
 }
+/* (2026-12-09 user request) python_exec only: the live timer shows "elapsed / limit"
+   and turns red past 80% of the allowed time - the deadline is visible while it ticks. */
+.cycle-last-timer.near-limit { color: var(--danger, #e5534b); font-weight: 600; }
+/* (2026-12-09 user request) the Abort button on a running python_exec strip: it kills
+   the child process tree server-side. Small, on the info line, after the timer. */
+.cycle-last-abort {
+    flex-shrink: 0;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--danger, #e5534b);
+    background: transparent;
+    color: var(--danger, #e5534b);
+    cursor: pointer;
+}
+.cycle-last-abort:hover { background: rgba(229, 83, 75, 0.15); }
+.cycle-last-abort:disabled { opacity: 0.6; cursor: default; }
 /* The two io frames stack directly inside .cycle-last-tool; the gap lives here. */
 .cycle-last-tool { display: flex; flex-direction: column; gap: 6px; }
 /* Inside the last-tool strip the strip background is already bg-tertiary, so the frames get

@@ -113,6 +113,21 @@ except ImportError:
 logger = logging.getLogger("COOLEMS.Tools.Exec")
 
 
+class AbortedByUserError(Exception):
+    """The user pressed Abort on the running python_exec call (UI Abort button).
+
+    Raised by _run_sandboxed_subprocess when the abort_event set by the CLIENT
+    (app.chat_bus.pyexec_abort) fires while the child is running. Carries the
+    partial stdout/stderr captured before the kill, exactly like TimeoutExpired.
+    """
+
+    def __init__(self, elapsed, stdout="", stderr=""):
+        super().__init__("user aborted execution after %.1fs" % elapsed)
+        self.elapsed = elapsed
+        self.stdout = stdout
+        self.stderr = stderr
+
+
 # ============================================================================
 # OUT-OF-SANDBOX NETWORK CONSENT RELAY (2026-11-24)
 # ----------------------------------------------------------------------------
@@ -463,6 +478,11 @@ def _cfg(name, default):
 FILE_EXEC_OUTPUT_TRUNCATE_CHARS = _cfg("FILE_EXEC_OUTPUT_TRUNCATE_CHARS", 10000)
 FILE_EXEC_ERROR_TRUNCATE_CHARS = _cfg("FILE_EXEC_ERROR_TRUNCATE_CHARS", 2000)
 FILE_EXEC_TIMEOUT = _cfg("FILE_EXEC_TIMEOUT", 300)
+# User-abort result marker. _format_aborted() STARTS the aborted result with this
+# prefix; CLIENT/logic/tool_executor.py detects the abort with the SAME constant
+# (mirrored in CLIENT/client_config/config.py). Tweak it in config/config.py only --
+# both sides resolve it from there, so they can never drift apart.
+PYEXEC_ABORT_RESULT_PREFIX = _cfg("PYEXEC_ABORT_RESULT_PREFIX", "EXECUTION ABORTED BY USER")
 
 
 # ============================================================================
@@ -850,7 +870,33 @@ def _format_timeout(exc, effective_timeout):
         "  - Remove blocking waits: stdin is CLOSED in python_exec (input() raises), and\n"
         "    non-loopback network access needs explicit user consent.\n"
         "  - Add progress prints/flush so the next failure shows how far it got.\n"
-        "  - Raise the 'timeout' argument only when the work is genuinely long."
+        "  - Raise the 'timeout' argument only when the work is genuinely long.\n"
+        "  - The user can also press the Abort button on the running call in the UI.\n"
+    )
+    return "\n\n".join(parts)
+
+
+def _format_aborted(exc, effective_timeout):
+    """Render a user abort with partial stdout/stderr and the next step for the AI."""
+    out = _clean_output(_decode_part(getattr(exc, "stdout", None)))
+    err = _clean_child_stderr(_decode_part(getattr(exc, "stderr", None)))
+    parts = [
+        PYEXEC_ABORT_RESULT_PREFIX + ": the user aborted the execution because it was "
+        "taking a long time (killed after %.1fs of the %gs allowed)."
+        % (getattr(exc, "elapsed", 0.0) or 0.0, effective_timeout),
+        "The child process (and its whole process tree on POSIX) was terminated.",
+    ]
+    if out:
+        parts.append("--- partial stdout (before abort) ---\n"
+                     + _truncate(out, FILE_EXEC_OUTPUT_TRUNCATE_CHARS, "output truncated"))
+    if err:
+        parts.append("--- partial stderr (before abort) ---\n"
+                     + _truncate_tail(err, FILE_EXEC_ERROR_TRUNCATE_CHARS, "stderr truncated"))
+    parts.append(
+        "USER DECISION: the user found this run too slow. Do NOT simply re-run the "
+        "same code. Tell the user you stopped it as they asked, and either split the "
+        "work into smaller steps, parallelize with ThreadPoolExecutor, or ask them "
+        "how they want to continue."
     )
     return "\n\n".join(parts)
 
@@ -911,8 +957,13 @@ def _wrap_user_code(user_code):
 
 
 def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
-                              net_ask_callback=None):
-    """Run a sandbox-prefixed payload in an isolated child process."""
+                              net_ask_callback=None, abort_event=None):
+    """Run a sandbox-prefixed payload in an isolated child process.
+
+    *abort_event*: optional threading.Event -- when it is set while the child runs
+    (the user pressed Abort in the UI), the child tree is killed exactly like on
+    timeout and AbortedByUserError is raised with the partial output.
+    """
     env = os.environ.copy()
     for _k in list(env.keys()):
         if _k.startswith("JACK_PYEXEC_"):
@@ -1106,29 +1157,8 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
         except Exception:
             pass
 
-    _hb_next = _t_dbg + 10.0
-    try:
-        while proc.poll() is None:
-            _poll_net_requests()
-            if time.time() - _t_dbg >= effective_timeout:
-                raise subprocess.TimeoutExpired(cmd=_cmd, timeout=effective_timeout)
-            if time.time() >= _hb_next:
-                _pyexec_dbg(
-                    "#8.x heartbeat: child pid=%s still running after %.0fs (deadline %ss) | CHILD TRACE: %s"
-                    % (proc.pid, time.time() - _t_dbg, effective_timeout, _child_trace()), working_dir)
-                _hb_next += 10.0
-            time.sleep(0.25)
-
-        # Child exited -- let the drain threads finish reading the pipe tails.
-        _out_thread.join(timeout=5)
-        _err_thread.join(timeout=5)
-        _feed_thread.join(timeout=1.0)
-        _close_proc_pipes()
-    except subprocess.TimeoutExpired:
-        elapsed = time.time() - _t_dbg
-        _pyexec_dbg(
-            "#9.5 TIMEOUT after %.1fs -- killing child pid=%s (whole process group on POSIX) | CHILD TRACE: %s"
-            % (elapsed, proc.pid, _child_trace()), working_dir)
+    def _terminate_and_collect():
+        """Kill the child tree and collect the partial output (timeout + abort share this)."""
         # Unblock the feed thread first: closing the write end turns a pending
         # pipe write into BrokenPipeError instead of letting it linger.
         try:
@@ -1150,13 +1180,46 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
         _err_thread.join(timeout=5)
         _feed_thread.join(timeout=2)
         # Capture BEFORE closing the pipe objects; the chunks live on their own.
-        _timeout_out = bytes(_out_chunks).decode("utf-8", "replace")
-        _timeout_err = bytes(_err_chunks).decode("utf-8", "replace")
+        out = bytes(_out_chunks).decode("utf-8", "replace")
+        err = bytes(_err_chunks).decode("utf-8", "replace")
         _close_proc_pipes()
+        return out, err
+
+    _hb_next = _t_dbg + 10.0
+    _aborted = False
+    while proc.poll() is None:
+        _poll_net_requests()
+        if abort_event is not None and abort_event.is_set():
+            _aborted = True                 # user pressed Abort in the UI
+            break
+        if time.time() - _t_dbg >= effective_timeout:
+            break                           # deadline reached -> kill below
+        if time.time() >= _hb_next:
+            _pyexec_dbg(
+                "#8.x heartbeat: child pid=%s still running after %.0fs (deadline %ss) | CHILD TRACE: %s"
+                % (proc.pid, time.time() - _t_dbg, effective_timeout, _child_trace()), working_dir)
+            _hb_next += 10.0
+        time.sleep(0.25)
+
+    if _aborted or proc.poll() is None:
+        # Killed path (user abort or timeout): the child is still running -> terminate it.
+        elapsed = time.time() - _t_dbg
+        _pyexec_dbg(
+            "#9.5 %s after %.1fs -- killing child pid=%s (whole process group on POSIX) | CHILD TRACE: %s"
+            % ("USER ABORT" if _aborted else "TIMEOUT", elapsed, proc.pid, _child_trace()), working_dir)
+        _kill_out, _kill_err = _terminate_and_collect()
+        if _aborted:
+            raise AbortedByUserError(elapsed, stdout=_kill_out, stderr=_kill_err)
         raise subprocess.TimeoutExpired(
             cmd=_cmd, timeout=effective_timeout,
-            output=_timeout_out,
-            stderr=_timeout_err)
+            output=_kill_out,
+            stderr=_kill_err)
+
+    # Child exited -- let the drain threads finish reading the pipe tails.
+    _out_thread.join(timeout=5)
+    _err_thread.join(timeout=5)
+    _feed_thread.join(timeout=1.0)
+    _close_proc_pipes()
 
     # OUT-OF-SANDBOX NETWORK CONSENT cleanup: drop ONLY this run's request/decision
     # files (the delta vs the pre-run snapshot) so .temp/.jack_netreq stays empty
@@ -1330,6 +1393,10 @@ def python_exec(code, timeout=None):
     # child keeps its original instant block (JACK_PYEXEC_NET_CONSENT=0).
     _net_ctx = _get_caller_context()
     net_ask_callback = _make_net_ask_callback(_net_ctx, working_dir) if _net_ctx else None
+    # USER ABORT (2026-12-09): the CLIENT registers a threading.Event per python_exec
+    # call (app.chat_bus.pyexec_abort); the UI's Abort button sets it. The poll loop
+    # below checks it and kills the child tree exactly like on timeout.
+    _abort_event = _net_ctx.get("abort_event") if _net_ctx else None
 
     # Build the child-side block: the user's source is compiled as-is (filename
     # "<python_exec>") so line numbers and decorators/future imports are preserved.
@@ -1337,7 +1404,8 @@ def python_exec(code, timeout=None):
 
     try:
         proc = _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
-                                         net_ask_callback=net_ask_callback)
+                                         net_ask_callback=net_ask_callback,
+                                         abort_event=_abort_event)
 
         # Do NOT strip leading whitespace: it is data for tables/JSON/CSV. The
         # formatters only remove trailing newlines and normalize CRLF.
@@ -1355,6 +1423,10 @@ def python_exec(code, timeout=None):
 
         _pyexec_dbg("#11 returning success result (%d chars), total %.1fs" % (len(stdout) if stdout else 0, time.time() - _pe_t0), working_dir)
         return _format_success(stdout, stderr) + _explain_block
+
+    except AbortedByUserError as exc:
+        _pyexec_dbg("#9.6 USER ABORT fired after %.1fs -- child killed" % exc.elapsed, working_dir)
+        return _format_aborted(exc, effective_timeout) + drain_explain_instructions()
 
     except subprocess.TimeoutExpired as exc:
         _pyexec_dbg("#9.5 TIMEOUT fired after %ss -- child did not finish in time" % effective_timeout, working_dir)

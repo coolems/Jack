@@ -120,6 +120,7 @@ from .config import (
     FILE_EXEC_OUTPUT_TRUNCATE_CHARS,
     FILE_EXEC_ERROR_TRUNCATE_CHARS,
     FILE_EXEC_TIMEOUT,
+    PYEXEC_ABORT_RESULT_PREFIX,
 
     # --- Derived Helpers ---
     get_api_url,

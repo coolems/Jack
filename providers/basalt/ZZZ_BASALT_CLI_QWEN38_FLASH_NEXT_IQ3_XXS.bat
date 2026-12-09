@@ -90,7 +90,7 @@ set "VISION=dynamic"
 rem Basalt keeps this much VRAM out of the KV pool, for the desktop and the
 rem dynamic vision tower. Raise it if the desktop flickers, lower it if the
 rem engine plans fewer cells than MAX_CONTEXT.
-set "VRAM_RESERVE=1024"
+set "VRAM_RESERVE=512"
 rem RAM left free for the rest of the system. The engine holds the page-locked
 rem prompt buffers (largest chunk, hand-offs) above this.
 set "RAM_RESERVE=8192"

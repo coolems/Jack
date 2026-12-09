@@ -693,8 +693,11 @@ function handleWebSocketMessage(data, ownerConvId) {
             const out = String(data.output || '');
             // Same rule as logic/tool_executor.result_is_error(): only the HEAD marks a
             // failure, so a report that merely mentions "error" stays honest as ok.
+            // An explicit success:false from the backend (e.g. a user-aborted
+            // python_exec, whose result does not start with "error:") is a failure too.
             const head = out.trimStart().slice(0, 12).toLowerCase();
-            const failed = head.startsWith('error:') || head.startsWith('error ');
+            const failed = data.success === false ||
+                head.startsWith('error:') || head.startsWith('error ');
             CycleBlock.addTool(block, {
                 step_no: block.counts.turns,
                 at_ts: data.finished_at || (Date.now() / 1000),

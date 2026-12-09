@@ -341,6 +341,14 @@ WEB_SEARCH_SEARXNG_INSTANCES: list = [
 FILE_EXEC_OUTPUT_TRUNCATE_CHARS: int = 10000            # Max python_exec output chars
 FILE_EXEC_ERROR_TRUNCATE_CHARS: int = 2000              # Max python_exec error chars
 FILE_EXEC_TIMEOUT: int = 300                            # Timeout (s) for python_exec (5 minutes)
+# (2026-12-09) SINGLE SOURCE OF TRUTH for the python_exec user-abort result marker.
+# tools/exec_tools/python_exec.py (_format_aborted) STARTS the aborted result with this
+# prefix; CLIENT/logic/tool_executor.py detects the abort with
+# result_str.startswith(<same constant>) to push the chat notice. Both sides read this
+# value (the tool via config_constants, the CLIENT via its mirrored client_config) -
+# tweak it HERE (and mirror the new value in CLIENT/client_config/config.py), never in
+# the two code files, or the abort detection silently breaks.
+PYEXEC_ABORT_RESULT_PREFIX: str = "EXECUTION ABORTED BY USER"
 
 # --- Image Generation (shipped to CLIENT tools via config_constants) ---
 IMAGE_SUBPROCESS_TIMEOUT: int = 300                     # Max wait (s) for image gen subprocess
