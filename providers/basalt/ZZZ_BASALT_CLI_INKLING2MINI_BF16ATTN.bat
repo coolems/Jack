@@ -113,7 +113,7 @@ rem 8 = the engine's own default for this model (its DSpark drafter).
 set "SPEC=8"
 rem Default temperature for requests that leave the field out (the pack's own
 rem default is 1.0). A request's own "temperature" always wins over this.
-set "TEMPERATURE=0.6"
+set "TEMPERATURE=1"
 set "ALIAS=inkling-2-mini-basalt-bf16attn"
 rem Refuse to start when the machine cannot hold the RAM side plus buffers
 rem (embedding, host buffers, the CPU expert pool's workers).
