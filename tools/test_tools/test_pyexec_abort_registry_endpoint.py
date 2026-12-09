@@ -16,7 +16,7 @@ under that package path - the test exercises the same import the server hits.
 import threading
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
 # Autouse fixture: CLIENT modules are imported as `app` (see _client_imports for why).
@@ -48,7 +48,13 @@ def client(monkeypatch, registry):
     router = APIRouter()
     module.register(router, provider=None, model_name="test", api_timeout=1,
                     agent=None, stop_events={})
-    return TestClient(router)
+    # Mount on a real FastAPI app. FastAPI >= 0.14x reads the per-request
+    # AsyncExitStack from scope["fastapi_middleware_astack"], a key that only its
+    # own middleware stack sets - a bare APIRouter handed straight to TestClient
+    # never installs it and every call fails the assertion in routing.py.
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app)
 
 
 # ---------------------------------------------------------------- registry --

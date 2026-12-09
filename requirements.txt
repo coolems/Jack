@@ -18,6 +18,15 @@ cryptography==50.0.1
 ddgs==9.16.0
 fastapi==0.141.1
 httpx==0.27.0
+
+# httpx2: TEST-ONLY, required by starlette's TestClient. starlette 1.6.0's
+# testclient imports `httpx2` first and falls back to `httpx` with a
+# StarletteDeprecationWarning ("install httpx2 instead") -- the warning we were
+# getting on every test run. Runtime code keeps using `httpx` (tools/ssrf_guard.py,
+# tools/web_tools fetch_url, the download worker); httpx2/httpcore2 are separate
+# namespaces and install alongside httpx/httpcore, replacing nothing.
+httpx2==2.18.1
+
 playwright==1.63.0
 psutil==7.2.2
 

@@ -37,6 +37,10 @@ httpx==0.27.0
   License: BSD-3-Clause
   Copyright holder: Encode OSS Ltd.
 
+httpx2==2.18.1
+  License: BSD-3-Clause
+  Copyright holder: Pydantic Services Inc. and individual contributors; Encode OSS Ltd.
+
 playwright==1.63.0
   License: Apache-2.0
   Copyright holder: Microsoft Corporation and contributors
@@ -93,7 +97,7 @@ websockets==12.0
   License: BSD-3-Clause
   Copyright holder: The Websockets Project (Aymeric Augustin) and contributors
 
-llama.cpp (runtime binaries, llama_server/)
+llama.cpp (runtime binaries, providers/llama/)
   License: MIT
   Copyright holder: Georgi Gerganov and contributors
   Note: when distributing the pre-built Windows CUDA binaries, keep their copyright

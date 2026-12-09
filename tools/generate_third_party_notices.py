@@ -45,6 +45,10 @@ LICENSE_TABLE = {
     "ddgs":              ("MIT",                 "deedy5 (verified: ddgs-9.16.0.dist-info/licenses/LICENSE.md)"),
     "fastapi":           ("MIT",                 "Sebastián Ramírez (tiangolo) and contributors"),
     "httpx":             ("BSD-3-Clause",        "Encode OSS Ltd."),
+    # Verified 2026-12-09 against httpx2-2.18.1.dist-info in venv/ (License-Expression
+    # 'BSD-3-Clause' + licenses/LICENSE.md, which keeps the Encode OSS copyright line).
+    # Test-only: starlette 1.6.0's TestClient prefers httpx2 over httpx.
+    "httpx2":            ("BSD-3-Clause",        "Pydantic Services Inc. and individual contributors; Encode OSS Ltd."),
     "playwright":        ("Apache-2.0",          "Microsoft Corporation and contributors"),
     "psutil":            ("BSD-3-Clause",        "Giampaolo Rodola' and contributors"),
     "pyautogui":         ("MIT",                 "Nathan Hoad et al."),
