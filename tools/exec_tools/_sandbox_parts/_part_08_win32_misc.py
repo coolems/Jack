@@ -468,13 +468,12 @@
 
             if hasattr(_jps_sock.socket, "sendfile"):
                 # sendfile streams a LOCAL FILE to the peer -- content exfiltration.
-                _sock_orig_sf = _jps_sock.socket.sendfile
+                # Blanket deny: the guard never delegates, so no original is kept.
                 def _sock_sendfile(self, *a, **k):
                     raise PermissionError(
                         "python_exec sandbox: socket sendfile is blocked -- it would stream "
                         "a local file to a remote peer outside working_root."
                     )
-                    return _sock_orig_sf(self, *a, **k)
                 _jps_sock.socket.sendfile = _sock_sendfile
 
             if hasattr(_jps_sock, "create_connection"):

@@ -10,6 +10,7 @@ provenance view, pinned byte-for-byte here.
 Run:  python -m pytest tools/test_tools/test_sandbox_bootstrap_embed.py -v
 """
 
+import ast
 import os
 import sys
 
@@ -97,6 +98,42 @@ def test_parts_are_byte_identical_to_embedded_literal():
             "provenance fragment out of sync with the embedded literal: %s -- "
             "run python tools/exec_tools/_regen_sandbox_parts.py" % fname
         )
+
+
+_TERMINALS = (ast.Raise, ast.Return, ast.Continue, ast.Break)
+_NESTED_BLOCKS = ("body", "orelse", "finalbody", "handlers")
+
+
+def _unreachable_statements(tree):
+    """Statements placed after a terminal one in the same block (dead code)."""
+    dead = []
+
+    def walk(body, func_name):
+        for idx, node in enumerate(body):
+            if isinstance(node, _TERMINALS) and idx < len(body) - 1:
+                nxt = body[idx + 1]
+                dead.append((func_name, node.lineno, type(nxt).__name__, nxt.lineno))
+            for field in _NESTED_BLOCKS:
+                block = getattr(node, field, None)
+                if isinstance(block, list) and block and isinstance(block[0], ast.stmt):
+                    walk(block, func_name)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            walk(node.body, node.name)
+    return dead
+
+
+def test_literal_has_no_unreachable_statements():
+    """No statement may follow raise/return/break/continue in the same block.
+
+    Regression (M7): the sendfile guard ended with `raise PermissionError(...)` followed by
+    `return _sock_orig_sf(...)`. The return could never run, so the guard looked like it
+    delegated while it actually blocked -- and nothing exercised it. Dead code in the
+    security payload is a signal the branch was never tested, so fail on it."""
+    value = _exec_module_like_client()["SANDBOX_BOOTSTRAP"]
+    dead = _unreachable_statements(ast.parse(value))
+    assert dead == [], "unreachable statements in SANDBOX_BOOTSTRAP: %r" % (dead,)
 
 
 def test_client_exec_context_yields_identical_value():

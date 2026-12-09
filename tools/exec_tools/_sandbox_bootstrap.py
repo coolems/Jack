@@ -577,8 +577,19 @@ def _jps_setup():
                         break
         except PermissionError:
             raise
-        except Exception:
-            pass  # never let a malformed event fail-open the hook
+        except Exception as _hook_exc:
+            # FAIL CLOSED (audit 2026-11-09): an escape here is a containment bypass, not a
+            # cosmetic error. If raising from inside a check lets the operation CONTINUE,
+            # then any event shape that makes the checks throw grants exactly what the
+            # checks exist to forbid. So an internal error denies the operation and reports
+            # the event name plus the internal error (reproducible from the tool result).
+            try:
+                _detail = repr(_hook_exc)[:200]
+            except Exception:
+                _detail = "<unrepresentable error>"
+            raise PermissionError(
+                "python_exec sandbox: the %r audit rule itself failed (%s) -- operation "
+                "blocked (fail-closed)." % (str(event)[:60], _detail)) from None
 
     try:
         _jps_sys.addaudithook(_audit)
@@ -1722,13 +1733,12 @@ def _jps_setup():
 
             if hasattr(_jps_sock.socket, "sendfile"):
                 # sendfile streams a LOCAL FILE to the peer -- content exfiltration.
-                _sock_orig_sf = _jps_sock.socket.sendfile
+                # Blanket deny: the guard never delegates, so no original is kept.
                 def _sock_sendfile(self, *a, **k):
                     raise PermissionError(
                         "python_exec sandbox: socket sendfile is blocked -- it would stream "
                         "a local file to a remote peer outside working_root."
                     )
-                    return _sock_orig_sf(self, *a, **k)
                 _jps_sock.socket.sendfile = _sock_sendfile
 
             if hasattr(_jps_sock, "create_connection"):

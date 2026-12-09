@@ -301,6 +301,25 @@ class PythonExecRegressionTests(unittest.TestCase):
         self.assertIn("EXECUTION BLOCKED by path-scope guardrail", result)
         self.assertIn("/etc/passwd", result)
 
+    def test_socket_sendfile_is_blocked(self):
+        # M7 regression: the guard raised PermissionError but ended with an unreachable
+        # `return _sock_orig_sf(...)`, so nothing proved it actually fires. Run it for real
+        # in a sandboxed child.
+        result = pe.python_exec(
+            "import socket\n"
+            "s = socket.socket()\n"
+            "try:\n"
+            "    s.sendfile(None)\n"
+            "    print('NOT-BLOCKED')\n"
+            "except PermissionError as exc:\n"
+            "    print('BLOCKED:', exc)\n"
+            "finally:\n"
+            "    s.close()\n"
+        )
+        self.assertNotIn("NOT-BLOCKED", result)
+        self.assertIn("BLOCKED:", result)
+        self.assertIn("socket sendfile is blocked", result)
+
     def test_write_file_normalizes_to_lf(self):
         msg = write_file(filename="normalized.txt", content="a\r\nb\r\r\nc", path="")
         self.assertIn("LF line endings", msg)
