@@ -139,7 +139,10 @@
     border-radius: 4px;
     background: rgba(255, 255, 255, 0.07);
     border: 1px solid var(--border);
-    color: var(--text-primary);
+    /* (2026-12-10) Back to the teal that `:not(pre) > code` gave every inline span before the
+       markdown overhaul (css/05-input-modals-code.css). White made a backticked keyword read
+       as one more grey word; #4ec9b0 is the ONE colour an answer is allowed besides white. */
+    color: var(--md-icode-fg, #4ec9b0);
     white-space: break-spaces;
 }
 del { color: var(--text-muted); }

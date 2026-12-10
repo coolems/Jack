@@ -45,8 +45,19 @@ CREATE TABLE conversations (
     color TEXT,
     parent_id TEXT,
     unread_finished INTEGER DEFAULT 0,
-    workspace_note TEXT DEFAULT NULL,
-    last_accessed TIMESTAMP DEFAULT NULL
+    workspace_note TEXT DEFAULT NULL
+)
+"""
+
+# The workspace list resolves each workspace's "last worked in" moment from messages, so
+# every fixture DB mirrors that table too (see routers/conversations.py).
+MESSAGES_SCHEMA = """
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT,
+    role TEXT,
+    content TEXT,
+    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )
 """
 
@@ -115,6 +126,7 @@ def _db_with(*rows):
     """In-memory DB holding CONV_SCHEMA plus the given (id, title, ip, note) rows."""
     db = sqlite3.connect(":memory:")
     db.execute(CONV_SCHEMA)
+    db.execute(MESSAGES_SCHEMA)
     for conv_id, title, ip, note in rows:
         db.execute(
             "INSERT INTO conversations (id, title, ip_address, workspace_note) VALUES (?, ?, ?, ?)",

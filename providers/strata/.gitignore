@@ -1,0 +1,30 @@
+# providers/strata (2026-12): deny-by-default. Everything in this folder is
+# ignored EXCEPT the scripts that download / verify / update / start the
+# runtime - the whitelist below. The engine (components\), the control tree
+# (control\), models, backups, run state and the installed-version marker are
+# machine-local, re-downloadable from Strata's signed feed, and never commit.
+*
+
+# starter / updater / version verifier (the whole point of this folder on git)
+!/.gitignore
+!/README.md
+!/strata.cmd
+!/update.bat
+!/update.ps1
+!/version_update_notifier.bat
+!/version_update_notifier.ps1
+!/_strata_common.ps1
+!/STRATA_GET_GGUF.bat
+!/ZZZ_STRATA_GGUF.bat
+
+# control\: the tree stays out (guarded by control\.gitignore too), but its
+# .gitignore itself must be tracked so the rule ships with the repo.
+!control/
+control/*
+!control/.gitignore
+
+# models\: only the readme explaining where weights go (root models rules
+# still apply on top).
+!models/
+models/*
+!models/README.md

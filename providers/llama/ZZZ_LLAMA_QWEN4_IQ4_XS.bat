@@ -10,7 +10,7 @@ rem  Starts ONE llama-server: Qwen4-35B-A3B Unsloth UD-IQ4_XS (2 shards), 350K
 rem  context, q8_0 KV cache, MTP speculative decoding, port 8082.
 rem
 rem  Engine:  llama-server.exe + DLLs in THIS folder (kept current by update.bat).
-rem  Weights: D:\AI\ZZ_models\qwen4-35b-a3b-iq4 (named absolutely below).
+rem  Weights: C:\Transfer\Models\qwen4-35b-gguf (named absolutely below).
 rem
 rem  sampling - Qwen's own numbers for THIS model, thinking mode (model card
 rem  "API Usage", same values also stored in the GGUF as general.sampling.*):
@@ -98,8 +98,8 @@ rem ===========================================================================
 set "ROOT=%~dp0"
 set "MODE=%~1"
 
-rem ---- the model this file starts (absolute, on D:) --------------------------
-set "GGUFDIR=D:\AI\ZZ_models\qwen4-35b-a3b-iq4"
+rem ---- the model this file starts (absolute, on C:) --------------------------
+set "GGUFDIR=C:\Transfer\Models\qwen4-35b-gguf"
 set "MODEL=%GGUFDIR%\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
 set "SHARD2=%GGUFDIR%\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
 rem Exact shard sizes, measured on this machine - a short file means a broken

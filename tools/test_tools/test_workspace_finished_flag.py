@@ -38,8 +38,19 @@ CREATE TABLE conversations (
     color TEXT,
     parent_id TEXT,
     unread_finished INTEGER DEFAULT 0,
-    workspace_note TEXT DEFAULT NULL,
-    last_accessed TIMESTAMP DEFAULT NULL
+    workspace_note TEXT DEFAULT NULL
+)
+"""
+
+# The workspace list resolves each workspace's "last worked in" moment from messages, so
+# every fixture DB mirrors that table too (see routers/conversations.py).
+MESSAGES_SCHEMA = """
+CREATE TABLE messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT,
+    role TEXT,
+    content TEXT,
+    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 )
 """
 
@@ -188,6 +199,7 @@ def test_mark_helpers_never_raise_on_db_error(monkeypatch):
 def test_list_returns_unread_finished(monkeypatch, quiet_security):
     db = sqlite3.connect(":memory:")
     db.execute(CONV_SCHEMA)
+    db.execute(MESSAGES_SCHEMA)
     db.execute("INSERT INTO conversations (id, title, ip_address, unread_finished) VALUES ('ownwsaa', 'Mine', ?, 1)", (OWN_IP,))
     db.commit()
 
@@ -203,6 +215,7 @@ def test_list_returns_unread_finished(monkeypatch, quiet_security):
 def test_seen_clears_own_workspace(monkeypatch, quiet_security):
     db = sqlite3.connect(":memory:")
     db.execute(CONV_SCHEMA)
+    db.execute(MESSAGES_SCHEMA)
     db.execute("INSERT INTO conversations (id, title, ip_address, unread_finished) VALUES ('ownwsaa', 'Mine', ?, 1)", (OWN_IP,))
     db.commit()
 
@@ -218,6 +231,7 @@ def test_seen_clears_own_workspace(monkeypatch, quiet_security):
 def test_seen_guards_foreign_and_unknown(monkeypatch, quiet_security):
     db = sqlite3.connect(":memory:")
     db.execute(CONV_SCHEMA)
+    db.execute(MESSAGES_SCHEMA)
     db.execute("INSERT INTO conversations (id, title, ip_address, unread_finished) VALUES ('foreign', 'Other', ?, 1)", (OTHER_IP,))
     db.commit()
 

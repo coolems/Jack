@@ -23,7 +23,7 @@ class ConversationManager extends WorkspaceSidebarControls {
         this.dragId = null;
         this.dropTarget = null;
         this.moving = false;
-        /** @type {number|null} Pending deferred sidebar refresh (see _scheduleAccessRefresh) */
+        /** @type {number|null} Pending deferred sidebar refresh (see _scheduleSortRefresh) */
         this.refreshTimer = null;
     }
 
@@ -57,7 +57,7 @@ class ConversationManager extends WorkspaceSidebarControls {
         this._closeMenu();
         this._closeColorPicker();
         this._endDrag();
-        this._cancelAccessRefresh();
+        this._cancelSortRefresh();
         this.container.replaceChildren();
         this.byId = new Map(conversations.map(conv => [conv.id, conv]));
         for (const id of this.collapsed) if (!this.byId.has(id)) this.collapsed.delete(id);
@@ -85,7 +85,12 @@ class ConversationManager extends WorkspaceSidebarControls {
             if (!this.children.has(parentId)) this.children.set(parentId, []);
             this.children.get(parentId).push(conv);
         }
-        this._renderBranch(null, this.container, 1);
+        // (2026-06, user request) "Access Time" renders FLAT: every workspace of this client
+        // in the order the server sent (last worked in first), no parent/child grouping and
+        // no indentation. The hierarchy still exists in the data - drag/drop, the path line
+        // and the delete rules keep using it - only the rendering ignores it for this sort.
+        if (this.sortConfig.by === 'accessed') this._renderBranch(null, this.container, 1, conversations);
+        else this._renderBranch(null, this.container, 1);
         if (!conversations.length) {
             const empty = document.createElement('p');
             empty.className = 'workspace-empty';
@@ -98,14 +103,25 @@ class ConversationManager extends WorkspaceSidebarControls {
         if (typeof refreshWorkspaceActivityBar === 'function') refreshWorkspaceActivityBar();
     }
 
-    _renderBranch(parentId, container, depth) {
-        for (const conv of this.children.get(parentId) || []) {
+    /**
+     * Render one branch of the workspace tree.
+     *
+     * @param {string|null} parentId Workspace whose children are rendered (null = roots).
+     * @param {HTMLElement} container Element the rows are appended to.
+     * @param {number} depth 1-based nesting level of the rows being rendered.
+     * @param {Array|null} flatItems When given, the rows are drawn FLAT from this list
+     *   instead of walking `children`: no indentation, no folder icon, no collapse toggle
+     *   and no recursion - the sidebar's "Access Time" view.
+     */
+    _renderBranch(parentId, container, depth, flatItems = null) {
+        const flat = flatItems !== null;
+        for (const conv of flat ? flatItems : (this.children.get(parentId) || [])) {
             const hasChildren = this.children.has(conv.id);
             const row = document.createElement('div');
             row.className = 'chat-history-item';
             row.dataset.convId = conv.id;
             row.dataset.convColor = conv.color || '';
-            row.style.setProperty('--workspace-indent', `${(depth - 1) * 14}px`);
+            row.style.setProperty('--workspace-indent', flat ? '0px' : `${(depth - 1) * 14}px`);
             row.tabIndex = 0;
             row.draggable = true;
             this.rows.set(conv.id, row);
@@ -117,7 +133,7 @@ class ConversationManager extends WorkspaceSidebarControls {
                 row.classList.add('workspace-finished');
             }
 
-            const toggle = document.createElement(hasChildren ? 'button' : 'span');
+            const toggle = document.createElement(hasChildren && !flat ? 'button' : 'span');
             toggle.className = 'workspace-toggle';
             row.append(toggle);
 
@@ -138,7 +154,7 @@ class ConversationManager extends WorkspaceSidebarControls {
 
             const icon = document.createElement('span');
             icon.className = 'workspace-icon';
-            icon.textContent = hasChildren ? '📁' : '◻';
+            icon.textContent = hasChildren && !flat ? '📁' : '◻';
             icon.setAttribute('aria-hidden', 'true');
             const title = document.createElement('span');
             title.className = 'chat-title';
@@ -164,11 +180,11 @@ class ConversationManager extends WorkspaceSidebarControls {
                 }
             });
             title.addEventListener('dblclick', () => {
-                this._cancelAccessRefresh();   // a pending re-render must not remove the input
+                this._cancelSortRefresh();   // a pending re-render must not remove the input
                 this.startRename(conv.id, row);
             });
             row.addEventListener('contextmenu', (event) => {
-                if (!event.target.closest('input')) this._showMenu(event, row, conv.id, depth, hasChildren);
+                if (!event.target.closest('input')) this._showMenu(event, row, conv.id, hasChildren);
             });
             row.addEventListener('keydown', (event) => {
                 if (event.target !== row) return;
@@ -177,7 +193,7 @@ class ConversationManager extends WorkspaceSidebarControls {
                     loadConversation(conv.id);
                 }
                 if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                    this._showMenu(event, row, conv.id, depth, hasChildren);
+                    this._showMenu(event, row, conv.id, hasChildren);
                 }
             });
             row.addEventListener('dragstart', (event) => {
@@ -195,7 +211,7 @@ class ConversationManager extends WorkspaceSidebarControls {
             this._bindDropTarget(row, conv.id);
             container.append(row);
 
-            if (hasChildren) {
+            if (hasChildren && !flat) {
                 const group = document.createElement('div');
                 toggle.type = 'button';
                 this.branches.set(conv.id, { group, toggle });
@@ -212,7 +228,9 @@ class ConversationManager extends WorkspaceSidebarControls {
     }
 
     _syncBranch(id) {
-        const { group, toggle } = this.branches.get(id);
+        const branch = this.branches.get(id);
+        if (!branch) return;   // flat render: this workspace has no collapse toggle
+        const { group, toggle } = branch;
         group.hidden = this.collapsed.has(id);
         toggle.textContent = group.hidden ? '▸' : '▾';
         toggle.setAttribute('aria-expanded', String(!group.hidden));
@@ -252,37 +270,35 @@ class ConversationManager extends WorkspaceSidebarControls {
             WorkspaceActivityBar.acknowledge(id);
         }
         // Fire-and-forget server clear; a failed POST never breaks the UI and the next
-        // reload re-syncs from the DB flag. The POST also stamps last_accessed, so with
-        // "Access Time" sorting the branch has to float to its new position - but only
-        // once the click has settled (see _scheduleAccessRefresh).
+        // reload re-syncs from the DB flag. No sidebar refresh here: a click only LOOKS at
+        // a workspace, and the "Access Time" order is driven by actual work (messages).
         fetch(`/api/conversations/${encodeURIComponent(id)}/seen`, { method: 'POST' })
-            .then(() => this._scheduleAccessRefresh())
             .catch(() => { /* local clear already happened */ });
     }
 
     /**
-     * Re-render the sidebar so the workspace that was just opened floats to its new
-     * "Access Time" position. Only that sort depends on opening a row, so any other
-     * sort skips the refresh entirely (renaming, colors and flags are already applied
-     * locally and by the POST).
+     * Re-render the sidebar so a workspace that was just WORKED IN moves to its new
+     * "Access Time" position. Only that sort changes on activity, so any other sort skips
+     * the refresh entirely (renaming, colors and flags are already applied locally).
      *
-     * The refresh is DEFERRED on purpose: rendering right after the click replaces every
-     * row node, so the second click of a double-click lands on a brand-new element and the
-     * .chat-title 'dblclick' (inline rename) never fires. The delay outlives the
-     * double-click window, and startRename / an open rename input cancels it.
+     * The refresh is DEFERRED: it must not replace the row nodes while the user may still
+     * be interacting with them (the double-click that opens the inline rename, or a drag in
+     * progress), and the server has to have stored the message the order is derived from.
+     * An open rename input cancels it.
      */
-    _scheduleAccessRefresh() {
-        this._cancelAccessRefresh();
+    _scheduleSortRefresh() {
+        this._cancelSortRefresh();
         if (this.sortConfig.by !== 'accessed') return;
         this.refreshTimer = setTimeout(() => {
             this.refreshTimer = null;
             if (this.container?.querySelector('.chat-rename-input')) return;
+            if (this.moving || this.dragId) return;
             if (typeof loadConversations === 'function') loadConversations();
-        }, ConversationManager.ACCESS_REFRESH_DELAY);
+        }, ConversationManager.SORT_REFRESH_DELAY);
     }
 
     /** Drop a pending deferred refresh (no-op when none is scheduled). */
-    _cancelAccessRefresh() {
+    _cancelSortRefresh() {
         if (this.refreshTimer === null) return;
         clearTimeout(this.refreshTimer);
         this.refreshTimer = null;
@@ -296,14 +312,14 @@ class ConversationManager extends WorkspaceSidebarControls {
         this.menuRow = null;
     }
 
-    _showMenu(event, row, id, depth, hasChildren) {
+    _showMenu(event, row, id, hasChildren) {
         event.preventDefault();
         this._closeMenu();
         this._closeColorPicker();
         const menu = document.createElement('div');
         menu.className = 'workspace-context-menu';
         const actions = [
-            ['Create workspace', depth >= ConversationManager.MAX_DEPTH, 'Maximum depth is three levels', () => newChat(id)],
+            ['Create workspace', this._depthOf(id) >= ConversationManager.MAX_DEPTH, 'Maximum depth is three levels', () => newChat(id)],
             ['Copy workspace ID', false, '', async () => {
                 try {
                     await copyTextToClipboard(id);
@@ -337,6 +353,21 @@ class ConversationManager extends WorkspaceSidebarControls {
         this.menu = menu;
         this.menuRow = row;
         menu.querySelector('button:not(:disabled)')?.focus();
+    }
+
+    /**
+     * Real nesting depth of a workspace (1 = Root child), read from the parent links -
+     * a FLAT row is drawn at depth 1, so the render depth cannot answer this.
+     *
+     * @param {string} id Workspace id.
+     * @returns {number} 1-based depth.
+     */
+    _depthOf(id) {
+        let depth = 1;
+        for (let node = this.parentById.get(id); node != null; node = this.parentById.get(node)) {
+            depth++;
+        }
+        return depth;
     }
 
     _canDrop(parentId) {
@@ -407,9 +438,10 @@ class ConversationManager extends WorkspaceSidebarControls {
 
 ConversationManager.MAX_DEPTH = 3;
 ConversationManager.DEFAULT_SORT = { by: "created", order: "desc" };
-// Long enough to outlive a double-click (OS threshold is ~500 ms): the row a user is about
-// to rename must still be the same DOM node when the second click arrives.
-ConversationManager.ACCESS_REFRESH_DELAY = 700;
+// Long enough for the server to store the message the order is derived from, and longer than
+// the OS double-click threshold (~500 ms) so a deferred re-render never replaces the row a
+// user is about to rename.
+ConversationManager.SORT_REFRESH_DELAY = 700;
 
 
 // ===== GLOBAL INSTANCE =====

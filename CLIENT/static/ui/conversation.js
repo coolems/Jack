@@ -718,6 +718,7 @@ async function editAndResend(messageIndex, newContent) {
         };
 
         _editWs().send(JSON.stringify(payload));
+        window.ConversationMgr?._scheduleSortRefresh?.();   // a resend is work in this workspace
         log('[EDIT] Message sent to AI');
         showNotification('Message edited. AI responding from this point.', 'success');
 

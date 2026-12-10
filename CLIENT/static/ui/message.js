@@ -473,6 +473,10 @@ async function sendMessage() {
         if (ws?.readyState === WebSocket.OPEN) {
             pendingChatSends.delete(convId);
             ws.send(JSON.stringify(payload));
+            // (2026-06, user request) the workspace was just WORKED in, so it belongs at the
+            // top of the flat "Access Time" order - let the sidebar re-sort once the message
+            // is stored (the scheduled refresh is a no-op for every other sort).
+            window.ConversationMgr?._scheduleSortRefresh?.();
         } else if (++tries < 50) {
             setTimeout(sendWhenOpen, 100);
         } else {
