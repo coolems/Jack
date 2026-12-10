@@ -40,13 +40,24 @@ BackendUnavailableError = _errors_mod.BackendUnavailableError
 
 
 def _exec_streaming_helpers():
-    """Extract and exec the pure context-window helpers from streaming.py."""
-    src = (ROOT / "app" / "providers" / "llama" / "streaming.py").read_text(encoding="utf-8")
-    start = src.index("#: Body markers that mean")
-    end = src.index("def _thinking_policy_for")
+    """Extract and exec the pure context-window helpers from the split streaming package.
+
+    streaming.py was split into streaming/_errors.py (markers + detection) and
+    streaming/_context_guard.py (tokenize probe). Both stay config-free, so exec-ing their
+    source still avoids the heavy ``config`` graph. The context-guard module's own imports
+    are stripped and re-provided via ``ns`` (same as the old single-file extraction).
+    """
     ns = {"re": re, "json": json, "Optional": Optional,
           "logger": logging.getLogger("test.streaming")}
-    exec(compile(src[start:end], "<streaming-ctx-helpers>", "exec"), ns)
+
+    err_src = (ROOT / "app" / "providers" / "llama" / "streaming" / "_errors.py").read_text(encoding="utf-8")
+    exec(compile(err_src, "<streaming-errors>", "exec"), ns)
+
+    cg_path = ROOT / "app" / "providers" / "llama" / "streaming" / "_context_guard.py"
+    cg_src = cg_path.read_text(encoding="utf-8")
+    cg_lines = [ln for ln in cg_src.splitlines()
+                if not ln.lstrip().startswith(("import ", "from ", "logger ="))]
+    exec(compile("\n".join(cg_lines), "<streaming-context-guard>", "exec"), ns)
     return ns
 
 
@@ -210,7 +221,7 @@ class NoPreFlightRefusalTests(unittest.TestCase):
     """Regression pin: the server must NOT refuse a request on its chars/4 estimate."""
 
     def test_streaming_has_no_preflight_refusal(self):
-        src = (ROOT / "app" / "providers" / "llama" / "streaming.py").read_text(encoding="utf-8")
+        src = (ROOT / "app" / "providers" / "llama" / "streaming" / "_chat_stream.py").read_text(encoding="utf-8")
         self.assertNotIn("pre-flight context guard", src)
         self.assertIn("_TOKENIZE_PROBE_WINDOW_FRACTION", src)
 

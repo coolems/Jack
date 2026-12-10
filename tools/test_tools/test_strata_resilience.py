@@ -114,12 +114,12 @@ class _FakeClient:
 
 def _patch_streaming_client(status_code, body):
     import app.providers.llama.streaming as streaming
-    original = streaming.get_async_client
+    original = streaming._chat_stream.get_async_client
 
     async def fake_client():
         return _FakeClient(status_code, body)
 
-    streaming.get_async_client = fake_client
+    streaming._chat_stream.get_async_client = fake_client
     return original
 
 
@@ -145,7 +145,7 @@ def test_streaming_503_raises_backend_unavailable():
         assert asyncio.run(run()) == "typed"
     finally:
         import app.providers.llama.streaming as streaming
-        streaming.get_async_client = original
+        streaming._chat_stream.get_async_client = original
 
 
 def test_streaming_401_stays_runtime_error():
@@ -169,7 +169,7 @@ def test_streaming_401_stays_runtime_error():
         assert asyncio.run(run()) == "runtime"
     finally:
         import app.providers.llama.streaming as streaming
-        streaming.get_async_client = original
+        streaming._chat_stream.get_async_client = original
 
 
 # ---------------------------------------------------------------------------

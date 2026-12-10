@@ -1,24 +1,14 @@
-"""Streaming chat logic for the llama.cpp provider.
+"""The llama.cpp streaming chat loop.
 
-SSE parsing, content/thinking buffering, tool-call accumulation and WebSocket sends with
-flush thresholds. chat_stream() reads real token counts from the final SSE chunk's
-'usage' field (prompt_tokens, completion_tokens, eval_duration) and returns them in a
-TokenStats, one per request. HTTP goes through the shared httpx.AsyncClient in
-http_client.py.
-
-Reasoning: delta chunks may carry 'reasoning_content'; what we SEND comes from
-ThinkingPolicy (app/providers/llama/thinking.py), which reads the model's controls from
-/props and maps the UI's canonical level to that model's vocabulary. A level also carries a
-reasoning TOKEN budget (config.LLAMA_THINKING_BUDGET), sent as thinking_budget when the
-template declares it. Reasoning is buffered and streamed as {type:"thinking"} frames. When
-the controls cannot be discovered, or the endpoint rejects the keys, no thinking keys are
-sent - see _resolve_thinking / _demote_thinking.
+chat_stream() drives one SSE request end to end: thinking resolution, context-window guard,
+pre-flight health + auto-restart, the SSE consumption loop (content/thinking/tool-call
+accumulation with flush thresholds), and final TokenStats assembly. Helpers live in the
+sibling _errors/_context_guard/_thinking/_sse modules.
 """
-import json
-import re
-import time
 import asyncio
+import json
 import logging
+import time
 from typing import List, Dict, Any, Optional, Tuple
 
 import httpx
@@ -31,382 +21,34 @@ from config import (
     STREAM_BUFFER_TIMEOUT_SEC,
     LLAMA_SERVER_MAX_NEW_TOKENS,
     LLAMA_STREAM_STALL_TIMEOUT_SEC,
-    LLAMA_AUTO_RESTART_ON_STALL,
     LLAMA_MODEL_STATE_TTL_SEC,
 )
 
-from ..stream_completion import StreamCompletion
-from ..token_stats import TokenStats
-from .converter import convert_messages_for_vision
-from .payload import build_llama_payload
-from .thinking import ThinkingPolicy, normalize_mode
-from .model_utils import _is_mmproj_file, normalize_model_name
-from .vision_support import VisionNotAvailableError, make_vision_error, _looks_like_mmproj_error
-from .http_client import get_async_client
-from .request_retry import stream_with_request_retry
-from .errors import BackendUnavailableError, ContextWindowExceededError
-from . import model_state
+from ...stream_completion import StreamCompletion
+from ...token_stats import TokenStats
+from ..converter import convert_messages_for_vision
+from ..payload import build_llama_payload
+from ..model_utils import _is_mmproj_file, normalize_model_name
+from ..vision_support import VisionNotAvailableError, make_vision_error, _looks_like_mmproj_error
+from ..http_client import get_async_client
+from ..request_retry import stream_with_request_retry
+from ..errors import BackendUnavailableError, ContextWindowExceededError
+from .. import model_state
+
+from ._errors import (
+    _is_backend_unavailable,
+    _is_context_window_exceeded,
+    _parse_context_window_400,
+)
+from ._context_guard import (
+    _TOKENIZE_PROBE_WINDOW_FRACTION,
+    _prompt_text_for_tokenize,
+    _count_prompt_tokens,
+)
+from ._thinking import _thinking_policy_for, _resolve_thinking, _demote_thinking
+from ._sse import _iter_sse_with_stall
 
 logger = logging.getLogger("COOLEMS.Provider.Llama.Streaming")
-
-
-#: Body/status markers that mean "the engine is DOWN or RESTARTING and will come back",
-#: as opposed to a permanent request failure (bad model, bad prompt, auth).
-_BACKEND_UNAVAILABLE_MARKERS = (
-    "engine exited before it was ready",
-    "engine stopped",
-    "engine did not start",
-    "engine had stopped",
-    "stopped making progress",
-    "no progress",
-    "mib free",
-    "loading the experts",
-    "starting the engine",
-)
-
-
-def _is_backend_unavailable(status_code: int, body: str) -> bool:
-    """True when an HTTP failure means 'engine down/restarting', not a bad request.
-
-    Strata's engine answers 503 with a JSON body naming the cause (OOM reserve, no-progress
-    watchdog, expert reload). These are recoverable: the client should wait/resume, not fail
-    the whole turn. 502/503/504 are treated as down regardless of body.
-    """
-    if status_code in (502, 503, 504):
-        return True
-    low = (body or "").lower()
-    return any(m in low for m in _BACKEND_UNAVAILABLE_MARKERS)
-
-
-#: Body markers that mean "the prompt alone exceeds the engine's context window", as opposed
-#: to a malformed request (bad field, unknown model, thinking-key rejection). The engine
-#: rejects these BEFORE generation; the fix is to send less context, never to wait.
-_CONTEXT_WINDOW_MARKERS = (
-    "exceeds the context window",
-    "exceeds the available context size",
-    "requests are never truncated",
-    "prompt is too long",
-    "prompt too long",
-)
-
-#: "request exceeds the context window: prompt (305082/321877 tokens) > 262144; ..."
-_CONTEXT_WINDOW_400_RE = re.compile(
-    r"prompt\s*\(\s*(\d+)\s*/\s*(\d+)\s*tokens?\s*\)\s*>\s*(\d+)", re.IGNORECASE)
-
-#: llama.cpp "request (5429 tokens) exceeds the available context size (4096 tokens)".
-_CONTEXT_WINDOW_LLAMACPP_RE = re.compile(
-    r"request\s*\(\s*(\d+)\s*tokens?\s*\)\s*exceeds\s+the\s+available\s+context\s+size"
-    r"\s*\(\s*(\d+)\s*tokens?\s*\)", re.IGNORECASE)
-
-#: Basalt "request exceeds the context window: prompt (68020 tokens) leaves no room to answer
-#: in the context (65536); requests are never truncated", and its max-tokens variant
-#: "prompt (N tokens) + max tokens (M) exceeds the context (C); requests are never truncated".
-_CONTEXT_WINDOW_BASALT_RE = re.compile(
-    r"prompt\s*\(\s*(\d+)\s*tokens?\s*\)\s*(?:"
-    r"leaves no room to answer in the context\s*\(\s*(\d+)\s*\)"
-    r"|"
-    r"\+ max tokens\s*\(\s*\d+\s*\)\s*exceeds the context\s*\(\s*(\d+)\s*\)"
-    r")", re.IGNORECASE)
-
-
-def _is_context_window_exceeded(status_code: int, body: str) -> bool:
-    """True when the engine rejected the request because the prompt exceeds its window."""
-    if status_code not in (400, 413, 422):
-        return False
-    low = (body or "").lower()
-    return any(m in low for m in _CONTEXT_WINDOW_MARKERS)
-
-
-def _parse_context_window_400(body: str):
-    """(prompt_tokens, context_window) from a context-window rejection body, or (None, None)."""
-    m = _CONTEXT_WINDOW_400_RE.search(body or "")
-    if m:
-        return int(m.group(1)), int(m.group(3))
-    m = _CONTEXT_WINDOW_LLAMACPP_RE.search(body or "")
-    if m:
-        return int(m.group(1)), int(m.group(2))
-    m = _CONTEXT_WINDOW_BASALT_RE.search(body or "")
-    if m:
-        return int(m.group(1)), int(m.group(2) or m.group(3))
-    return None, None
-
-
-#: Fraction of the window above which the chars/4 estimate is no longer trusted for the
-#: OUTPUT clamp and the engine's own tokenizer is asked instead. Below it the clamp is inert
-#: (the free room is already larger than LLAMA_SERVER_MAX_NEW_TOKENS), so a normal chat never
-#: pays for the extra probe.
-_TOKENIZE_PROBE_WINDOW_FRACTION = 0.55
-
-#: Short timeout for the /tokenize probe: it is advisory, so it may never delay a request.
-_TOKENIZE_TIMEOUT_SEC = 10.0
-
-#: Nodes that answered /tokenize with "no such endpoint" (Basalt, Ollama, hosted APIs).
-#: Remembered per api_url so the probe is not re-paid on every request of a non-llama node.
-_TOKENIZE_UNSUPPORTED = set()
-
-
-def _prompt_text_for_tokenize(messages, tools=None):
-    """(flattened prompt text, attached image count) for an exact /tokenize count.
-
-    Mirrors what _msg_chars charges MINUS the image blobs: text and tool-call arguments are
-    tokenized for real, while every image keeps its flat VISION estimate (the CLIP encoder's
-    cost, not the base64 payload size). Chat-template markers are not reproduced, so the count
-    sits a few tokens below the engine's own - close enough to steer the output clamp, and
-    never used to refuse a request.
-    """
-    parts = []
-    images = 0
-    for m in messages:
-        if not isinstance(m, dict):
-            continue
-        content = m.get("content", "")
-        if isinstance(content, list):
-            for part in content:
-                if not isinstance(part, dict):
-                    continue
-                if part.get("type") == "text":
-                    parts.append(str(part.get("text", "")))
-                elif part.get("type") == "image_url":
-                    images += 1
-            imgs = m.get("images")
-            if isinstance(imgs, list):
-                images += len(imgs)
-        else:
-            parts.append(str(content))
-        tcs = m.get("tool_calls")
-        if tcs:
-            try:
-                parts.append(json.dumps(tcs))
-            except (TypeError, ValueError):
-                parts.append(str(tcs))
-        parts.append("\n")
-    if tools:
-        try:
-            parts.append(json.dumps(tools))
-        except (TypeError, ValueError):
-            parts.append(str(tools))
-    return "".join(parts), images
-
-
-async def _count_prompt_tokens(api_url: str, text: str) -> Optional[int]:
-    """Exact prompt token count from the engine's /tokenize, or None when it cannot be had.
-
-    Strictly advisory. Every failure path (endpoint missing, timeout, odd body, unparsable
-    JSON) returns None so the caller keeps its chars/4 estimate; a chat request must never
-    fail or hang because a tokenizer probe did.
-    """
-    if not text:
-        return None
-    if api_url in _TOKENIZE_UNSUPPORTED:
-        return None
-    try:
-        client = await get_async_client()
-        resp = await client.post(
-            f"{api_url}/tokenize",
-            json={"content": text},
-            timeout=_TOKENIZE_TIMEOUT_SEC,
-        )
-        if resp.status_code in (404, 405, 501):
-            _TOKENIZE_UNSUPPORTED.add(api_url)
-            logger.debug(f"[CONTEXT-GUARD] {api_url} exposes no /tokenize - using estimate")
-            return None
-        if resp.status_code != 200:
-            logger.debug(
-                f"[CONTEXT-GUARD] /tokenize HTTP {resp.status_code} - using chars/4 estimate")
-            return None
-        tokens = resp.json().get("tokens")
-        if isinstance(tokens, list) and tokens:
-            return len(tokens)
-        return None
-    except Exception as e:
-        logger.debug(f"[CONTEXT-GUARD] /tokenize probe failed ({e}) - using chars/4 estimate")
-        return None
-
-
-def _thinking_policy_for(api_url: str, model: str) -> ThinkingPolicy:
-    """The thinking policy of the backend that will answer this request.
-
-    Registry-first: the node's /props already says what its baked template accepts. With no
-    registry (direct single-node use, tests) the answer is ThinkingPolicy.none() - a guessed
-    kwarg on a strict template is an HTTP 400 on every request. Imported lazily to keep the
-    import graph acyclic.
-    """
-    try:
-        from .backend_registry import get_registry
-        reg = get_registry()
-    except Exception:  # pragma: no cover - defensive
-        return ThinkingPolicy.none()
-    if reg is None:
-        return ThinkingPolicy.none()
-    backend = reg.get_for_api_url(api_url)
-    if backend is not None:
-        return backend.thinking
-    return reg.thinking_for_model(model or "")
-
-
-def _resolve_thinking(api_url: str, model: str, thinking_mode, enable_thinking):
-    """(mode, chat_template_kwargs, display) for one request - two separate decisions.
-
-    What the MODEL is told: only from a canonical level, translated by the serving node's
-    ThinkingPolicy; no level means no keys, so the model keeps its default and a strict
-    template never sees an undeclared variable. Whether reasoning is SHOWN: a level other
-    than 'none' shows it, otherwise the boolean decides. enable_thinking may be a bool or a
-    level string, so the existing single field carries both.
-    """
-    mode = normalize_mode(thinking_mode) if thinking_mode not in (None, "") else ""
-    if not mode and isinstance(enable_thinking, str):
-        mode = normalize_mode(enable_thinking)
-    policy = _thinking_policy_for(api_url, model)
-    kwargs = policy.kwargs(mode) if mode else {}
-    if mode:
-        display = mode != "none"
-    else:
-        display = bool(enable_thinking)
-    if mode and not kwargs:
-        logger.debug(
-            "[THINKING] mode=%s requested but %s/%s exposes no thinking knob "
-            "(policy %s: %s) - sending nothing",
-            mode, api_url, model or "?", policy.source, policy.hint or "no controls",
-        )
-    elif kwargs:
-        logger.debug("[THINKING] %s/%s -> chat_template_kwargs %s", api_url, model or "?", kwargs)
-    if mode and kwargs.get("thinking_budget"):
-        logger.info(
-            "[THINKING] %s/%s level=%s reasoning capped at %d tokens (thinking_budget)",
-            api_url, model or "?", mode, kwargs["thinking_budget"],
-        )
-    return mode, kwargs, bool(display)
-
-
-def _demote_thinking(api_url: str, model: str, reason: str, sent_kwargs: dict) -> None:
-    """Stop sending thinking keys to a node whose advertised knob just failed.
-
-    A template can declare a knob its build does not honor, and that only surfaces as an
-    HTTP 4xx on a real request. On the first rejection the node's policy becomes
-    ThinkingPolicy.demote(): later requests carry no thinking keys, the turn succeeds, and
-    the catalog/UI shows "Think: n/a" with the reason. Only demoted when we actually sent
-    keys, so an unrelated 400 cannot disable thinking for the whole node.
-    """
-    if not sent_kwargs:
-        return
-    try:
-        from .backend_registry import get_registry
-        reg = get_registry()
-    except Exception:  # pragma: no cover - defensive
-        return
-    if reg is None:
-        return
-    backend = reg.get_for_api_url(api_url)
-    if backend is None:
-        return
-    if backend.thinking.source == "runtime":
-        return                      # already demoted - do not rewrite the reason
-    if not backend.thinking.supported:
-        return                      # nothing was ever advertised - nothing to demote
-    backend.thinking = ThinkingPolicy.demote(backend.thinking, reason)
-    logger.warning(
-        "[THINKING] %s/%s rejected thinking keys (%s) - demoted to 'not available'; "
-        "requests now send none. UI shows 'Think: n/a'. Pin it in the server config's "
-        "'thinking' block if the model really supports these controls.",
-        backend.label, model or "?", reason,
-    )
-
-
-
-async def _iter_sse_with_stall(aiter, timeout_sec: int, conv_id: str, api_url: str):
-    """Wrap the SSE line iterator with a per-chunk silence watchdog.
-
-    A server that accepts the request and then sends nothing would otherwise hang with no
-    log and no result: this raises after timeout_sec of silence so the caller fails fast and
-    can auto-restart. Yields SSE lines exactly as aiter_lines() would.
-    """
-    chunks = 0
-    while True:
-        t0 = time.time()
-        try:
-            item = await asyncio.wait_for(aiter.__anext__(), timeout=timeout_sec)
-        except StopAsyncIteration:
-            return
-        except (TimeoutError, asyncio.TimeoutError):
-            logger.error(
-                f"[STREAM-STALL] llama-server sent NO SSE chunk for {timeout_sec}s "
-                f"(chunks so far: {chunks}, conv={conv_id}). GPU idle / server frozen - aborting request."
-            )
-            restarted = False
-            if LLAMA_AUTO_RESTART_ON_STALL:
-                from .backend_registry import get_registry
-
-                _reg = get_registry()
-                _backend = _reg.get_for_api_url(api_url) if _reg is not None else None
-                if _backend is not None and not _backend.local:
-                    # NEVER kill/spawn a remote node from the brain (the old code used
-                    # LLAMA_SERVER_PORT here, i.e. it killed the brain's own llama and
-                    # spawned a rogue local one on a remote stall).
-                    _backend.mark_unhealthy("stream stalled; remote node is not auto-restarted")
-                    logger.error(
-                        "[STREAM-STALL] %s is REMOTE - not killing/restarting it from the brain. "
-                        "Check that node's machine (llama-node log).", _backend.label,
-                    )
-                elif _backend is not None and not _backend.spawned_by_us:
-                    # (2026-10-25) ATTACHED local node we did NOT spawn (admin launcher /
-                    # manual): same rule as remote - the brain never kills it. Mark unhealthy;
-                    # an admin restarts it via utils/start_llama_node/ZZZ_LLAMA_NODE.bat.
-                    _backend.mark_unhealthy("stream stalled; attached node is not auto-restarted")
-                    logger.error(
-                        "[STREAM-STALL] %s is an ATTACHED local node (not spawned by the SERVER) "
-                        "- not killing/restarting it from the brain.", _backend.label,
-                    )
-                else:
-                    from .server import (
-                        _kill_orphaned_process,
-                        _kill_llama_server_by_port,
-                        wait_for_port_free_async,
-                        start_server as _restart,
-                    )
-                    from config import LLAMA_SERVER_PORT
-
-                    _port = _backend.instance.port if _backend is not None else LLAMA_SERVER_PORT
-                    _host = _backend.instance.host if _backend is not None else None
-                    _conc = ((_backend.configured_capacity or _backend.capacity)
-                             if _backend is not None else 1)
-                    _key = _backend.key if _backend is not None else None
-                    logger.error("[STREAM-STALL] Auto-restart enabled - restarting local node on "
-                                 "port %d...", _port)
-                    try:
-                        # (2026-09 threadless fix) await on THIS loop; only OS leaves
-                        # (terminate/wait, netstat/taskkill) run via asyncio.to_thread.
-                        _lock = _backend.restart_lock if _backend is not None else None
-                        if _lock is not None:
-                            await _lock.acquire()
-                        try:
-                            await asyncio.to_thread(_kill_orphaned_process, _key)
-                            await asyncio.to_thread(_kill_llama_server_by_port, _port)
-                            if await wait_for_port_free_async(_port):
-                                restarted = await _restart(
-                                    api_url, host=_host, port=_port, concurrency=_conc,
-                                )
-                        finally:
-                            if _lock is not None:
-                                _lock.release()
-                    except Exception as restart_err:
-                        logger.error(f"[STREAM-STALL] Auto-restart failed: {restart_err}")
-            raise RuntimeError(
-                f"llama.cpp stream stalled: no SSE chunk for {timeout_sec}s after {chunks} "
-                f"chunk(s). Server auto-restarted={restarted}"
-            )
-
-        elapsed = time.time() - t0
-        if chunks == 0:
-            logger.info(f"[STREAM] First SSE chunk received after {elapsed:.2f}s (conv={conv_id})")
-        elif elapsed > 15:
-            logger.warning(f"[STREAM] Slow gap between chunks: {elapsed:.1f}s (chunk #{chunks}, conv={conv_id})")
-        chunks += 1
-
-        try:
-            yield item
-        except GeneratorExit:
-            # Consumer stopped reading (stop_event / break) - close quietly
-            return
 
 
 async def chat_stream(
@@ -658,7 +300,7 @@ async def chat_stream(
             return False
         _probe_state["checked"] = True
         try:
-            from .backend_registry import get_registry as _get_registry
+            from ..backend_registry import get_registry as _get_registry
             _reg = _get_registry()
             _trusted = _reg.get_for_api_url(api_url, model) if _reg is not None else None
             return not (_trusted is not None and _trusted.healthy)
@@ -677,8 +319,8 @@ async def chat_stream(
         except Exception:
             logger.warning(f"[LLAMA] Server not responding - checking whether it can be restarted...")
             try:
-                from .server import start_server as _start_server
-                from .backend_registry import get_registry
+                from ..server import start_server as _start_server
+                from ..backend_registry import get_registry
 
                 # (2026-10 fleet) Only a LOCAL node may be spawned by the brain. A remote
                 # node is owned by its launcher: spawning "api_url" here would silently start
@@ -1172,3 +814,4 @@ async def chat_stream(
         except Exception as e:
             logger.error(f"llama.cpp stream failed: {e}")
             raise
+

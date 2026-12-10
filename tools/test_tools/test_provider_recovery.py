@@ -44,7 +44,7 @@ class ProviderRecoveryTests(unittest.IsolatedAsyncioTestCase):
             return next(pending)
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            with patch.object(streaming, "get_async_client", return_value=client):
+            with patch.object(streaming._chat_stream, "get_async_client", return_value=client):
                 return await streaming.chat_stream(
                     URL, 10, "test-model", [{"role": "user", "content": "test"}], None,
                     stop_event=stop_event, headers={"Authorization": "Bearer test"},
