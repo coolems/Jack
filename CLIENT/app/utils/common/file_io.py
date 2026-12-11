@@ -58,7 +58,11 @@ EXCLUDED_FOLDERS = {
     "__pycache__", "_old",
 }
 
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff"}
+IMAGE_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".gif", ".webp", ".bmp", ".dib",
+    ".tif", ".tiff", ".ico", ".icns", ".svg", ".svgz", ".avif", ".apng",
+    ".tga", ".ras", ".pcx", ".hdr", ".qoi",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +80,71 @@ def is_image_file(filename: str) -> bool:
     """Return True when *filename* has a known image extension."""
     ext = os.path.splitext(filename.lower())[1]
     return ext in IMAGE_EXTENSIONS
+
+
+def sniff_image_type(filepath: str, sniff_bytes: int = 24) -> Optional[str]:
+    """Return the image format name when the file's magic bytes are a known image, else None.
+
+    Header-based detection (not extension-based), so an image with a wrong or missing
+    extension is still recognized and the UI can present it as a picture.
+    """
+    try:
+        with open(filepath, "rb") as f:
+            head = f.read(sniff_bytes)
+    except OSError:
+        return None
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head.startswith(b"BM"):
+        return "bmp"
+    if head[:4] == b"\x00\x00\x01\x00":
+        return "ico"
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return "tiff"
+    if head[:4] == b"icns":
+        return "icns"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
+        return "avif"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1"):
+        return "heif"          # HEIF container
+    if head[:2] == b"\x01\xda":
+        return "sgi"           # SGI .rgb image
+    if head[0] == 0x0A and head[1] in (0, 2, 3, 4, 5) and head[2] in (0, 1):
+        return "pcx"
+    if head.startswith(b"#?RADIANCE") or head.startswith(b"#?RGBE"):
+        return "hdr"
+    if head[:4] == b"qoif":
+        return "qoi"
+    if len(head) >= 18:
+        # TGA: no magic bytes - image type (byte 2), color map spec (bytes 3-7),
+        # bits per pixel (byte 16). Uncompressed/truecolor types carry no color map.
+        image_type = head[2]
+        bpp = head[16]
+        if (image_type in (2, 3, 10, 11) and bpp in (15, 16, 24, 32)
+                and head[3:7] == b"\x00\x00\x00\x00"
+                and head[0] == 0 and head[1] == 0):
+            return "tga"
+    return None
+
+
+def looks_binary(filepath: str, sniff_bytes: int = 8192) -> bool:
+    """Return True when the file's content looks binary (a NUL byte in the head).
+
+    Content-based check (not extension-based), so extensionless text files like
+    ``.gitignore`` or ``LICENSE`` pass as text and any real binary is caught.
+    A read failure counts as binary (safe default: the caller then refuses to edit).
+    """
+    try:
+        with open(filepath, "rb") as f:
+            return b"\x00" in f.read(sniff_bytes)
+    except OSError:
+        return True
 
 
 # ---------------------------------------------------------------------------

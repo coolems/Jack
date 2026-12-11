@@ -10,6 +10,8 @@ Storage model:
   * ``_running[owner]`` — the request currently running for that owner
   * ``_running_by_user`` — how many generations each USER is running right now
   * ``_running_by_model`` — how many slots of each model group are busy (stats)
+  * ``_cap_blocked`` — requests currently held back by their OWN user's parallel cap
+    (logged once each, so a profile cap can never look like an idle server again)
   * ``_cond`` — ONE asyncio.Condition guarding all of the above
 Atomicity: every mutation acquires the condition and does its work with ZERO await points
 inside, so on a single event loop each mutation runs to completion without yielding. ``get``
@@ -76,6 +78,9 @@ class RequestQueue:
         self._running: dict[str, ChatRequest] = {}
         self._running_by_user: dict[str, int] = {}
         self._running_by_model: dict[str, int] = {}
+        # req_id -> that request's max_parallel, for requests currently held back by their
+        # OWN user's cap (see _note_cap_blocked). Populated at pop time, never at enqueue.
+        self._cap_blocked: dict[str, int] = {}
         self._cond = asyncio.Condition()
         self._stats = {"total_enqueued": 0, "total_rejected": 0, "total_served": 0}
         self._log_task: Optional[asyncio.Task] = None
@@ -110,6 +115,26 @@ class RequestQueue:
         if cap <= 0:
             return True
         return self._running_by_user.get(self._user_of(req), 0) < cap
+
+    def _note_cap_blocked(self, req: ChatRequest) -> None:
+        """Say ONCE per request that its own user's parallel cap is holding it back.
+
+        A profile cap (max_parallel_slots) is the one queue gate that looks exactly like an
+        idle server: 10 sessions, cap 4 -> 4 run and the other 6 wait with nothing in the log
+        to explain why (that is what made a 10-slot llama-server look like a 4-slot one).
+        Lock is held, no awaits inside.
+        """
+        if req.req_id in self._cap_blocked:
+            return
+        cap = int(req.max_parallel or 0)
+        self._cap_blocked[req.req_id] = cap
+        logger.warning(
+            "[QUEUE] Request %s (model=%s conv=%s user=%s) is waiting: that user already "
+            "runs %d/%d parallel generation(s) - the cap is 'max_parallel_slots' for their "
+            "role in config/profiles.json",
+            req.req_id, req.model_key, req.conv_id or "?", self._user_of(req),
+            self._running_by_user.get(self._user_of(req), 0), cap,
+        )
 
     def _remove_from_owner(self, req: ChatRequest) -> None:
         dq = self._by_owner.get(req.owner_key)
@@ -232,6 +257,7 @@ class RequestQueue:
                             if not lst:
                                 self._by_model.pop(model_key, None)
                             self._remove_from_owner(req)
+                            self._cap_blocked.pop(req.req_id, None)
 
                             # Reserve the slot atomically with the pop.
                             self._running[req.req_id] = req
@@ -241,6 +267,7 @@ class RequestQueue:
                                 self._running_by_model.get(model_key, 0) + 1
                             self._cond.notify_all()  # queue space freed / caps changed
                             return req
+                        self._note_cap_blocked(req)
                 await self._cond.wait()
 
     # --- lifecycle bookkeeping (called by the worker pool) -------------------------
@@ -249,6 +276,7 @@ class RequestQueue:
         """Release the slot reserved by get(); wakes users waiting on their cap."""
         async with self._cond:
             self._running.pop(req.req_id, None)
+            self._cap_blocked.pop(req.req_id, None)
             self._dec(self._running_by_user, self._user_of(req))
             self._dec(self._running_by_model, req.model_key)
             if not req.is_cancelled():
@@ -270,6 +298,7 @@ class RequestQueue:
                             item.stop_event.set()
                         removed += 1
                     self._unindex(item)
+                    self._cap_blocked.pop(item.req_id, None)
             running = [r for r in self._running.values() if r.owner_key == owner_key]
             for req in running:
                 if req.is_cancelled():
@@ -304,6 +333,7 @@ class RequestQueue:
                     self._by_model.pop(key, None)
             for req in expired:
                 self._remove_from_owner(req)
+                self._cap_blocked.pop(req.req_id, None)
             if expired:
                 self._cond.notify_all()
         return expired
@@ -320,6 +350,7 @@ class RequestQueue:
                         item.stop_event.set()
             self._by_model.clear()
             self._by_owner.clear()
+            self._cap_blocked.clear()
             self._cond.notify_all()
         return aborted
 
@@ -333,6 +364,8 @@ class RequestQueue:
         return {
             "pending": self.pending_count(),
             "running": len(self._running),
+            # requests that could run NOW if their user's max_parallel_slots were higher
+            "cap_blocked": len(self._cap_blocked),
             "max_pending_per_model": self._max_pending,
             "by_model": by_model,
             **self._stats,
@@ -349,7 +382,7 @@ class RequestQueue:
                     (k, v["pending"], v["running"]) for k, v in s["by_model"].items()
                 ))
                 return (s["pending"], s["running"], s["total_served"],
-                        s["total_rejected"], models)
+                        s["total_rejected"], s["cap_blocked"], models)
 
             async def _loop():
                 while True:
@@ -361,8 +394,9 @@ class RequestQueue:
                         level = logging.DEBUG
                     logger.log(
                         level,
-                        "[QUEUE] pending=%d running=%d served=%d rejected=%d per-model=%s",
-                        snap[0], snap[1], snap[2], snap[3], snap[4],
+                        "[QUEUE] pending=%d running=%d served=%d rejected=%d "
+                        "cap_blocked=%d per-model=%s",
+                        snap[0], snap[1], snap[2], snap[3], snap[4], snap[5],
                     )
 
             self._log_task = asyncio.create_task(_loop(), name="queue-stats-logger")

@@ -22,7 +22,14 @@ __tool_description__ = {
     "type": "function",
     "function": {
         "name": "transcribe_image",
-        "description": "OCR an image: extract its text. Give a file path or raw base64 pixels.",
+        "description": (
+            "OCR text extraction only - use ONLY when the user explicitly asks to "
+            "transcribe an image / extract its text; otherwise just use view_image.\n"
+            "For looking at, describing or understanding an image (what is it, what do "
+            "you see, does it look right) NEVER call this tool: view_image gives you the "
+            "pixels. This one returns plain text only - no colours, layout or content.\n"
+            "Accepts a file path or raw base64 pixels."
+        ),
         "parameters": {
             "type": "object",
             "properties": {

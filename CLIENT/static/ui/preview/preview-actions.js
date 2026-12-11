@@ -115,6 +115,7 @@ Object.assign(PreviewManager.prototype, {
         this.currentHighlighter = null;
         this.isDiffMode = false;
         this.isEditing = false;
+        this._img = null;   // (2026-12-12) release the image editor model (canvases)
 
         if (this.previewContent) {
             this.previewContent.innerHTML = `

@@ -4,7 +4,15 @@ __tool_description__ = {
     "type": "function",
     "function": {
         "name": "view_image",
-        "description": "Load an image for vision analysis (returns image data).",
+        "description": (
+            "SEE an image yourself (vision) - USE THIS by default whenever you need to "
+            "look at, describe or inspect an image, screenshot, diagram or photo.\n"
+            "This is the tool for EVERY visual question: 'what is on this image', 'what "
+            "do you see', 'describe it', 'is it correct', reading a UI, a chart or a "
+            "photo. The pixels are returned to you, so you answer from what you see.\n"
+            "Do NOT use transcribe_image to look at an image - that one only OCRs text "
+            "and cannot describe anything."
+        ),
         "parameters": {
             "type": "object",
             "properties": {

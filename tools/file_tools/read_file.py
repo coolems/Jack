@@ -38,8 +38,9 @@ __tool_description__ = {
             "come back whole (chunk 1/1), bigger files return chunk 1 of N and the "
             "header says how many parts exist - page with part=N. A non-UTF-8 file "
             "never errors: the result reports its size, encoding and type and tells "
-            "you to use python_exec to read it as you need. For images prefer "
-            "view_image / transcribe_image over reading bytes."
+            "you to use python_exec to read it as you need. For images use view_image "
+            "(transcribe_image only when the user explicitly asks for OCR text) "
+            "over reading bytes."
         ),
         "parameters": {
             "type": "object",
@@ -222,7 +223,8 @@ def read_file(filename: str, path: str = "", part: int = 0) -> str:
             enc = _non_utf8_label(data)
             logger.info(f"[read_file] Non-UTF-8 file '{filename}' from '{dirpath}' "
                         f"({len(data)} bytes, {enc}, kind={kind})")
-            hint = (" For images use view_image / transcribe_image instead."
+            hint = (" For images use view_image (transcribe_image only if the user "
+                    "explicitly asks for OCR text) instead."
                     if "image" in kind else "")
             return _header(filename, kind, len(data), enc) + (
                 f"\nThis file is {_human_size(len(data))}, encoding: {enc}, type: {kind}. "

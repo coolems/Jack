@@ -308,4 +308,6 @@ def extract_image_metadata(full_path: str) -> dict:
 def is_image_file(filename: str) -> bool:
     """Cheap extension check used by the endpoint to short-circuit non-images."""
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    return ext in {"png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff"}
+    return ext in {"png", "jpg", "jpeg", "jpe", "jfif", "gif", "webp", "bmp", "dib",
+                   "tif", "tiff", "ico", "icns", "svg", "svgz", "avif", "apng",
+                   "tga", "ras", "pcx", "hdr", "qoi"}

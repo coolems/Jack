@@ -234,6 +234,12 @@ class BasaltDeepNestingTests(unittest.TestCase):
         self.assertIn("except RecursionError", src)
         self.assertIn("request body is too deeply nested", src)
 
+    def test_monitor_pretty_print_survives_deep_body(self):
+        # indent=2 uses the pure-Python encoder: without this the monitor raises before the reply.
+        src = (ROOT / "providers" / "basalt" / "serve" / "monitor.py").read_text(encoding="utf-8")
+        self.assertIn("except (TypeError, ValueError, RecursionError)", src)
+        self.assertIn("<request body too deeply nested to display>", src)
+
 
 if __name__ == "__main__":
     unittest.main()

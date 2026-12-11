@@ -1,13 +1,13 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Llama.cpp - Gemma-4-12B-It Q6_K - 128K ctx - port 8081
+title Llama.cpp - Gemma-4-12B-It Q6_K - 256K ctx - port 8081
 
 rem ===========================================================================
 rem  ZZZ_LLAMA_GEMMA_4_12B.bat
 rem
 rem  Starts ONE llama-server: Gemma-4-12B-It Q6_K (Google, Apache-2.0, quant by
-rem  Unsloth), 128K context, q8_0 KV cache, flash-attn, port 8081.
+rem  Unsloth), 256K context, q8_0 KV cache, flash-attn, port 8081.
 rem
 rem  Engine:  llama-server.exe + DLLs in THIS folder (kept current by update.bat).
 rem  Weights: D:\AI\ZZ_models\Romanian_language_teacher\Gemma-4-12b\
@@ -44,20 +44,37 @@ rem  1.0 = off, and that is the value to keep: anything above 1.0 suppresses the
 rem  grammar backbone inside the penalty window and the model fills the gap with
 rem  invented words. For thinking mode Google ships 0.6 / 0.95 / 64 instead.
 rem
-rem  ctx - the model is trained for 262,144 tokens (gemma4.context_length), so
-rem  NOTHING here needs rope scaling: no --rope-scale, no YaRN, no frequency
-rem  override, no "capping" warning. 48 layers, and the sliding-window pattern
+rem  ctx - the model is trained for 262,144 tokens (gemma4.context_length), so at
+rem  or below that nothing needs rope scaling: no --rope-scale, no YaRN, no
+rem  frequency override. 48 layers, and the sliding-window pattern
 rem  keeps a full cache only on the 8 global layers (false at 5, 11, 17, 23, 29,
 rem  35, 41, 47); the other 40 hold a 1024-token window, so the KV cache grows
 rem  ~1.5 GiB per doubling instead of ~5. Measured on an RTX 5090 (build b12977,
 rem  q8_0/q8_0 KV, -np 1, desktop ~2.9 GiB included):
 rem      32768 -> 13 444 MiB      65536 -> 13 820 MiB
 rem     131072 -> 14 554 MiB     262144 -> 16 028 MiB  (full native window)
-rem  131072 is the default below; the whole 262144 is one edit away and still
-rem  fits this card.
+rem  262144 is set below because -np splits it: 32 slots x 8192 tokens each, and
+rem  8192 is the floor an agentic turn needs. Slots do NOT multiply the cache -
+rem  -np divides the same one - so the 16 GiB number above already covers 32.
+rem
+rem  ctx PAST 262144 - the trained window is a soft wall, not a hard one: llama.cpp
+rem  will serve a bigger one, but those positions were never trained, so the angles
+rem  must be scaled or the model answers noise. Setting CTX above TRAINED makes this
+rem  script add --rope-scaling yarn --rope-scale CTX/262144 --yarn-orig-ctx 262144 by
+rem  itself (yarn keeps the trained angles on the high-frequency pairs and is the
+rem  method Strata's own setup picks for the same job). CTX=1048576 (1M) is factor 4
+rem  and lands at ~24.3 GiB of the 32 GiB card: 11.5 GiB of KV - the measured ~11.5
+rem  KiB per extra token above - beside the 9.8 GB of weights, ~7.5 GiB spare. 1M/32
+rem  slots = 32768 tokens per session instead of 8192. Two honest caveats: only the
+rem  8 global layers see the whole window (the other 40 are 1024-token local
+rem  attention), so 1M buys retrieval depth, NOT 1M of reasoning; and at a filled 1M
+rem  window every generated token re-reads ~12 GiB of KV, so expect tg to fall from
+rem  ~90 to ~40 t/s. Ingesting a 1M prompt takes minutes and -b/-ub do not change
+rem  that. A prompt over the window is still refused (HTTP 400), so the client's trim
+rem  window keeps coming from /props per-slot n_ctx either way.
 rem
 rem  gpu - -ngl 99 = every layer on the card. Q6_K is ~9.8 GB of weights; with
-rem  the KV figures above the 128K server sits at ~14.6 GiB total, so ~17 GiB of
+rem  the KV figures above the 256K server sits at ~15.7 GiB total, so ~16 GiB of
 rem  the 32 GiB card stay free. If a smaller card OOMs at load, drop CTX first,
 rem  then KVK/KVV to q4_0, before touching NGL.
 rem  cpu - 22 physical cores (Xeon E5-2699 v4): -t 22 for generation, which is
@@ -108,7 +125,7 @@ set "MODEL_BYTES=9786022720"
 rem ---- serving knobs -------------------------------------------------------
 set "PORT=8081"
 set "HOST=0.0.0.0"
-set "CTX=131072"
+set "CTX=524288"
 set "KVK=q8_0"
 set "KVV=q8_0"
 set "TEMP=1.0"
@@ -122,7 +139,15 @@ set "JINJA=1"
 set "THREADS=22"
 set "THREADSB=44"
 set "NGL=99"
-set "PARALLEL=1"
+rem  slots - --parallel N splits CTX across N slots, so the pair is what matters:
+rem  CTX=262144 / PARALLEL=32 = 8192 tokens per slot, which is exactly the floor a
+rem  tool/agentic turn needs (MIN_AGENTIC_CONTEXT_TOKENS). Going wider than 32 slots
+rem  would push per-slot context below that floor and the server would refuse every
+rem  tool request; going narrower wastes the card. 262144 is this model's trained
+rem  window, so no rope scaling is involved. Wider than 32 slots needs the bigger
+rem  window: CTX=1048576 (1M, yarn x4 - see the block above) puts 32768 in each of
+rem  32 slots instead of 8192, for ~9 GiB more VRAM than the 256K run.
+set "PARALLEL=16"
 rem Batch sizes - these size the PROMPT ingestion chunk. They do not raise
 rem tokens/sec: generation is one token per step, batch = 1 either way.
 set "BATCH=2048"
@@ -182,10 +207,24 @@ if "%JINJA%"=="1" set "JINJAARGS=--jinja"
 
 set "REAARGS="
 if defined REASONING set "REAARGS=-rea %REASONING%"
+rem ---- rope scaling past the trained window ------------------------------------
+rem  TRAINED is the window the weights know (gemma4.context_length = 262144). Above it the
+rem  angles must be scaled or the model answers from positions it never saw, so CTX bigger
+rem  than TRAINED derives the yarn factor here: CTX / TRAINED, printed with 3 decimals
+rem  (1M -> 4.000). Pure cmd arithmetic - no PowerShell, no external tool at startup.
+rem  No parentheses in the set /a expressions: inside an if-block cmd mis-parses them.
+set "TRAINED=262144"
+set /a YM=%CTX%*1000/%TRAINED%
+set /a YI=YM/1000
+set /a YFR=YM-1000*YI
+set "YF3=00%YFR%"
+set "YF3=!YF3:~-3!"
+set "YARNARGS=--rope-scaling yarn --rope-scale %YI%.!YF3! --yarn-orig-ctx %TRAINED%"
+if %CTX% LEQ %TRAINED% set "YARNARGS="
 
 set /a CTXK=%CTX%/1024
 
-set "ARGS=-m "%MODEL%" --alias "%ALIAS%" --host %HOST% --port %PORT% %JINJAARGS% -c %CTX% -ctk %KVK% -ctv %KVV% -fa on -ngl %NGL% -t %THREADS% -tb %THREADSB% -b %BATCH% -ub %UBATCH% %LOADARGS% %REAARGS% --temp %TEMP% --top-k %TOPK% --top-p %TOPP% --min-p %MINP% --presence-penalty %PRES% --repeat-penalty %REPEAT% -np %PARALLEL%"
+set "ARGS=-m "%MODEL%" --alias "%ALIAS%" --host %HOST% --port %PORT% %JINJAARGS% -c %CTX% %YARNARGS% -ctk %KVK% -ctv %KVV% -fa on -ngl %NGL% -t %THREADS% -tb %THREADSB% -b %BATCH% -ub %UBATCH% %LOADARGS% %REAARGS% --temp %TEMP% --top-k %TOPK% --top-p %TOPP% --min-p %MINP% --presence-penalty %PRES% --repeat-penalty %REPEAT% -np %PARALLEL%"
 
 echo.
 echo  ============================================================
@@ -193,7 +232,9 @@ echo   llama-server   %ALIAS%
 echo   engine     build %BUILD%   %EXE%
 echo   model      %MODEL%
 echo              ^(9.79 GB, Q6_K, Apache-2.0, Unsloth quant, gemma4 arch^)
-echo   context    %CTX% tokens ^(%CTXK%K^)   KV %KVK%/%KVV%   flash-attn on   native 256K, no rope scaling
+echo   context    %CTX% tokens ^(%CTXK%K^)   KV %KVK%/%KVV%   flash-attn on   trained window 256K
+if defined YARNARGS echo   rope       %YARNARGS%   ^(past the trained window - positions extrapolated^)
+if not defined YARNARGS echo   rope       none ^(ctx fits the trained %TRAINED%, stock angles^)
 echo   batch      -b %BATCH% / -ub %UBATCH%   ^(prompt ingestion only, not tokens/sec^)
 echo   sampling   temp %TEMP%   top-k %TOPK%   top-p %TOPP%   min-p %MINP%
 echo              presence-penalty %PRES%   repeat-penalty %REPEAT%

@@ -14,6 +14,9 @@ class PreviewManager {
         this.isDiffMode = false;
         this.initialized = false;
         this.isEditing = false;
+        // (2026-12-10) Word Wrap toggle - default ON (user request). restoreWrap() may
+        // override from localStorage; see preview-wrap.js.
+        this.wrapLines = true;
         // BUG FIX (2026-08-27): guard against a stale async loadFile() re-opening the
         // panel AFTER close(). `_closing` is set by close(); `_loadSeq` is bumped on every load so an
         // in-flight fetch that resolves late can no longer act.
@@ -34,6 +37,8 @@ class PreviewManager {
         this.setupSchemaSelector();
         this.setupCompareButton();
         this.restoreFontSize();
+        this.restoreWrap();
+        this.setupWrapToggle();
 
         this.initialized = true;
         console.log('[PreviewManager] Initialized');

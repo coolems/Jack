@@ -44,8 +44,14 @@ function renderTreeItems(items, currentPath) {
 
             html += `title="Drag to move, click to open">`;
 
-            // 2026-10-11: actions come FIRST on the line; the expand triangle sits
-            // right next to the name (after the actions). Invisible until hover.
+            html += `<span class="tree-arrow">▶</span>`;
+
+            html += `<span class="tree-icon">📁</span>`;
+
+            html += `<span class="tree-name">${escapeHtml(item.name)}</span>`;
+
+            // 2026-12-10: the hover action strip sits between the name and the meta
+            // column (was the leading slot of the row). Invisible until hover.
             // stopPropagation keeps button/checkbox clicks from toggling the folder.
             html += `<div class="tree-item-actions" onclick="event.stopPropagation()">`;
 
@@ -56,12 +62,6 @@ function renderTreeItems(items, currentPath) {
             html += `<input type="checkbox" class="tree-checkbox" ${isSelected ? 'checked' : ''} onchange="toggleSelect('${escapeJsAttr(itemPath)}', this.checked)">`;
 
             html += `</div>`;
-
-            html += `<span class="tree-arrow">▶</span>`;
-
-            html += `<span class="tree-icon">📁</span>`;
-
-            html += `<span class="tree-name">${escapeHtml(item.name)}</span>`;
 
             html += `<span class="tree-meta">folder</span>`;
 
@@ -85,8 +85,14 @@ function renderTreeItems(items, currentPath) {
 
             html += `title="Drag to move (or onto the prompt), click to preview">`;
 
-            // 2026-10-11: actions come FIRST on the line; the (empty) arrow slot
-            // keeps file icons aligned with folder rows. Invisible until hover.
+            html += `<span class="tree-arrow"></span>`;
+
+            html += `<span class="tree-icon">${getFileIcon(item.name)}</span>`;
+
+            html += `<span class="tree-name">${escapeHtml(item.name)}</span>`;
+
+            // 2026-12-10: the hover action strip sits between the name and the meta
+            // column (was the leading slot of the row). Invisible until hover.
             // stopPropagation keeps button/checkbox clicks from previewing the file.
             html += `<div class="tree-item-actions" onclick="event.stopPropagation()">`;
 
@@ -111,12 +117,6 @@ function renderTreeItems(items, currentPath) {
             html += `<input type="checkbox" class="tree-checkbox" ${isSelected ? 'checked' : ''} onchange="toggleSelect('${escapeJsAttr(itemPath)}', this.checked)">`;
 
             html += `</div>`;
-
-            html += `<span class="tree-arrow"></span>`;
-
-            html += `<span class="tree-icon">${getFileIcon(item.name)}</span>`;
-
-            html += `<span class="tree-name">${escapeHtml(item.name)}</span>`;
 
             html += `<span class="tree-meta">${formatFileSize(item.size)}</span>`;
 

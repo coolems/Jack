@@ -276,8 +276,29 @@ LLAMA_SERVER_PARALLEL: int = 1                          # DEFAULT slots for a LO
 # (2026-10 fleet) Concurrency is now per instance: config/llama_servers.json "concurrency": N
 # for LOCAL entries (we spawn them with --parallel N) and discovered from each REMOTE node's
 # /props.total_slots (its node launcher owns the number). This cap is a sanity guard only.
-LLAMA_MAX_CONCURRENCY: int = 8                          # Hard ceiling per llama instance (1..8)
+# (2026-12-11) Was 8, which silently clamped a correctly configured `--parallel 10` endpoint
+# back to 8 slots (capacity = min(configured, reported) then min(..., this)), so the picker
+# showed "8 slot(s)" for a server that reported 10 and the 9th/10th slot were never used.
+# Raise it here only together with the context math: --ctx-size is split across slots, so
+# N slots means ctx/N per slot. Tool turns need MIN_AGENTIC_CONTEXT_TOKENS per slot, so the
+# shipped Gemma-4-12B pair is -c 262144 with --parallel 32 (8192 each - exactly the floor).
+# 32 is therefore also the widest this model goes: more slots needs a bigger window.
+LLAMA_MAX_CONCURRENCY: int = 32                         # Hard ceiling per llama instance (1..32)
 LLAMA_SERVER_CACHE_RAM: int = 4096                      # Max RAM (MB) for KV cache (prevents OOM on tool calls)
+
+# --- Rope scaling past the trained window ---
+# The window the WEIGHTS were trained on (gemma4.context_length = 262144 in the shipped GGUF).
+# --ctx-size above it asks the model for positions it has never seen, which produces noise, so
+# app/providers/llama/command_builder.py adds rope scaling for exactly that case: yarn with
+# factor = ctx-total / trained (the same rule Strata's own setup uses). A 1M run is therefore
+# --ctx-size 1048576 --rope-scaling yarn --rope-scale 4 --yarn-orig-ctx 262144.
+# VRAM is the second wall, and it is NOT linear with the window on this model: only the 8 global
+# layers keep a full cache (the other 40 hold a 1024-token sliding window), so the cache costs
+# ~11.5 KiB per extra token - 1M is ~12 GiB of KV on top of the 9.8 GB of weights, inside the
+# 32 GB card with ~7 GiB to spare. "linear" is the alternative method; yarn is the default
+# because it keeps the trained angles on the high-frequency pairs.
+LLAMA_SERVER_ROPE_TRAINED_CTX: int = 262144             # positions the weights know; no scaling at or below
+LLAMA_SERVER_ROPE_SCALING: str = "yarn"                 # "yarn" | "linear" - only used past the trained window
 
 # --- Llama Server MTP (Multi-Token Prediction) Support ---
 # For MTP models (e.g. Qwen3.6-27B-MTP), these params enable speculative decoding

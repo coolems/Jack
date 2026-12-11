@@ -138,6 +138,8 @@ from .config import (
     LLAMA_SERVER_PARALLEL,
     LLAMA_MAX_CONCURRENCY,
     LLAMA_SERVER_CACHE_RAM,
+    LLAMA_SERVER_ROPE_TRAINED_CTX,
+    LLAMA_SERVER_ROPE_SCALING,
 
     # Llama Server MTP (Multi-Token Prediction) Support
     LLAMA_SERVER_MTP_ENABLED,

@@ -27,6 +27,9 @@ from config import (
     LLAMA_SERVER_NO_WARMUP,
     LLAMA_SERVER_JINJA,
     LLAMA_SERVER_FIT,
+    # Rope scaling past the trained window
+    LLAMA_SERVER_ROPE_TRAINED_CTX,
+    LLAMA_SERVER_ROPE_SCALING,
     # Server-Level Generation Defaults
     LLAMA_SERVER_TEMP,
     LLAMA_SERVER_REPEAT_PENALTY,
@@ -44,6 +47,29 @@ from config import (
     # Max Output Tokens
     LLAMA_SERVER_MAX_NEW_TOKENS,
 )
+
+
+def rope_args(ctx_total: int, trained: int = LLAMA_SERVER_ROPE_TRAINED_CTX,
+              scaling: str = LLAMA_SERVER_ROPE_SCALING) -> list:
+    """The rope flags a --ctx-size past the trained window needs; empty inside it.
+
+    llama.cpp happily serves a context longer than the model was trained for, but without
+    scaling the angles the model sees positions it never saw and answers noise. Past
+    ``trained`` the factor is the served window over the trained one (1M over 262144 = 4),
+    which is the rule Strata's own setup uses, so both families of launcher agree.
+    """
+    ctx_total = int(ctx_total)
+    if ctx_total <= trained:
+        return []
+    method = str(scaling or "yarn").strip().lower()
+    if method not in ("yarn", "linear"):
+        raise ValueError(
+            f"LLAMA_SERVER_ROPE_SCALING must be 'yarn' or 'linear', got {scaling!r}"
+        )
+    args = ["--rope-scaling", method, "--rope-scale", f"{ctx_total / trained:g}"]
+    if method == "yarn":
+        args.extend(["--yarn-orig-ctx", str(trained)])
+    return args
 
 
 def _build_server_cmd(llama_server_exe: str, model_file: str,
@@ -79,6 +105,9 @@ def _build_server_cmd(llama_server_exe: str, model_file: str,
         "--port", str(port),
         # (2026-10 fleet) context is PER SLOT; llama.cpp splits --ctx-size across slots.
         "--ctx-size", str(ctx_total),
+        # Past the trained window the same --ctx-size needs rope scaling or the model
+        # answers from positions it never saw (see rope_args()).
+        *rope_args(ctx_total),
         "-n", str(LLAMA_SERVER_MAX_NEW_TOKENS),
         "--threads", str(n_threads),
         "--n-gpu-layers", str(n_gpu_layers),
@@ -100,6 +129,13 @@ def _build_server_cmd(llama_server_exe: str, model_file: str,
         logger.info(
             "Launcher: %d inference slots, --ctx-size %d total (%d per slot)",
             slots, ctx_total, ctx_per_slot,
+        )
+    if ctx_total > LLAMA_SERVER_ROPE_TRAINED_CTX:
+        logger.info(
+            "Launcher: --ctx-size %d is past the trained %d - rope scaling added "
+            "(%.3gx, the positions are extrapolated)",
+            ctx_total, LLAMA_SERVER_ROPE_TRAINED_CTX,
+            ctx_total / LLAMA_SERVER_ROPE_TRAINED_CTX,
         )
 
     # Boolean flags (added only when True)
@@ -195,6 +231,11 @@ def expected_flag_signatures(model_file: str, enable_mtp: bool,
         f"--cache-ram {LLAMA_SERVER_CACHE_RAM}",
         f"--flash-attn {LLAMA_SERVER_FLASH_ATTN}",
     ]
+    # A window past the trained one is only served correctly WITH the rope flags, so they are
+    # part of the signature: a foreign server carrying the right --ctx-size but stock angles
+    # gets restarted instead of reused.
+    _rope = rope_args(CONTEXT_WINDOW_TOKENS * slots)
+    sigs.extend(f"{_rope[i]} {_rope[i + 1]}" for i in range(0, len(_rope), 2))
     if enable_mtp and LLAMA_SERVER_MTP_ENABLED:
         sigs.append(f"--spec-type {LLAMA_SERVER_SPEC_TYPE}")
         # the companion flags travel with --spec-type in _build_server_cmd(); checking

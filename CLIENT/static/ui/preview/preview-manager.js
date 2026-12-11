@@ -10,13 +10,16 @@ import { PreviewManager } from './preview-class.js';
 // Feature modules extend PreviewManager.prototype on import (order-independent).
 import './preview-fontsize.js';
 import './preview-schema.js';
-import './preview-load.js?v=20261005b';
-import './preview-render.js?v=20261116a';
+import './preview-wrap.js?v=20261210a';
+import './preview-load.js?v=20261212c';
+import './preview-render.js?v=20261212a';
 import './preview-image-meta.js?v=20261116a';  // ADDED (2026-09-18): EXIF/GPS/size card under images
+import './preview-image-tools.js?v=20261213a';   // ADDED (2026-12-12): image editor model + toolbar
+import './preview-image-interact.js?v=20261213a'; // ADDED (2026-12-12): wheel zoom / mouse3 pan / crop / copy / pencil
 import './preview-edit-mode.js?v=20261005b';
 import './preview-compare.js';
 import './preview-diff-buttons.js?v=20261005b';
-import './preview-actions.js?v=20261116a';
+import './preview-actions.js?v=20261212a';
 import './preview-utils.js?v=20261116a';
 
 // Create singleton instance (kept as window global - consumers: app.js, index.html init IIFE,

@@ -1,0 +1,267 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+chcp 65001 >nul
+title Basalt CLI - Qwen4-35B-A3B Basalt MXFP8 endpoint (port 8082)
+
+rem ===========================================================================
+rem  ZZZ_BASALT_CLI_QWEN4_MXFP8.bat - one Basalt CLI call (basalt serve) for the
+rem  jesdga Qwen4-35B-A3B-Basalt MXFP8 (8-bit) pack, nothing else.
+rem
+rem  This file lives in the providers\basalt root (the folder holding bin\,
+rem  serve\, cli\, .venv). Paths under this folder are built from "%~dp0";
+rem  the pack itself is on C: and is named absolutely at PACK / PACKJSON below.
+rem
+rem  - port 8082 bound to 0.0.0.0  -> broadcast on the local network
+rem    (8081 the Qwen3.8-Flash-Next NVFP4-DQ6_K CLI, 8082 this one, 8084 the
+rem     Flash-Next IQ3 256k CLI, 8086 the Qwen4 Uncensored NVFP4 CLI, 8087 the
+rem     Inkling 2 Mini CLI, 8088 the Qwen4 NVFP4 CLI)
+rem  - no API key by default. Set BASALT_API_KEY before calling to require one.
+rem  - writes its own run config per start:
+rem      cli\basalt-cli-qwen4-35b-a3b-basalt-mxfp8.json
+rem
+rem  Usage:
+rem    ZZZ_BASALT_CLI_QWEN4_MXFP8.bat          write the config, validate it,
+rem                                            start the endpoint
+rem    ZZZ_BASALT_CLI_QWEN4_MXFP8.bat check    write + validate the config,
+rem                                            print the GPU plan, exit
+rem
+rem  Pack (jesdga/Qwen4-35B-A3B-Basalt on Hugging Face, .basalt format v2):
+rem  the 8-bit sibling of the NVFP4 pack - MXFP8 routed experts (E4M3 codes,
+rem  a UE8M0 scale per 32 values), Q8_0 attention/GDN/shared-expert
+rem  projections, int8 hyper-connections and output head, a Q8_0 n-gram table.
+rem  Downloaded to
+rem      C:\Transfer\Models\Basalt_qwen4_big\Qwen4-35B-A3B-MXFP8.basalt
+rem  PACK_BYTES below is the byte count the download finished at.
+rem  The size check in the preflight is advisory only: a mismatch prints a
+rem  warning and the endpoint starts anyway, so a finished download is never
+rem  blocked by a stale number in this file.
+rem
+rem  Model notes that shape the knobs below (docs\models\qwen4-35b-a3b.md,
+rem  docs\model-file\qwen4-35b-a3b.md, docs\precision\qwen4-35b-a3b.md):
+rem  - Same architecture as the NVFP4 pack: 40 layers, 256 routed experts
+rem    (top-8), native context 1,048,576, MTP and DFlash 2 drafters, vision.
+rem  - The experts are 33.2 GB here against NVFP4's 16.88 GiB, so a 32 GB card
+rem    holds only part of them: the rest stay in the RAM tier and stream over
+rem    PCIe, which is why MAX_CONTEXT is 256k and not the NVFP4 file's 512k.
+rem  - Closer to BF16 than NVFP4 (KLD 0.0390 against 0.0711 on quality suite
+rem    v2) and slower per token: this pack is the quality choice, the NVFP4
+rem    file (8088) is the speed choice.
+rem  - Decode runs MXFP8 layers on the tensor-core tiles with 16-bit
+rem    activations, the prompt path on the FP8 block-scaled tensor cores,
+rem    which needs a Blackwell card.
+rem  - The n-gram table is Q8_0 here (~20.3 GiB), not the NVFP4 pack's 10.7 GiB
+rem    IQ4_NL one. "direct" keeps it on the SSD and takes no RAM of its own;
+rem    "ram" would lock all 20.3 GiB (only with that much RAM to spare).
+rem  - VISION is off in this file: image input stages the in-engine encoder,
+rem    the step that failed once here ("cannot allocate the image position
+rem    table"). This endpoint is text only; set VISION=dynamic to try images
+rem    again, cpu or a GPU number to run the encoder as a sidecar.
+rem
+rem  Jack side: add it as an OpenAI endpoint http://<this PC's LAN IP>:8082/v1
+rem  (Basalt also speaks the Anthropic API on the same port).
+rem ===========================================================================
+
+set "ROOT=%~dp0"
+rem Optional override: run this file from anywhere and still use another root.
+rem The trailing backslash matters: every path below is built as "%ROOT%bin\..."
+if defined BASALT_ROOT (
+    set "ROOT=%BASALT_ROOT%"
+    if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\"
+)
+set "MODE=%~1"
+
+rem ---- the one pack this file starts ----------------------------------------
+rem Absolute, on C:. PACKJSON is the same path with forward slashes for the
+rem config JSON (no escaping); PACK is the Windows form for the exists checks.
+set "PACKJSON=C:/Transfer/Models/Basalt_qwen4_big/Qwen4-35B-A3B-MXFP8.basalt"
+set "PACK=C:\Transfer\Models\Basalt_qwen4_big\Qwen4-35B-A3B-MXFP8.basalt"
+rem Byte count this file was written from (finished download, 57.62 GiB).
+set "PACK_BYTES=61871688510"
+set "PACK_GIB=57.62"
+
+rem ---- serving knobs --------------------------------------------------------
+set "PORT=8082"
+set "HOST=0.0.0.0"
+rem Basalt 0.7.x removed the config key "parallel" (and --batch/--slots): slots
+rem come from the model's KV pool on their own, "max-running" only caps how many
+rem requests run at once (1..64), the rest queue. Two at a time: the experts
+rem that spill to RAM make every extra slot cost more than on the NVFP4 pack.
+set "MAX_RUNNING=2"
+rem 256k cells (native ceiling is 1,048,576). Two thirds of the experts have to
+rem share the card with this KV, so it stays at half the sibling NVFP4 file's
+rem size: raise it only if the start log still plans every cell and the experts
+rem you want resident stay resident.
+set "MAX_CONTEXT=262144"
+rem fp16 | int8 | q4_0 | k8v4 | k8v5 | nvfp4. int8 is the recommendation for
+rem this model (11.8 kB a token); nvfp4 saves ~40% of it for a small KLD cost.
+set "KV=int8"
+rem One card (this machine has one). MXFP8 runs on a peer card too (0.7.3+),
+rem but the server's pool mode still needs room for the whole model per card.
+set "GPU=0"
+set "GPU_MODE="
+rem off = no image input. The engine then never runs the encoder staging (the
+rem in-engine encoder that once died here with "cannot allocate the image
+rem position table"), so this endpoint is text only.
+rem Other modes: dynamic (no standing VRAM, the encoder borrows expert-cache
+rem slots while it reads an image), cpu (no VRAM, slow), or a GPU number (an
+rem encoder sidecar process on that card).
+set "VISION=off"
+rem Basalt keeps this much VRAM out of the KV pool, for the desktop. With
+rem VISION=off nothing else on the card needs it: raise it if the desktop
+rem flickers, lower it if the engine plans fewer cells than MAX_CONTEXT.
+set "VRAM_RESERVE=1024"
+rem RAM left free for the rest of the system. The engine page-locks the experts
+rem that do not fit the card plus its host buffers above this.
+set "RAM_RESERVE=8192"
+rem 8 = the engine's own default for this model (its MTP drafter); on one card
+rem the pack's DFlash 2 block drafter runs by default and this is its window.
+set "SPEC=8"
+rem Default temperature for requests that leave the field out (the pack's own
+rem default is 1.0). A request's own "temperature" always wins over this.
+set "TEMPERATURE=1"
+rem The n-gram table is Q8_0 (~20.3 GiB) in this pack. "direct" reads its rows
+rem from the SSD as they are needed and takes no RAM of its own - the right
+rem choice while the spilled experts already own a slice of RAM.
+rem "ram" locks all 20.3 GiB page-locked: faster row reads, only if the box can
+rem spare it.
+set "PLE_IO=direct"
+set "ALIAS=qwen4-35b-a3b-basalt-mxfp8"
+rem Refuse to start when the machine cannot hold the experts that spill out of
+rem VRAM plus buffers. A 32 GB card keeps roughly 24 GiB of the 33.2 GB of
+rem experts, so the RAM side is a few GiB of experts on top of the page-locked
+rem prompt buffers - the guard is the NVFP4 file's 16 GiB plus room for that.
+set "NEED_FREE_MIB=24576"
+
+set "EXE=%ROOT%bin\basalt.exe"
+set "PY=%ROOT%.venv\Scripts\python.exe"
+set "CLI=%ROOT%cli"
+set "CFG=%CLI%\basalt-cli-qwen4-35b-a3b-basalt-mxfp8.json"
+
+set "ENGINEV=?"
+if exist "%ROOT%.basalt_version" for /f "usebackq delims=" %%v in ("%ROOT%.basalt_version") do set "ENGINEV=%%v"
+
+rem ---- preflight ------------------------------------------------------------
+if not exist "%EXE%" ( echo  [x] Engine missing: %EXE% & pause & exit /b 2 )
+if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% & pause & exit /b 2 )
+if not exist "%PACK%" (
+    echo  [x] Model pack missing: %PACK%
+    echo      The download is not finished yet ^(or the file has another name^).
+    echo      Folder: C:\Transfer\Models\Basalt_qwen4_big\
+    echo      Source: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/tree/main
+    pause
+    exit /b 2
+)
+
+set "GOT_BYTES=0"
+for %%f in ("%PACK%") do set "GOT_BYTES=%%~zf"
+if not "%GOT_BYTES%"=="%PACK_BYTES%" (
+    echo  [warn] %PACK%
+    echo         is %GOT_BYTES% bytes, this file was written for %PACK_BYTES% ^(%PACK_GIB% GiB^).
+    echo         Different or partial file - starting anyway.
+)
+
+rem ---- CUDA 13 runtime DLLs must resolve on PATH ----------------------------
+where cudart64_13.dll >nul 2>nul
+if errorlevel 1 (
+    echo  [x] cudart64_13.dll not found on PATH. Basalt needs CUDA 13.
+    echo      Add C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin\x64 to PATH.
+    pause
+    exit /b 2
+)
+
+rem ---- the run config (paths inside it are relative to the config file) -----
+rem The model path here is absolute, which the server accepts: a relative path
+rem would be resolved against cli\ and cannot reach another drive.
+if not exist "%CLI%" mkdir "%CLI%"
+
+> "%CFG%" echo {
+>> "%CFG%" echo   "version": 2,
+>> "%CFG%" echo   "models": [{
+>> "%CFG%" echo     "model": "%PACKJSON%",
+>> "%CFG%" echo     "alias": "%ALIAS%",
+>> "%CFG%" echo     "gpu": "%GPU%",
+if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
+>> "%CFG%" echo     "kv": "%KV%",
+>> "%CFG%" echo     "max-context": %MAX_CONTEXT%,
+>> "%CFG%" echo     "vision": "%VISION%",
+>> "%CFG%" echo     "fit-max-tokens": true,
+>> "%CFG%" echo     "max-running": %MAX_RUNNING%,
+>> "%CFG%" echo     "temperature": %TEMPERATURE%
+>> "%CFG%" echo   }],
+>> "%CFG%" echo   "engine": {
+>> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
+>> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
+>> "%CFG%" echo     "spec": %SPEC%,
+>> "%CFG%" echo     "ple-io": "%PLE_IO%"
+>> "%CFG%" echo   },
+>> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
+>> "%CFG%" echo }
+
+"%PY%" -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig')); print('[OK] run config valid JSON:', sys.argv[1])" "%CFG%" 2>nul
+if errorlevel 1 (
+    echo  [x] The run config written to %CFG% is not valid JSON - fix it before starting.
+    pause
+    exit /b 4
+)
+
+rem ---- enough free RAM for the experts that spill out of VRAM? --------------
+set "FREE_MIB="
+for /f "tokens=1 delims=" %%a in ('powershell -NoProfile -Command "[int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1024)"') do set "FREE_MIB=%%a"
+if defined FREE_MIB if %FREE_MIB% LSS %NEED_FREE_MIB% (
+    echo  [x] Only %FREE_MIB% MiB of RAM free - this endpoint wants ~%NEED_FREE_MIB% MiB.
+    echo      Close the other model servers ^(Strata CLI, Basalt CLIs^) first, then run again.
+    pause
+    exit /b 6
+)
+
+rem ---- is the port free? ----------------------------------------------------
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr LISTENING ^| findstr ":%PORT%"') do (
+    echo  [x] Port %PORT% is already taken by PID %%a. Stop that server first.
+    pause
+    exit /b 5
+)
+
+set "LANIP="
+for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do if not defined LANIP set "LANIP=%%a"
+if defined LANIP set "LANIP=!LANIP: =!"
+
+echo.
+echo  ============================================================
+echo   Basalt CLI endpoint  -  %ALIAS%
+echo   engine     v%ENGINEV%   %EXE%
+echo   pack       %PACK%   (%PACK_GIB% GiB)
+echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
+echo   kv %KV%   spec %SPEC%   vision %VISION%   ple-io %PLE_IO%
+echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB
+echo   api key    %BASALT_API_KEY%
+echo   listening  http://%HOST%:%PORT%   local network: http://%LANIP%:%PORT%
+echo   OpenAI     http://%LANIP%:%PORT%/v1   (also Anthropic API)
+echo   config     %CFG%
+echo   engine log %USERPROFILE%\.cache\basalt\ (per-model hash folder)\engine.log
+echo  ============================================================
+echo.
+
+if /i "%MODE%"=="check" (
+    echo  [check] config written and validated - engine probe:
+    "%EXE%" --gpu-plan --model "%PACK%" --max-context %MAX_CONTEXT% --kv %KV% --ram-reserve-mib %RAM_RESERVE%
+    echo  [check] done - nothing started.
+    exit /b 0
+)
+
+rem ---- the CLI call (foreground; the server runs as a child of basalt.exe) --
+set "PYTHONUTF8=1"
+set "PYTHONNOUSERSITE=1"
+set "PYTHONHOME="
+set "PYTHONPATH="
+cd /d "%ROOT%"
+
+if defined BASALT_API_KEY (
+    "%EXE%" serve --config "%CFG%" --python "%PY%" --api-key "%BASALT_API_KEY%"
+) else (
+    "%EXE%" serve --config "%CFG%" --python "%PY%"
+)
+
+echo.
+echo  Basalt server exited (code %ERRORLEVEL%).
+pause
+endlocal

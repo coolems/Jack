@@ -7,7 +7,7 @@ from typing import Dict
 from fastapi import APIRouter, Query, HTTPException
 from fastapi.responses import FileResponse
 
-from app.utils.common import is_text_file, read_docx_as_text, read_text_file, FILE_MAX_WRITE_BYTES
+from app.utils.common import looks_binary, read_docx_as_text, read_text_file, FILE_MAX_WRITE_BYTES, sniff_image_type
 from .middleware import _safe_relative_path, _get_working_root_dir, _format_datetime, logger, request_folder_missing
 
 
@@ -181,6 +181,18 @@ def register_read_endpoints(router: APIRouter):
                     "content": read_docx_as_text(safe_path),
                     "extracted": True,
                 }
+            # (2026-12-11) Images first: sniff the magic bytes so the UI presents them
+            # as pictures (the text fetch used to hand the image branch decoded garbage,
+            # and the binary guard then hid the preview entirely). "image" tells the UI
+            # to render <img> regardless of extension (wrong/missing extensions included).
+            if sniff_image_type(safe_path):
+                return {"content": None, "image": True}
+            # (2026-12-10) Content-based binary sniff: extensionless text files
+            # (.gitignore, LICENSE, Makefile...) must load and stay editable, while
+            # real binaries are flagged so the UI can hide the Edit button instead of
+            # showing decoded garbage.
+            if looks_binary(safe_path):
+                return {"content": None, "binary": True}
             # Lossless read: the preview Edit button saves this content back via
             # POST /api/file-content, so stripping control chars here would
             # permanently drop them from the file on save.
@@ -262,8 +274,14 @@ def register_read_endpoints(router: APIRouter):
                 raise HTTPException(status_code=400, detail="Invalid path - access denied")
             if not os.path.isfile(safe_path):
                 raise HTTPException(status_code=404, detail="File not found (only existing files can be saved)")
-            if not is_text_file(safe_path):
-                raise HTTPException(status_code=415, detail="Only text files can be saved from the compare view")
+            # (2026-12-10) Content-based guard replaces the old extension whitelist:
+            # any non-binary file is saveable (.gitignore, .bat, .toml, LICENSE...),
+            # while real binaries and .docx (extracted text would corrupt the ZIP)
+            # are refused.
+            if os.path.splitext(safe_path)[1].lower() == ".docx":
+                raise HTTPException(status_code=415, detail=".docx cannot be saved as text")
+            if looks_binary(safe_path):
+                raise HTTPException(status_code=415, detail="Binary files cannot be saved as text")
             data_bytes = len(content.encode("utf-8"))
             if data_bytes > FILE_MAX_WRITE_BYTES:
                 raise HTTPException(status_code=413, detail=f"Content too large ({data_bytes} bytes)")

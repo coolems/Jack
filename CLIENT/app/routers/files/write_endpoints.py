@@ -1,6 +1,7 @@
 """Write file endpoints (POST/DELETE operations)."""
 
 import asyncio
+import base64
 import os
 import shutil
 import subprocess
@@ -10,7 +11,10 @@ from typing import Dict
 from fastapi import APIRouter, File, UploadFile, Query, HTTPException, Request
 
 
-from app.utils.common import is_text_file, is_image_file, read_text_file, MAX_FILE_SIZE
+from app.utils.common import (
+    is_text_file, is_image_file, read_text_file, MAX_FILE_SIZE,
+    sniff_image_type, FILE_MAX_WRITE_BYTES,
+)
 from .middleware import _safe_relative_path, _is_working_root_base, _get_working_root_dir, logger
 
 from app.keys import is_subprocess_allowed  # SERVER-delivered subprocess limitation gate (2026-10-01)
@@ -22,6 +26,12 @@ _WINDOWS_RESERVED_NAMES = {
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
+
+
+def _write_bytes_sync(path: str, raw: bytes):
+    """Write bytes to *path* (blocking helper for asyncio.to_thread)."""
+    with open(path, "wb") as f:
+        f.write(raw)
 
 
 def register_write_endpoints(router: APIRouter):
@@ -280,6 +290,57 @@ def register_write_endpoints(router: APIRouter):
             raise
         except Exception as e:
             logger.error(f"Upload to folder error: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+    @router.post("/api/save-image")
+    async def save_image(data: Dict):
+        """Overwrite an existing image file with new PNG bytes (preview image tools).
+
+        Body: {"path": "a/b.png", "data": "<base64 PNG, data: URL prefix allowed>"}.
+        Guards: path must resolve inside working_root and the target must already be a
+        file; the target must sniff as a real image (magic bytes, not extension), so a
+        text file can never be overwritten with image bytes; the decoded payload must be
+        a PNG (what the browser canvas exports) and within FILE_MAX_WRITE_BYTES.
+        """
+        try:
+            path = str(data.get("path") or "").strip()
+            payload = str(data.get("data") or "")
+            if not path:
+                raise HTTPException(status_code=400, detail="Missing path")
+            if not payload:
+                raise HTTPException(status_code=400, detail="Missing data")
+            # Accept a raw base64 body or a data: URL from canvas.toDataURL().
+            if "," in payload[:64] and payload.split(",", 1)[0].startswith("data:"):
+                payload = payload.split(",", 1)[1]
+            try:
+                raw = base64.b64decode(payload, validate=True)
+            except Exception:
+                raise HTTPException(status_code=400, detail="Invalid base64 image data")
+            if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise HTTPException(status_code=415, detail="Only PNG image data is accepted")
+            if len(raw) > FILE_MAX_WRITE_BYTES:
+                raise HTTPException(status_code=413, detail=f"Image too large ({len(raw)} bytes)")
+
+            working_root_dir = _get_working_root_dir()
+            safe_path = _safe_relative_path(working_root_dir, path)
+            if safe_path is None:
+                raise HTTPException(status_code=400, detail="Invalid path - access denied")
+            if not os.path.isfile(safe_path):
+                raise HTTPException(status_code=404, detail="File not found (only existing images can be saved)")
+            if not sniff_image_type(safe_path):
+                raise HTTPException(status_code=415, detail="Target is not an image file")
+
+            # Atomic replace: write beside the target, then swap - a crash mid-write
+            # can never leave a half-written image in place of the original.
+            temp_path = safe_path + ".saving.tmp"
+            await asyncio.to_thread(_write_bytes_sync, temp_path, raw)
+            await asyncio.to_thread(os.replace, temp_path, safe_path)
+            logger.info(f"Saved image via preview tools: {path} ({len(raw)} bytes)")
+            return {"status": "saved", "path": path, "size": os.path.getsize(safe_path)}
+        except HTTPException:
+            raise
+        except Exception as e:
+            logger.error(f"Save image error: {e}")
             raise HTTPException(status_code=500, detail=str(e))
 
     @router.post("/api/run-python")

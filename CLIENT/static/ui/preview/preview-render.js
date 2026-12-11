@@ -17,11 +17,23 @@ Object.assign(PreviewManager.prototype, {
 
         let html = '';
 
-        // Check if this is an image file or PDF
-        const imageExtensions = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg'];
+        // Check if this is an image file or PDF. (2026-12-11) this.isImage is the
+        // backend magic-bytes sniff result - true even for wrong/missing extensions.
+        const imageExtensions = ['png', 'jpg', 'jpeg', 'jpe', 'jfif', 'gif', 'webp', 'bmp', 'dib', 'tif', 'tiff', 'ico', 'icns', 'svg', 'svgz', 'avif', 'apng', 'tga', 'ras', 'pcx', 'hdr', 'qoi'];
         const ext = filename.split('.').pop().toLowerCase();
-        const isImage = imageExtensions.includes(ext);
+        const isImage = imageExtensions.includes(ext) || this.isImage;
         const isPdf = this.pdfExtensions.includes(ext);
+
+        // (2026-12-10) Word Wrap (this.wrapLines, default ON - preview-wrap.js).
+        // ON:  every text branch wraps long lines below; the gutter numbers move INSIDE
+        //      each line's <div> as a CSS counter pinned at the panel's left frame (see
+        //      02-tree-preview-editor.css), so a wrapped line keeps its number on the
+        //      first visual row and the mapping number N <-> line N can never break.
+        //      The counter gutter width is dynamic: --ln-digits = digits of the line
+        //      count (99 lines -> 2, 1000 -> 3), plus one blank digit of right padding.
+        // OFF: the classic layout - sticky .line-numbers column + white-space: pre pane
+        //      with horizontal scroll (1 line == 1 row == 1 number).
+        const wrap = !!this.wrapLines;
 
         if (isPdf) {
             // Render PDF as iframe - use the download endpoint with inline=true.
@@ -37,56 +49,86 @@ Object.assign(PreviewManager.prototype, {
             `;
         } else if (isImage) {
             // SECURITY (2026-08-25): /files/ is no longer public - serve images through
-            // the authenticated download endpoint. <img> can't send headers, so since 2026-10-05 it
-            // carries a short-lived path-bound media token (?t=) minted via header auth -
-            // never the master key (which used to travel as ?api_key=...&email=...).
+            // the authenticated download endpoint. The canvas image load can't send
+            // headers, so since 2026-10-05 it carries a short-lived media token (?t=)
+            // minted via header auth - never the master key (which used to travel as
+            // ?api_key=...&email=...).
+            // (2026-12-12) The old plain <img> became an interactive editor:
+            // .img-viewer (scroll/zoom/pan host) > .img-stage > <canvas>.
+            // setupImageTools() (preview-image-tools.js) loads the file into an
+            // offscreen model canvas and blits it here; the toolbar next to the file
+            // name offers rotate/flip/crop/copy/draw/revert/save.
             const imgUrl = await buildAuthedUrl(`/api/download?path=${encodeURIComponent(this.currentFile.path)}&inline=true`);
             html = `
-                <div style="width:100%; text-align:center; padding: 20px;">
-                    <img src="${this.escapeAttr(imgUrl)}" alt="${this.escapeAttr(filename)}" 
-                         style="max-width:100%; max-height:80vh; border-radius:8px; border:1px solid var(--border);"
-                         onclick="window.open(this.src, '_blank')" 
-                         title="Click to open full size">
-                    <!-- Rich metadata card (size on disk, resolution, EXIF, GPS + Google Maps link).
-                         Filled in asynchronously by loadImageMetadata() - preview-image-meta.js -->
-                    <div class="preview-image-resolution img-meta-card" id="previewImageMeta">
-                        <span>📐 Image: ${this.escapeHtml(filename)}</span>
-                        <span class="img-meta-loading">Loading metadata…</span>
+                <div class="img-viewer" id="imgViewer">
+                    <div class="img-stage">
+                        <canvas id="imgCanvas"></canvas>
                     </div>
                 </div>
+                <!-- Rich metadata card (size on disk, resolution, EXIF, GPS + Google Maps link).
+                     Filled in asynchronously by loadImageMetadata() - preview-image-meta.js -->
+                <div class="preview-image-resolution img-meta-card" id="previewImageMeta">
+                    <span>📐 Image: ${this.escapeHtml(filename)}</span>
+                    <span class="img-meta-loading">Loading metadata\u2026</span>
+                </div>
             `;
+            // Setup runs after innerHTML is applied (bottom of this method).
+            this._pendingImageSetup = { url: imgUrl, filename };
+
         } else if (this.isExtractedView) {
             // ADDED 2026-10-24: .docx shown as extracted plain text (read-only, no line
             // numbers - the extraction is a document view, not source code).
             html = `
-                <div class="preview-text-display" id="previewTextDisplay">${this.escapeHtml(content)}</div>
+                <div class="preview-text-display${wrap ? ' preview-wrap' : ''}" id="previewTextDisplay">${this.escapeHtml(content)}</div>
             `;
         } else if (this.currentHighlighter && schema) {
             const highlighted = this.currentHighlighter.highlight(content, schema);
             const lines = content.split('\n');
             const lineNumbers = lines.map((_, i) => `<span>${i + 1}</span>`).join('');
             html = `
-                <div class="preview-with-line-numbers">
+                <div class="preview-with-line-numbers${wrap ? ' wrap-mode' : ''}"${wrap ? ` style="--ln-digits:${String(lines.length).length}"` : ''}>
                     <div class="line-numbers">${lineNumbers}</div>
                     <div class="preview-text-display" id="previewTextDisplay">${highlighted}</div>
                 </div>
             `;
         } else {
             // SYNC FIX (2026-07-15): gutter is built from content.split('\n') and the text pane
-            // renders the SAME string with white-space: pre-wrap -> one visual row per source line.
+            // renders the SAME string -> one visual row per source line.
             // (the old replace(/\n/g, '<br>') doubled every newline, so numbers drifted).
             const lines = content.split('\n');
             const lineNumbers = lines.map((_, i) => `<span>${i + 1}</span>`).join('');
 
-            html = `
-                <div class="preview-with-line-numbers">
-                    <div class="line-numbers">${lineNumbers}</div>
-                    <div class="preview-text-display" id="previewTextDisplay">${this.escapeHtml(content)}</div>
-                </div>
-            `;
+            if (wrap) {
+                // Wrap mode: mirror syntax/base.js - one <div> per source line ('&nbsp;'
+                // keeps empty lines at full row height) so the CSS counter gutter lines up.
+                const wrapped = lines.map(line =>
+                    `<div>${line.length > 0 ? this.escapeHtml(line) : '&nbsp;'}</div>`
+                ).join('');
+                html = `
+                    <div class="preview-with-line-numbers wrap-mode" style="--ln-digits:${String(lines.length).length}">
+                        <div class="line-numbers">${lineNumbers}</div>
+                        <div class="preview-text-display" id="previewTextDisplay">${wrapped}</div>
+                    </div>
+                `;
+            } else {
+                html = `
+                    <div class="preview-with-line-numbers">
+                        <div class="line-numbers">${lineNumbers}</div>
+                        <div class="preview-text-display" id="previewTextDisplay">${this.escapeHtml(content)}</div>
+                    </div>
+                `;
+            }
         }
 
         this.previewContent.innerHTML = html;
+
+        // (2026-12-12) Image editor: the viewer markup is live now - load the file
+        // into the model canvas and wire zoom/pan/tools (preview-image-tools.js).
+        if (this._pendingImageSetup) {
+            const pending = this._pendingImageSetup;
+            this._pendingImageSetup = null;
+            this.setupImageTools(pending.url, pending.filename);
+        }
 
         // ADDED 2026-10-24: re-add the .docx read-only banner here (not in loadFile) so it
         // survives re-renders - renderPreview() wipes innerHTML on every schema change.
@@ -139,18 +181,33 @@ Object.assign(PreviewManager.prototype, {
     updatePreviewUI(filename) {
         if (this.previewFilename) {
             this.previewFilename.textContent = filename;
+            // (2026-12-12) textContent wipes the image toolbar - put it back for the
+            // current image right after the name (renderImageToolbar de-dupes).
+            if (this._img && this._img.seq === this._loadSeq) {
+                this.renderImageToolbar(filename);
+            }
         }
 
         const editBtn = document.getElementById('previewEditBtn');
         const compareBtn = document.getElementById('previewCompareBtn');
         const downloadBtn = document.getElementById('previewDownloadBtn');
 
-        // Check if file is editable text file
-        const isTextFile = filename.match(/\.(txt|md|json|xml|yml|yaml|ini|cfg|conf|log|py|js|html|css|java|cpp|c|h|go|rs|ts|jsx|tsx)$/i);
+        // (2026-12-10) Edit is offered for EVERY file the preview loaded as text -
+        // extensionless files (.gitignore, LICENSE, Makefile), .bat, .toml, anything.
+        // Only these stay read-only in the preview: images and PDFs (rendered as
+        // <img>/<iframe>, no text loaded), .docx (extracted text - saving would
+        // corrupt the ZIP) and real binaries (backend sniff, this.isBinary).
+        const ext = filename.split('.').pop().toLowerCase();
+        const imageExtensions = ['png', 'jpg', 'jpeg', 'jpe', 'jfif', 'gif', 'webp', 'bmp', 'dib', 'tif', 'tiff', 'ico', 'icns', 'svg', 'svgz', 'avif', 'apng', 'tga', 'ras', 'pcx', 'hdr', 'qoi'];
+        const isImage = imageExtensions.includes(ext) || this.isImage;
+        const isPdf = this.pdfExtensions.includes(ext);
+        const isDocx = ext === 'docx';
+        const isEditable = !isImage && !isPdf && !isDocx && !this.isBinary
+                           && this.currentContent !== null && this.currentContent !== undefined;
         const isPyFile = filename.toLowerCase().endsWith('.py');
 
         if (editBtn) {
-            editBtn.style.display = isTextFile ? 'flex' : 'none';
+            editBtn.style.display = isEditable ? 'flex' : 'none';
         }
         if (compareBtn) compareBtn.style.display = 'flex';
         if (downloadBtn) downloadBtn.style.display = 'flex';

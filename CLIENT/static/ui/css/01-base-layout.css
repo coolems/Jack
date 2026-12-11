@@ -270,7 +270,8 @@ body {
 /* "File tools sync" ON (2026-11-27) - same accent fill the header files toggle uses. */
 .files-panel-btn.active,
 .files-panel-btn.active:hover { background: var(--accent); color: white; }
-.files-list { flex: 1; overflow-y: auto; padding: 8px; }
+/* (2026-12-10) left padding trimmed to 4px so tree rows sit flush against the panel edge. */
+.files-list { flex: 1; overflow-y: auto; padding: 8px 8px 8px 4px; }
 
     /* ===== WORKING FOLDER CHIP (header, always visible) - moved out of Files tab 2026-08-29 ===== */
     .working-root-chip {

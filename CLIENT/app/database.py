@@ -42,7 +42,13 @@ def _create_turn_log_table(cursor) -> None:
 
 
 def _safe_sql_literal(value: str) -> str:
-    """Escape a string for safe use in SQL literal (handles quotes, slashes, colons)."""
+    """Wrap a string in single quotes, escaping embedded single quotes by doubling.
+
+    SQLite has no parameter binding for DDL DEFAULT values, so this is the only
+    safe way to interpolate a dynamic default (e.g. MODEL_NAME) into CREATE TABLE.
+    Only single quotes are escaped - slashes, colons and backslashes need no
+    escaping inside a SQL string literal.
+    """
     return "'" + value.replace("'", "''") + "'"
 
 
