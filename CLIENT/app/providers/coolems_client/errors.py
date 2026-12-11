@@ -7,6 +7,32 @@ SERVER sends so the retry loop and the resume path can inspect them without any 
 import.
 """
 
+import logging
+import re
+
+logger = logging.getLogger("COOLEMS.Provider.Errors")
+
+# Matches the SERVER's "model not served" catalog dump:
+#   "... right now. Available: chat-latest (1 slot(s)), gpt-x (4 slot(s)), ..."
+# The full list is useless in logs/UI - keep only the actionable sentence.
+_CATALOG_DUMP_RE = re.compile(r"^(?P<head>.*?right now\.)\s*Available:.*$", re.DOTALL)
+
+
+def summarize_error_message(msg: str) -> str:
+    """Strip the SERVER's full model-catalog dump from an error message.
+
+    The 'No backend is serving X right now. Available: <hundreds of models>' text is
+    noise everywhere it lands (logs, retry, chat bus, UI). Keep the actionable part
+    (what was requested and that nothing serves it) and drop the catalog.
+    """
+    if not isinstance(msg, str):
+        return msg
+    m = _CATALOG_DUMP_RE.match(msg)
+    if not m:
+        return msg
+    head = m.group("head").strip()
+    return f"{head} (full model catalog omitted)"
+
 
 class BackendUnavailableError(ConnectionError):
     """Recoverable backend outage - the engine is down/restarting and expected to return.
@@ -75,6 +101,12 @@ def raise_for_error_frame(msg: dict) -> None:
     A frame is a context-window rejection when ``error_type == "context_window_exceeded"``.
     """
     err_msg = msg.get("message", "Server error") if isinstance(msg, dict) else "Server error"
+    # (2026-12-11) The SERVER's "No backend is serving X right now. Available: <full
+    # catalog>" dump is noise in every log/UI surface this exception reaches. Keep the
+    # actionable sentence, drop the catalog. The full text is still logged at DEBUG.
+    if isinstance(err_msg, str) and _CATALOG_DUMP_RE.match(err_msg):
+        logger.debug(f"[ERRORS] Full SERVER error message: {err_msg}")
+        err_msg = summarize_error_message(err_msg)
     if isinstance(msg, dict) and msg.get("error_type") == "context_window_exceeded":
         raise ContextWindowExceededError(
             err_msg,

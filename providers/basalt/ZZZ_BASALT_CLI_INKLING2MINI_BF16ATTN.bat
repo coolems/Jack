@@ -85,7 +85,7 @@ set "HOST=0.0.0.0"
 rem Basalt 0.7.1 makes as many slots as fit beside one conversation of the whole
 rem MAX_CONTEXT, up to this cap, and the start log says how many it made.
 rem "max-running" only caps how many requests run at once (1..64).
-set "MAX_RUNNING=4"
+set "MAX_RUNNING=1"
 rem The model's native ceiling: 1,024 to 1,048,576. At kv fp8 this is the
 rem setting Basalt measured on an RTX 5090 (28.4 GB awake, needles found at
 rem 131K and 400K). The BF16 attention forms in this pack add about 0.55 GiB to

@@ -147,7 +147,7 @@ rem  tool request; going narrower wastes the card. 262144 is this model's traine
 rem  window, so no rope scaling is involved. Wider than 32 slots needs the bigger
 rem  window: CTX=1048576 (1M, yarn x4 - see the block above) puts 32768 in each of
 rem  32 slots instead of 8192, for ~9 GiB more VRAM than the 256K run.
-set "PARALLEL=16"
+set "PARALLEL=32"
 rem Batch sizes - these size the PROMPT ingestion chunk. They do not raise
 rem tokens/sec: generation is one token per step, batch = 1 either way.
 set "BATCH=2048"

@@ -63,7 +63,7 @@ rem config that still carries "parallel" stops at start with "--parallel is not
 rem an engine flag". Slots now come from the model's KV pool on their own;
 rem "max-running" only caps how many requests run at once (1..64), the rest
 rem queue - at 1 it does exactly what "parallel": 1 did before.
-set "MAX_RUNNING=2"
+set "MAX_RUNNING=1"
 rem 512k cells (native ceiling is 1,048,576). kv int8 keeps the KV small
 rem enough that the experts get the room; if the engine plans fewer cells than
 rem MAX_CONTEXT, raise VRAM_RESERVE or drop back down.

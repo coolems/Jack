@@ -77,7 +77,7 @@ set "HOST=0.0.0.0"
 rem Basalt 0.7.x makes as many slots as fit beside one conversation of the
 rem whole MAX_CONTEXT, up to this cap, and the start log says how many it made.
 rem "max-running" only caps how many requests run at once (1..64).
-set "MAX_RUNNING=4"
+set "MAX_RUNNING=1"
 rem The model's native ceiling: 262,144. The KV cache grows with it; int8 keeps
 rem it affordable on one card. Past it needs --rope-scaling yarn, which changes
 rem every position's rotation - left off here.

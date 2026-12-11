@@ -42,7 +42,7 @@ rem  - Same architecture as the NVFP4 pack: 40 layers, 256 routed experts
 rem    (top-8), native context 1,048,576, MTP and DFlash 2 drafters, vision.
 rem  - The experts are 33.2 GB here against NVFP4's 16.88 GiB, so a 32 GB card
 rem    holds only part of them: the rest stay in the RAM tier and stream over
-rem    PCIe, which is why MAX_CONTEXT is 256k and not the NVFP4 file's 512k.
+rem    PCIe. MAX_CONTEXT is 512k here (the NVFP4 file's size).
 rem  - Closer to BF16 than NVFP4 (KLD 0.0390 against 0.0711 on quality suite
 rem    v2) and slower per token: this pack is the quality choice, the NVFP4
 rem    file (8088) is the speed choice.
@@ -86,12 +86,11 @@ rem Basalt 0.7.x removed the config key "parallel" (and --batch/--slots): slots
 rem come from the model's KV pool on their own, "max-running" only caps how many
 rem requests run at once (1..64), the rest queue. Two at a time: the experts
 rem that spill to RAM make every extra slot cost more than on the NVFP4 pack.
-set "MAX_RUNNING=2"
-rem 256k cells (native ceiling is 1,048,576). Two thirds of the experts have to
-rem share the card with this KV, so it stays at half the sibling NVFP4 file's
-rem size: raise it only if the start log still plans every cell and the experts
-rem you want resident stay resident.
-set "MAX_CONTEXT=262144"
+set "MAX_RUNNING=1"
+rem 512k cells (native ceiling is 1,048,576). Two thirds of the experts have to
+rem share the card with this KV, so this is large: watch the start log to make
+rem sure every cell is still planned and the resident experts stay resident.
+set "MAX_CONTEXT=524288"
 rem fp16 | int8 | q4_0 | k8v4 | k8v5 | nvfp4. int8 is the recommendation for
 rem this model (11.8 kB a token); nvfp4 saves ~40% of it for a small KLD cost.
 set "KV=int8"
