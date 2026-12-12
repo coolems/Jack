@@ -55,9 +55,9 @@ class StrataProvider(LlamaProvider):
             headers = strata_headers_for(api_url)
         self._headers = headers
         # Replace the llama health checker: its /health + /v1/models probes must carry auth,
-        # and their failures should name Strata rather than llama-server.
+        # and their outcomes should name Strata rather than llama.cpp.
         self._health = HealthChecker(api_url, HEALTH_CHECK_INTERVAL_SEC, headers=self._headers,
-                                     label="Strata", start_hint="Strata")
+                                     label="Strata")
         self._images_enabled: Optional[bool] = None
         self._images_checked_at: float = 0.0
 

@@ -440,8 +440,10 @@ async def connect_to_web_relay(server_provider):
                             await _handle_relay_request(ws, server_provider, msg, client_relay_convs)
                         elif msg_type == "health_check":
                             logger.info(f"[SERVER<-RELAY] Health check via relay (client={msg.get('_relay_from', '?')})")
-                            local = server_provider._get_local_provider()
-                            ok, err, _models = await local.health_check(force=False)
+                            # Fleet-aware availability only (registry in dynamic mode, the
+                            # single local engine otherwise). A provider that is not up is a
+                            # normal state - never an error - so no legacy per-node probe.
+                            ok, err, _names = await server_provider.health_check(force=False)
                             # (2026-10 fleet) fleet health = ANY node serving traffic.
                             from app.providers.llama.backend_registry import get_registry
                             _hc_reg = get_registry()

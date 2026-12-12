@@ -78,6 +78,51 @@ async def _read_capped(response, cap: int) -> bytes:
     return b"".join(chunks)
 
 
+# --- Payload kind: XML must never reach the HTML parser ------------------------
+# fetch_url receives ARBITRARY bodies. An XML document (RSS/Atom feed, sitemap,
+# SOAP/WSDL reply, XML API response) fed to bs4's "html.parser" produces
+# XMLParsedAsHTMLWarning on stderr and nonsense afterwards: there is no <article>/
+# <main> to extract and usually no <title>. Detect that exact case up front and
+# return the decoded document as readable text - no HTML parser involved, so the
+# warning cannot occur.
+_XML_DECL = re.compile(r"^\s*<\?xml", re.I)
+_HTML_START = re.compile(r"<\s*(?:!doctype\s+html|html|head|body)\b", re.I)
+_TITLE_TAG = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+def _looks_like_xml(content: bytes) -> bool:
+    """True for genuinely XML payloads (not XHTML, which parses as HTML fine).
+
+    Mirrors bs4's own check: an XML declaration with no HTML tag near the start.
+    """
+    head = content[:2000].decode("utf-8-sig", "ignore")
+    if not _XML_DECL.match(head):
+        return False
+    return _HTML_START.search(head[:500]) is None
+
+
+def _xml_title(text: str) -> str:
+    """First <title> element of an XML document, tag-free ('' when absent)."""
+    match = _TITLE_TAG.search(text)
+    if not match:
+        return ""
+    title = match.group(1).replace("<![CDATA[", "").replace("]]>", "")
+    return re.sub(r"<[^>]+>", "", title).strip()[:300]
+
+
+def _xml_text_result(content: bytes, final_url: str, content_type: str) -> str:
+    """Readable-text result for an XML payload: title + the document text itself."""
+    text = content.decode("utf-8", "replace")
+    body = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    kind = (content_type or "unknown").split(";")[0].strip()
+    result = f"Title: {_xml_title(text) or 'No title'}\nURL: {final_url}\n\n"
+    result += f"=== DOCUMENT CONTENT (XML, {kind}) ===\n"
+    result += body[:8000]
+    if len(body) > 8000:
+        result += "\n\n[Content truncated...]"
+    return result
+
+
 async def fetch_url(url: str) -> str:
     """Fetch and extract content from a URL with SSRF protection (asyncio-native)."""
 
@@ -110,6 +155,12 @@ async def fetch_url(url: str) -> str:
                 # Capped streaming read (A6) - never buffers an unbounded body.
                 content = await _read_capped(response, MAX_FETCH_BYTES)
                 final_url = str(response.url)
+                content_type = response.headers.get("Content-Type", "")
+
+        # XML/feed/sitemap bodies: return the text as-is instead of HTML-parsing them
+        # (an HTML parser on XML is wrong and emits XMLParsedAsHTMLWarning).
+        if _looks_like_xml(content):
+            return _xml_text_result(content, final_url, content_type)
 
         soup = BeautifulSoup(content, 'html.parser')
 

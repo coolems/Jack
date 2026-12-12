@@ -22,7 +22,7 @@ from typing import Set
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.helpers import get_ws_client_ip
-from app.prompts import get_chat_prompt, get_system_prompt, with_response_language_tag
+from app.prompts import get_chat_prompt, get_system_prompt, with_response_language_tag, with_show_images_rule
 from app.schemas import WebSocketChatMessage
 from app.workspace_tree import is_workspace_id
 from client_config import load_search_engines
@@ -346,6 +346,10 @@ def create_websocket_handler(
         # instead of guessing it from diacritics. Appended client-side (idempotent)
         # so it works with any SERVER-delivered prompt, chat and agentic turns alike.
         turn_prompt = with_response_language_tag(turn_prompt)
+        # (2026-12-14 show images) The chat renders markdown images in the answer, so
+        # the model must know a workspace-relative ![caption](path) is how it SHOWS a
+        # picture to the user. Appended client-side (idempotent), chat + agentic alike.
+        turn_prompt = with_show_images_rule(turn_prompt)
 
         return {
             "user_msg": user_msg,

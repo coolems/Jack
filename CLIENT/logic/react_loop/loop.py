@@ -714,10 +714,14 @@ async def run_react_loop(
                 continue
             else:
                 # No tool calls - check if task is truly done
-                ai_response = provider_result if isinstance(provider_result, str) else str(provider_result)
+                ai_response = "" if provider_result is None else str(provider_result)
 
-                if not ai_response.strip():
-                    ai_response = "[The model produced no visible answer. Please retry.]"
+                if not ai_response.strip() and not raw_tool_calls:
+                    stopped = check_stop_event(config)
+                    if stopped:
+                        final_response = stopped
+                        break
+                    raise ConnectionError("Model returned no answer or tool calls. Check backend logs.")
 
                 if raw_tool_calls or _looks_like_tool_markup(ai_response):
                     stopped = check_stop_event(config)

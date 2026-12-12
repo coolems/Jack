@@ -229,6 +229,20 @@ class CycleRecorder:
         await self._flush_speech()
         await self._send({"type": "cycle_final", "step_no": int(step_no)})
 
+    # --- images -------------------------------------------------------
+
+    async def image(self, filename: str, path: str = "", width: Any = None,
+                    height: Any = None) -> None:
+        """Record + announce one image the AI produced this turn.
+
+        The durable row carries the workspace-relative `path` (the UI serves it through
+        the authenticated /api/download endpoint), so the image survives a reload. The
+        frame carries the same row - the instant base64 card stays with the separate
+        'image_generated' frame the tool layer sends."""
+        row = self.log.add_image(filename, path, width, height)
+        await self._send({"type": "cycle_image", "step_no": row["step_no"],
+                          "at_ts": row["at_ts"], "image": row})
+
     # --- settle / end -----------------------------------------------------
 
     def settle_now(self, text: str, stopped: bool = False,

@@ -12,6 +12,7 @@ import inspect
 import re
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Dict, Any
 
 from client_config import MODEL_NAME, AGENTIC_TOOL_OUTPUT_MAX_CHARS, PYEXEC_ABORT_RESULT_PREFIX
@@ -566,9 +567,16 @@ class ToolExecutor:
             _mcp_call = None
 
         if is_local_tool is not None and is_local_tool(tool_name):
+            # (2026-12-13) CLIENT-local tools need the turn's recorder to paint their card.
+            # The channel carries it (channel.cycle); when the caller built no channel
+            # (tests, direct API use) fall back to this executor's own recorder so the
+            # result still reaches the UI instead of failing closed.
+            _local_channel = self.channel
+            if _local_channel is None and getattr(self, "cycle", None) is not None:
+                _local_channel = SimpleNamespace(cycle=self.cycle)
             tool_result = await _local_call(
                 tool_name, tool_args or {},
-                channel=self.channel, websocket=websocket,
+                channel=_local_channel, websocket=websocket,
                 conversation_id=conversation_id, session_timer=self.session_timer,
                 role=role,
             )
@@ -768,6 +776,13 @@ class ToolExecutor:
                     )
                 except Exception as _img_err:
                     logger.warning(f"[AGENTIC.DEBUG] Image-to-UI push failed (non-fatal): {_img_err}")
+                # (2026-12-12) PERSIST the image in the turn history: the 'image_generated'
+                # frame above is instant-only (base64 on the wire). The recorder row carries
+                # the workspace-relative path, so a reload rebuilds the image card too.
+                _img_path = str(_img.get("file_path") or "").replace("\\", "/")
+                if _img_path:
+                    await self._rec("image", _img.get("filename") or "image", _img_path,
+                                    _img.get("width"), _img.get("height"))
 
         # Re-attach extracted pixels to the protected current-user message so the next
         # provider call in the ReAct loop actually carries them (dedupe + size cap inside).

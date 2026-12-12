@@ -613,9 +613,32 @@
 
 /* ---- image inside the block body ----
    ONE ROW = ONE LINE: the filename sits on the row line; the thumbnail + the setup line
-   open in the row's detail (the card below is the full artifact). */
+   open in the row's detail (the card below is the full artifact).
+   PRESENTATION CARD (2026-12-13): an image the AI presents for the user (markdown
+   image in the answer, generate_image) is the point of the turn, so its card is a real
+   picture card - a
+   generous thumbnail that scales with the viewport, a caption line and a click that
+   opens the full size through the authenticated media-token URL. */
 .cycle-row-image .cycle-row-detail { margin-top: 4px; }
-.cycle-image-thumb { max-width: 120px; max-height: 80px; border-radius: 6px; cursor: pointer; }
+.cycle-image-thumb {
+    display: block;
+    max-width: min(420px, 100%);
+    max-height: 300px;
+    width: auto;
+    height: auto;
+    border-radius: 8px;
+    border: 1px solid var(--border-color, rgba(128, 128, 128, 0.35));
+    cursor: zoom-in;
+    object-fit: contain;
+    background: rgba(128, 128, 128, 0.08);
+}
+.cycle-image-thumb:hover { filter: brightness(1.06); }
+.cycle-image-meta {
+    margin-top: 4px;
+    font-size: 11px;
+    opacity: 0.75;
+    word-break: break-all;
+}
 
 /* ---- system notice at chat level (provider errors, recovery) ---- */
 .cycle-system {
@@ -635,5 +658,5 @@
 
 @media (max-width: 900px) {
     .cycle-summary { font-size: 12px; }
-    .cycle-image-thumb { max-width: 90px; }
+    .cycle-image-thumb { max-width: min(260px, 100%); max-height: 200px; }
 }

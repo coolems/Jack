@@ -1,0 +1,278 @@
+"""Regression tests for the image-presentation lane (show_image).
+
+The user's requirement: when the AI wants to show a picture - a file already in the
+workspace or one it downloaded from the internet - the image must reach the UI as an
+image card of the turn, live and after a reload. These tests pin the two halves that
+make that true:
+
+  1. show_image records a workspace image into the turn's recorder (and refuses
+     absolute paths, escapes, non-images and missing files);
+  2. ToolExecutor hands the turn's channel to CLIENT-local tools - without it the
+     recorder is unreachable and show_image fails closed with "no live chat channel".
+"""
+import asyncio
+import importlib.util
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT = ROOT / "CLIENT"
+
+# The CLIENT package graph needs its own folder on sys.path (code_client.py does the
+# same at runtime). Inserted once for the whole module.
+if str(CLIENT) not in sys.path:
+    sys.path.insert(0, str(CLIENT))
+
+# The repo root ALSO ships an `app` package; whichever resolves first wins, so pin the
+# CLIENT one explicitly before importing app.turn_log.
+import app  # noqa: E402
+if not str(Path(app.__file__).resolve()).startswith(str(CLIENT)):
+    sys.modules.pop("app", None)
+    sys.path.remove(str(CLIENT))
+    sys.path.insert(0, str(CLIENT))
+    import app  # noqa: F811
+
+from app.turn_log import tool_file, tool_target  # noqa: E402
+
+
+def _load_show_image():
+    """Load CLIENT/tools/show_image.py as a standalone module (no package side effects)."""
+    spec = importlib.util.spec_from_file_location(
+        "show_image_under_test", CLIENT / "tools" / "show_image.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+show_image_mod = _load_show_image()
+
+
+class _FakeRecorder:
+    """Stand-in for CycleRecorder.image(): records what show_image tried to record."""
+
+    def __init__(self):
+        self.rows = []
+
+    async def image(self, filename, path="", width=None, height=None):
+        self.rows.append({"filename": filename, "path": path,
+                          "width": width, "height": height})
+        return {"filename": filename, "path": path}
+
+
+class _FakeChannel:
+    def __init__(self, recorder):
+        self.cycle = recorder
+
+
+def _png_bytes():
+    """A real 1x1 PNG (so PIL can open it and report dimensions)."""
+    import base64
+    return base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+
+
+class ShowImageTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+        # Point the workspace resolution at the temp folder. show_image resolves the
+        # image against the conversation's working root via
+        # `from app.utils.common import resolve_working_root_for_conv` INSIDE the call,
+        # so the package re-export must be patched too (not just the submodule).
+        import app.utils.common as common_pkg
+        import app.utils.common.working_root as wr_mod
+        self._orig_resolve = wr_mod.resolve_working_root_for_conv
+        self._orig_reexport = common_pkg.resolve_working_root_for_conv
+        wr_mod.resolve_working_root_for_conv = lambda conv_id: str(self.root)
+        common_pkg.resolve_working_root_for_conv = lambda conv_id: str(self.root)
+
+        def _restore():
+            wr_mod.resolve_working_root_for_conv = self._orig_resolve
+            common_pkg.resolve_working_root_for_conv = self._orig_reexport
+        self.addCleanup(_restore)
+
+        self.recorder = _FakeRecorder()
+        self.channel = _FakeChannel(self.recorder)
+        self.ctx = {"channel": self.channel, "conversation_id": "conv-test"}
+
+    def _write_image(self, rel=".temp/images/car.png", data=None):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data if data is not None else _png_bytes())
+        return rel
+
+    def test_records_workspace_image(self):
+        rel = self._write_image()
+        out = asyncio.run(show_image_mod.show_image(rel, ctx=self.ctx))
+        self.assertTrue(out.startswith("OK:"), out)
+        self.assertEqual(len(self.recorder.rows), 1)
+        row = self.recorder.rows[0]
+        self.assertEqual(row["path"], ".temp/images/car.png")
+        self.assertEqual(row["filename"], "car.png")
+        self.assertEqual(row["width"], 1)
+
+    def test_caption_becomes_the_label(self):
+        rel = self._write_image()
+        out = asyncio.run(show_image_mod.show_image(rel, caption="Mercedes", ctx=self.ctx))
+        self.assertTrue(out.startswith("OK:"), out)
+        self.assertEqual(self.recorder.rows[0]["filename"], "Mercedes")
+
+    def test_refuses_absolute_path(self):
+        out = asyncio.run(show_image_mod.show_image(str(self.root / "x.png"), ctx=self.ctx))
+        self.assertIn("absolute paths are refused", out)
+        self.assertEqual(self.recorder.rows, [])
+
+    def test_refuses_escape(self):
+        out = asyncio.run(show_image_mod.show_image("../outside.png", ctx=self.ctx))
+        self.assertTrue(out.startswith("ERROR:"), out)
+        self.assertEqual(self.recorder.rows, [])
+
+    def test_refuses_non_image(self):
+        rel = self._write_image(rel=".temp/images/notes.txt", data=b"hello")
+        out = asyncio.run(show_image_mod.show_image(rel, ctx=self.ctx))
+        self.assertIn("not a renderable image", out)
+        self.assertEqual(self.recorder.rows, [])
+
+    def test_refuses_missing_file(self):
+        out = asyncio.run(show_image_mod.show_image(".temp/images/nope.png", ctx=self.ctx))
+        self.assertIn("file not found", out)
+        self.assertEqual(self.recorder.rows, [])
+
+    def test_refuses_without_channel(self):
+        rel = self._write_image()
+        out = asyncio.run(show_image_mod.show_image(rel, ctx={}))
+        self.assertIn("no live chat channel", out)
+        self.assertEqual(self.recorder.rows, [])
+
+
+class TurnLogIdentityTests(unittest.TestCase):
+    """show_image must carry a file identity on its tool row + Files-panel sync."""
+
+    def test_target_shows_the_image_path(self):
+        self.assertEqual(tool_target("show_image", {"path": ".temp/images/car.png"}),
+                         ".temp/images/car.png")
+
+    def test_sync_file_reveals_the_image(self):
+        self.assertEqual(tool_file("show_image", {"path": ".temp/images/car.png"}),
+                         ".temp/images/car.png")
+
+
+class ExecutorLocalDispatchTests(unittest.TestCase):
+    """ToolExecutor must hand the turn's channel (or its recorder) to local tools.
+
+    The regression this pins: show_image used to fail with 'no live chat channel'
+    because the executor never passed the channel to the local dispatch.
+    """
+
+    def _load_executor(self):
+        # Load tool_executor as part of a 'logic' package so its relative imports
+        # (from .tool_lock import ...) resolve. The package __init__ is replaced by an
+        # empty namespace BEFORE any import of 'logic', so the heavy CLIENT graph
+        # (logic/__init__ -> normal -> app.providers.coolems_client) never loads.
+        pkg_path = CLIENT / "logic"
+        pkg = types.ModuleType("logic")
+        pkg.__path__ = [str(pkg_path)]
+        sys.modules["logic"] = pkg
+
+        # Stub the heavy module-level imports of tool_executor so it loads standalone.
+        stubs = {
+            "client_config": types.ModuleType("client_config"),
+            "app.providers": types.ModuleType("app.providers"),
+        }
+        stubs["client_config"].MODEL_NAME = "test-model"
+        stubs["client_config"].AGENTIC_TOOL_OUTPUT_MAX_CHARS = 8000
+        stubs["client_config"].PYEXEC_ABORT_RESULT_PREFIX = "ABORTED"
+        stubs["app.providers"].BaseProvider = object
+        saved = {k: sys.modules.get(k) for k in stubs}
+        sys.modules.update(stubs)
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "logic.tool_executor", pkg_path / "tool_executor.py")
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["logic.tool_executor"] = mod
+            spec.loader.exec_module(mod)
+            return mod
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def test_local_channel_fallback_uses_recorder(self):
+        mod = self._load_executor()
+        recorder = _FakeRecorder()
+
+        captured = {}
+
+        async def _fake_call(name, args, *, channel, websocket, conversation_id,
+                             session_timer, role):
+            captured["channel"] = channel
+            return "OK"
+
+        # Patch the registry import the executor does inside execute().
+        import tools.local_ask_registry as reg
+        saved = (reg.is_local_tool, reg.call)
+        reg.is_local_tool = lambda name: name == "show_image"
+        reg.call = _fake_call
+        self.addCleanup(lambda: setattr(reg, "is_local_tool", saved[0]) or setattr(reg, "call", saved[1]))
+
+        class _Orch:
+            async def execute_tool(self, *a, **k):  # pragma: no cover - must not run
+                raise AssertionError("remote dispatch must not run for local tools")
+
+        class _Ws:
+            async def send_text(self, text):
+                pass
+
+        executor = mod.ToolExecutor(_Orch(), cycle=recorder, channel=None)
+        result = asyncio.run(executor.execute(
+            "show_image", {"path": ".temp/images/car.png"},
+            conversation_history=[], websocket=_Ws(), conversation_id="conv-test"))
+        self.assertEqual(result, "OK")
+        # The fallback channel must carry the executor's recorder.
+        self.assertIsNotNone(captured.get("channel"))
+        self.assertIs(captured["channel"].cycle, recorder)
+
+    def test_channel_passed_through_when_present(self):
+        mod = self._load_executor()
+        recorder = _FakeRecorder()
+        channel = _FakeChannel(recorder)
+
+        captured = {}
+
+        async def _fake_call(name, args, *, channel, websocket, conversation_id,
+                             session_timer, role):
+            captured["channel"] = channel
+            return "OK"
+
+        import tools.local_ask_registry as reg
+        saved = (reg.is_local_tool, reg.call)
+        reg.is_local_tool = lambda name: name == "show_image"
+        reg.call = _fake_call
+        self.addCleanup(lambda: setattr(reg, "is_local_tool", saved[0]) or setattr(reg, "call", saved[1]))
+
+        class _Orch:
+            async def execute_tool(self, *a, **k):  # pragma: no cover
+                raise AssertionError("remote dispatch must not run for local tools")
+
+        class _Ws:
+            async def send_text(self, text):
+                pass
+
+        executor = mod.ToolExecutor(_Orch(), cycle=recorder, channel=channel)
+        result = asyncio.run(executor.execute(
+            "show_image", {"path": ".temp/images/car.png"},
+            conversation_history=[], websocket=_Ws(), conversation_id="conv-test"))
+        self.assertEqual(result, "OK")
+        self.assertIs(captured["channel"], channel)
+
+
+if __name__ == "__main__":
+    unittest.main()

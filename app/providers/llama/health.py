@@ -71,8 +71,10 @@ class HealthChecker:
 
     """Caches health state and model list for a llama.cpp-shaped endpoint.
 
-    label/start_hint name the engine in probe failures: the llama path keeps
-    "llama.cpp"/"llama-server", a Strata endpoint is described as "Strata".
+    label names the engine in probe results: the llama path keeps "llama.cpp", a
+    Strata endpoint is described as "Strata". An endpoint that is not up is an
+    ordinary "not available" answer (the fleet serves from whichever provider IS
+    up - llama nodes, Strata, DeepSeek/OpenAI), so probes never log at error level.
     """
 
 
@@ -80,7 +82,7 @@ class HealthChecker:
 
 
     def __init__(self, api_url: str, check_interval: float, headers: Optional[dict] = None,
-                 label: str = "llama.cpp", start_hint: str = "llama-server"):
+                 label: str = "llama.cpp"):
 
 
         self._api_url = api_url
@@ -93,9 +95,8 @@ class HealthChecker:
         # endpoint). None keeps the llama.cpp probes exactly as before.
         self._headers = headers
 
-        # (2026-11 strata) Engine name and start advice used in probe failure messages.
+        # (2026-11 strata) Engine name used in probe messages.
         self._label = label
-        self._start_hint = start_hint
 
 
         self._is_healthy = True
@@ -111,7 +112,11 @@ class HealthChecker:
 
 
     async def health_check(self, force: bool = False) -> Tuple[bool, str, List[str]]:
-            """Check if llama.cpp is healthy. Returns (healthy, error_msg, models).
+            """Is this endpoint serving? Returns (healthy, reason, models).
+
+            A down endpoint is a NORMAL state (providers start from their own launchers and
+            the fleet routes to whatever is up), so every failure branch answers quietly at
+            debug level - no error is raised and nothing is logged as an error.
 
             A sync requests.Session probe would freeze the event loop for up to
             HEALTH_CHECK_TIMEOUT per call, so this uses the shared httpx.AsyncClient pool
@@ -138,24 +143,24 @@ class HealthChecker:
                     logger.info(f"{self._label} is healthy. Available models: {models}")
                     return True, "", models
                 else:
-                    error_msg = f"{self._label} returned status code {resp.status_code}"
+                    error_msg = f"{self._label} answered HTTP {resp.status_code}"
                     self._is_healthy = False
-                    logger.warning(error_msg)
+                    logger.debug("%s (%s)", error_msg, self._api_url)
                     return False, error_msg, []
             except httpx.ConnectError:
-                error_msg = f"{self._label} service is not running. Please start {self._start_hint}."
+                error_msg = f"{self._label} is not available"
                 self._is_healthy = False
-                logger.error(error_msg)
+                logger.debug("%s - nothing listening on %s", error_msg, self._api_url)
                 return False, error_msg, []
             except httpx.TimeoutException:
-                error_msg = f"{self._label} service is not responding (timeout)."
+                error_msg = f"{self._label} is not responding (timeout)"
                 self._is_healthy = False
-                logger.error(error_msg)
+                logger.debug("%s - %s", error_msg, self._api_url)
                 return False, error_msg, []
             except Exception as e:
-                error_msg = f"{self._label} health check failed: {str(e)}"
+                error_msg = f"{self._label} probe failed: {e}"
                 self._is_healthy = False
-                logger.error(error_msg)
+                logger.debug("%s - %s", error_msg, self._api_url)
                 return False, error_msg, []
 
 

@@ -36,6 +36,21 @@ RESPONSE_LANG_RULE = (
     "Use the same language as the user's message unless they ask otherwise."
 )
 
+#: Appended to every turn prompt (chat + agentic): the UI renders markdown images in
+#: the answer, so a workspace-relative target is how the AI SHOWS a picture to the
+#: user - no tool call, no side channel (2026-12-14 user request).
+SHOW_IMAGES_RULE = (
+    "## SHOWING IMAGES TO THE USER\n"
+    "The chat renders markdown images inside your answer. To SHOW the user a "
+    "picture, write a markdown image whose target is a file inside the workspace: "
+    "![short caption](.temp/images/car.jpg). For a picture from the internet, "
+    "first download it into the workspace (python_exec with urllib/requests, or "
+    "the download_file tool), then write the markdown image with its "
+    "workspace-relative path. The UI loads it through the authenticated download "
+    "endpoint, so the picture appears in the answer and survives a reload. "
+    "Absolute disk paths and non-image files are refused."
+)
+
 
 def set_system_prompt_from_server(system_prompt: str, chat_prompt: str = "") -> None:
     """Store the SERVER-delivered prompts in memory."""
@@ -89,7 +104,21 @@ def with_response_language_tag(prompt: str) -> str:
     return f"{prompt.rstrip()}{sep}{RESPONSE_LANG_RULE}\n"
 
 
+def with_show_images_rule(prompt: str) -> str:
+    """Append the show-images rule (idempotent).
+
+    Applied to every turn prompt so the model knows the chat renders markdown images
+    and a workspace-relative target is how it SHOWS a picture to the user."""
+    if not prompt:
+        prompt = ""
+    if "## SHOWING IMAGES TO THE USER" in prompt:
+        return prompt
+    sep = "\n\n" if prompt.strip() else ""
+    return f"{prompt.rstrip()}{sep}{SHOW_IMAGES_RULE}\n"
+
+
 __all__ = [
     "set_system_prompt_from_server", "get_system_prompt", "get_chat_prompt",
     "with_workspace_working_root", "with_response_language_tag", "RESPONSE_LANG_RULE",
+    "with_show_images_rule", "SHOW_IMAGES_RULE",
 ]

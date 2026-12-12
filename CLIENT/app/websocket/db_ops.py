@@ -104,8 +104,13 @@ def save_assistant_message(
     conn_path: str,
     conv_id: str,
     content: str,
+    media_urls: Optional[List[str]] = None,
 ):
-    """Save an assistant (AI) response to the database."""
+    """Save an assistant (AI) response to the database.
+
+    media_urls: optional list of workspace-relative image paths the AI presented this
+    turn (2026-12-12). Stored like a user attachment, so the history reload renders
+    them through the authenticated download endpoint (message.js appendMessage)."""
     msg_id = str(uuid.uuid4())
     conn = get_db_connection()
     try:
@@ -114,7 +119,14 @@ def save_assistant_message(
         cursor.execute(
             "INSERT INTO messages (id, conversation_id, role, content, media_urls, file_contents) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (msg_id, conv_id, "assistant", content, None, None),
+            (
+                msg_id,
+                conv_id,
+                "assistant",
+                content,
+                json.dumps(media_urls) if media_urls else None,
+                None,
+            ),
         )
         cursor.execute(
             "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",

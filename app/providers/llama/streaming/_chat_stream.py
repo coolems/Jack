@@ -725,7 +725,13 @@ async def chat_stream(
                     gen_speed = round(completion_tokens / total_duration, 1)
                     logger.info(f"Fallback speed estimate: {gen_speed} tok/s (using total duration)")
 
-                # If we never saw token stats, log a warning
+                if (not was_stopped and not finish_reason and not full_response.strip()
+                        and not accumulated_tool_calls and not completion_tokens):
+                    raise BackendUnavailableError(
+                        f"Backend {api_url} ended the stream without output or finish reason",
+                        model=model, oom=False, reason="Empty generation stream",
+                    )
+
                 if prompt_tokens == 0 and completion_tokens == 0:
                     logger.warning(
                         f"No token statistics received from llama.cpp! "
@@ -733,7 +739,7 @@ async def chat_stream(
                     )
                     # Try to estimate tokens roughly (fallback)
                     prompt_tokens = max(1, sum(len(str(m.get("content", ""))) // 4 for m in messages))
-                    completion_tokens = max(1, len(full_response) // 4)
+                    completion_tokens = max(1, len(full_response) // 4) if full_response else 0
 
                 was_truncated, discard_tools = stream_completion.classify(
                     finish_reason, bool(accumulated_tool_calls), was_stopped

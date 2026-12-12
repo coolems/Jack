@@ -535,6 +535,44 @@ function messageImageError(img) {
     if (img.parentNode) img.parentNode.replaceChild(div, img);
 }
 
+// ============================================================
+// IMAGES IN THE ANSWER (2026-12-14)
+// The AI presents a picture by writing a markdown image in its own answer -
+// ![Mercedes](.temp/images/mercedes.jpg) - no tool call involved. markdown-blocks.js
+// turns a workspace-relative target into a PENDING <img class="md-img-pending">
+// (data-path, no src). This pass mints the short-lived media token for each one and
+// fills the src through the authenticated /api/download endpoint - the same security
+// path user attachments and the Files panel already use, so no master key in any URL.
+// It runs after every parseMarkdown() paint (history reload, live stream, turn-block
+// speech rows); already-resolved images are skipped, so a repaint never re-mints.
+// ============================================================
+function mdImages(root) {
+    const imgs = (root && root.querySelectorAll)
+        ? root.querySelectorAll('img.md-img-pending:not([src])')
+        : [];
+    if (!imgs.length) return;
+    imgs.forEach(img => {
+        const rel = String(img.dataset.path || '').replace(/^\/files\//, '');
+        if (!rel) { messageImageError(img); return; }
+        img.classList.remove('md-img-pending');
+        if (typeof window.getMediaToken !== 'function') { messageImageError(img); return; }
+        window.getMediaToken(rel).then(token => {
+            img.src = withConv('/api/download?path=' + encodeURIComponent(rel)
+                + '&inline=true&t=' + encodeURIComponent(token));
+        }).catch(() => messageImageError(img));
+    });
+}
+window.mdImages = mdImages;
+
+// Click a presented image -> full size in a new tab (fresh token; see openMessageImage).
+// Delegated on the document so it covers every paint path (bubbles, turn blocks, rebuilds).
+document.addEventListener('click', (ev) => {
+    const img = ev.target && ev.target.closest ? ev.target.closest('img.md-img') : null;
+    if (!img) return;
+    if (img.dataset.path) { openMessageImage(img); return; }
+    if (img.src) window.open(img.src, '_blank', 'noopener');
+});
+
 
 /**
  * The message action bar (2026-12-08): ONE row under the bubble, revealed on hover, holding
@@ -636,6 +674,7 @@ async function appendMessage(role, content, streaming = false, mediaUrls = [], f
             messageActionsHtml(false, ts);
         messageDiv.querySelector('.message-content').setAttribute('data-raw-content', content);
         mdApplyCollapse(messageDiv.querySelector('.content-text'), content.length);
+        mdImages(messageDiv);
     }
 
     // SECURITY fix 2026-10-05: mint media tokens now (appendMessage is async; every

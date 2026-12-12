@@ -57,10 +57,11 @@ rem    which needs a Blackwell card.
 rem  - The n-gram table is Q8_0 here (~20.3 GiB), not the NVFP4 pack's 10.7 GiB
 rem    IQ4_NL one. "direct" keeps it on the SSD and takes no RAM of its own;
 rem    "ram" would lock all 20.3 GiB (only with that much RAM to spare).
-rem  - VISION is off in this file: image input stages the in-engine encoder,
-rem    the step that failed once here ("cannot allocate the image position
-rem    table"). This endpoint is text only; set VISION=dynamic to try images
-rem    again, cpu or a GPU number to run the encoder as a sidecar.
+rem  - VISION is dynamic: the pack carries the vision tower (vision/mmproj,
+rem    861 MiB), so the endpoint sees images and video. Image input stages the
+rem    in-engine encoder, the step that failed once here ("cannot allocate the
+rem    image position table") - if it fails again, set VISION=off to go back to
+rem    text only, or cpu / a GPU number to run the encoder as a sidecar.
 rem
 rem  Jack side: add it as an OpenAI endpoint http://<this PC's LAN IP>:8082/v1
 rem  (Basalt also speaks the Anthropic API on the same port).
@@ -103,19 +104,30 @@ rem One card (this machine has one). MXFP8 runs on a peer card too (0.7.3+),
 rem but the server's pool mode still needs room for the whole model per card.
 set "GPU=0"
 set "GPU_MODE="
-rem off = no image input. The engine then never runs the encoder staging (the
-rem in-engine encoder that once died here with "cannot allocate the image
-rem position table"), so this endpoint is text only.
-rem Other modes: dynamic (no standing VRAM, the encoder borrows expert-cache
-rem slots while it reads an image), cpu (no VRAM, slow), or a GPU number (an
-rem encoder sidecar process on that card).
-set "VISION=off"
-rem Basalt keeps this much VRAM out of the KV pool, for the desktop. With
-rem VISION=off nothing else on the card needs it: raise it if the desktop
-rem flickers, lower it if the engine plans fewer cells than MAX_CONTEXT.
+rem dynamic: the in-engine encoder borrows expert-cache slots while it reads an
+rem image, so it holds no standing VRAM. The pack carries the vision tower
+rem (vision/mmproj), so this endpoint sees images and video. Other modes: off
+rem (text only, the encoder never stages - the way back if the in-engine encode
+rem fails), cpu (no VRAM, slow), or a GPU number (an encoder sidecar on that
+rem card).
+set "VISION=dynamic"
+rem Basalt keeps this much VRAM out of the KV pool, for the desktop and the
+rem dynamic vision tower. Raise it if the desktop flickers, lower it if the
+rem engine plans fewer cells than MAX_CONTEXT.
 set "VRAM_RESERVE=1024"
 rem RAM left free for the rest of the system. The engine page-locks the experts
-rem that do not fit the card plus its host buffers above this.
+rem that do not fit the card plus its host buffers above this, and its serve RAM
+rem guard stops a request whenever free RAM sits under it: on Windows for 10 s
+rem straight, and the request then ends with no tokens, so the caller reads an
+rem empty answer ("RAM low ... request stopped; 0 generated (cancelled)").
+rem Measured on this box with this pack (64 GiB): RAM floor 11.1 GiB of 50.2 GiB
+rem free at the load, 19.7 GiB free once ready - 11.5 GiB above this guard, no
+rem RAM-low line. That headroom is why this file needs no explicit
+rem "resident-budget-gib", unlike the Flash-Next IQ3 pack: only ~7.7 GiB of the
+rem 31 GiB of experts miss the card, so the auto RAM tier is bounded by the pack
+rem and cannot fill RAM down to the floor. Keep this file's start-log line
+rem "RAM x GiB free" above RAM_RESERVE + 6144; when it is not, the auto tier is
+rem too large for the box and wants a "resident-budget-gib" below it.
 set "RAM_RESERVE=8192"
 rem 8 = the engine's own default for this model (its MTP drafter); on one card
 rem the pack's DFlash 2 block drafter runs by default and this is its window.
@@ -153,8 +165,13 @@ rem Lead over the engine. Bigger absorbs the engine's slower stretches, but the
 rem primed pages live in the same 64 GiB as the experts the engine page-locks.
 set "PREWARM_AHEAD_MIB=1024"
 rem The prewarm pauses while free RAM is under this, so it never pushes the
-rem engine's page-locked expert copy into the pagefile.
-set "PREWARM_MIN_FREE_MIB=4096"
+rem engine's page-locked expert copy into the pagefile, and never fills the page
+rem cache down into the RAM_RESERVE guard. 4096 used to: that is 4 GiB BELOW the
+rem 8192 guard, and a warm-up that keeps streaming past the load (the pack is
+rem 57.62 GiB against 64 GiB of RAM, so it always has more to read) would then
+rem starve the serve loop into the "RAM low ... request stopped; 0 generated"
+rem lock-out for as long as the pressure lasts. Kept above the guard: 12288.
+set "PREWARM_MIN_FREE_MIB=12288"
 set "PREWARM_MAX_MINUTES=30"
 
 set "EXE=%ROOT%bin\basalt.exe"

@@ -19,6 +19,15 @@
  *     lands in the assistant bubble, the live stream and the loop-history speech rows;
  *   - nothing is trusted from the source: links and images pass a scheme whitelist and every
  *     attribute value goes through mdAttr(), which escapes the quotes the caller cannot.
+ *
+ * IMAGES (2026-12-14): a markdown image is THE way the AI presents a picture to the user -
+ * no tool call, no side channel. An http(s) target is used as-is; a WORKSPACE-RELATIVE target
+ * (the file the AI downloaded or generated, e.g. `.temp/images/car.jpg`) becomes a PENDING
+ * <img> carrying data-path and NO src - message.js mdImages() mints the short-lived media
+ * token and fills the src through the authenticated /api/download endpoint. Every other
+ * target is dropped: a root-relative `/x.png` used to ride mdSafeUrl() straight into an <img>
+ * src and hit the site's own /api/download route with no token (a 401 the user saw as a
+ * broken image), and javascript:/data: stay refused as before.
  */
 
 const MD_RE_HR = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -43,9 +52,20 @@ function mdSafeUrl(raw) {
     if (!url) return '';
     if (/^https?:\/\//i.test(url)) return url;
     if (/^mailto:/i.test(url)) return url;
-    // One leading slash only: "//host" is an off-site scheme-relative URL.
-    if (url.charAt(0) === '/' && url.charAt(1) !== '/') return url;
     return '';
+}
+
+/** A workspace-relative image target: no scheme, no drive letter, no leading '/', no
+ *  traversal. Backslashes are normalised so a Windows-style path the model writes still
+ *  resolves. An ABSOLUTE path (C:\... or /...) is refused - the download endpoint only
+ *  ever serves files inside the active workspace. */
+function mdWorkspaceImage(raw) {
+    const url = String(raw == null ? '' : raw).trim().replace(/\\/g, '/');
+    if (!url || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url)) return '';
+    if (url.startsWith('//') || url.startsWith('/')) return '';
+    if (/^[a-zA-Z]:\//.test(url)) return '';
+    if (url.split('/').some(seg => seg === '..')) return '';
+    return url;
 }
 
 /**
@@ -83,9 +103,25 @@ function mdInline(text, store) {
 
     s = s.replace(/!\[([^\]]*)\]\(\s*([^\s)]+)(?:\s+"[^"]*")?\s*\)/g, (match, alt, src) => {
         const url = mdSafeUrl(src);
-        if (!url) return match;
-        return hold('<img class="md-img" src="' + mdAttr(url) + '" alt="' + mdAttr(alt)
-            + '" loading="lazy" data-name="' + mdAttr(alt || 'image') + '">');
+        if (url) {
+            // A remote (http/https) image: the browser loads it directly, so it can fail
+            // (404, hotlink block, offline). onerror degrades it to the same small file
+            // tag the workspace lane uses (message.js messageImageError) instead of a
+            // broken-image icon; the click handler still opens whatever loaded.
+            return hold('<img class="md-img" src="' + mdAttr(url) + '" alt="' + mdAttr(alt)
+                + '" loading="lazy" data-name="' + mdAttr(alt || 'image')
+                + '" title="Click to open full size"'
+                + ' onerror="if(window.messageImageError)messageImageError(this)">');
+        }
+        // A workspace file the AI wants to show: pending until mdImages() fills the src.
+        const rel = mdWorkspaceImage(src);
+        if (rel) {
+            const name = alt || rel.split('/').pop() || 'image';
+            return hold('<img class="md-img md-img-pending" data-path="' + mdAttr(rel)
+                + '" alt="' + mdAttr(name) + '" data-name="' + mdAttr(name)
+                + '" title="Click to open full size">');
+        }
+        return match;
     });
 
     s = s.replace(/\[([^\]]+)\]\(\s*([^\s)]+)(?:\s+"[^"]*")?\s*\)/g, (match, label, href) => {

@@ -106,11 +106,14 @@ def _file_identity(filename: Any, path: Any) -> str:
     """``path`` + ``filename`` folded into one workspace-relative path ("" when no name).
 
     `path` is folded in so a file in a subfolder reads as `config/config.py`, not a bare
-    name that could match a file anywhere in the workspace."""
+    name that could match a file anywhere in the workspace. A tool whose identity IS the
+    path is returned as-is - folding the path into itself would duplicate it."""
     name = str(filename or "").strip()
     if not name:
         return ""
     folder = str(path or "").strip()
+    if name == folder:
+        return name
     if folder and folder not in (".", "root"):
         return f"{folder}/{name}"
     return name
@@ -225,6 +228,10 @@ def _normalize_legacy_grant_lines(data: Dict) -> Dict:
         data["questions"] = []
     if not data.get("speech"):
         data["speech"] = []
+    # Rows written before the image lane have no key - backfill it so the reader never
+    # KeyErrors and old turns simply show no images.
+    if not data.get("images"):
+        data["images"] = []
     return data
 
 
@@ -313,6 +320,11 @@ class TurnLog:
         self.feedback: List[Dict] = []
         # Question cards of this turn, one row per request id.
         self.questions: List[Dict] = []
+        # Images the AI produced this turn (generated or fetched), one row per image.
+        # The pixels are NEVER stored here: a row carries the workspace-relative
+        # `path` (served through the authenticated /api/download endpoint) and, while
+        # the turn is live, the base64 for the instant on-screen card.
+        self.images: List[Dict] = []
         self.speech: List[Dict] = []
         self.final: Optional[Dict] = None
         self.final_step: int = 0
@@ -484,6 +496,22 @@ class TurnLog:
             existing["pending"] = False
         return existing
 
+    # ===== images =====
+
+    def add_image(self, filename: str, path: str = "", width: Any = None,
+                  height: Any = None, at_ts: Optional[float] = None) -> Dict:
+        """One image the AI produced this turn (generated or fetched from the web).
+
+        The row stores the workspace-relative `path` ONLY - the pixels live in the file,
+        never in the DB. `path` is what the UI serves through the authenticated
+        /api/download endpoint, so the image survives a reload like every other fact."""
+        row = {"step_no": self.final_step or len(self.steps),
+               "filename": str(filename or ""), "path": str(path or ""),
+               "width": width, "height": height,
+               "at_ts": at_ts if at_ts is not None else time.time()}
+        self.images.append(row)
+        return row
+
     # ===== AI text =====
 
     def add_speech(self, step_no: int, text: str, kind: str = "answer") -> Optional[Dict]:
@@ -543,6 +571,8 @@ class TurnLog:
             # Question cards asked in this turn; the answer is
             # folded into the same row, so a reload shows question + answer together.
             "questions": self.questions,
+            # Images of this turn (path-based rows - the pixels stay in the files).
+            "images": self.images,
             "final": self.final or {"text": "", "stopped": False},
         }
         data["counts"] = counts_of(data)

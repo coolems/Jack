@@ -384,23 +384,72 @@ const CycleRows = {
         const body = document.createElement('div');
         body.className = 'cycle-speech-text';
         if (kind === 'thinking') body.textContent = d.text || '';
-        else if (typeof parseMarkdown === 'function') body.innerHTML = parseMarkdown(d.text || '', false);
+        else if (typeof parseMarkdown === 'function') {
+            body.innerHTML = parseMarkdown(d.text || '', false);
+            if (typeof mdImages === 'function') mdImages(body);
+        }
         else body.textContent = d.text || '';
         detail.appendChild(body);
     },
 
-    /** A generated image: filename on the line, thumb + setup line in the detail. */
+    /**
+     * A generated/fetched image: filename on the line, picture + meta in the detail.
+     * TWO sources (2026-12-12): the instant 'image_generated' frame carries base64;
+     * the durable 'cycle_image' row (and every DB rebuild) carries only the workspace-
+     * relative `file_path`, so the <img> is served through the authenticated
+     * /api/download endpoint with a short-lived media token - the same path message.js
+     * uses for user attachments. A missing/unauthorized file degrades to a file tag.
+     */
     image(el, d) {
         this._line(el, d, { kind: 'image', text: d.filename || 'generated image' });
         const detail = this._detail(el);
+        // AN IMAGE ROW IS BORN OPEN (fix 2026-12-14): .cycle-row-detail is display:none until
+        // data-open="1", so a picture the AI presented stayed invisible behind a click - the
+        // user saw the row line and no image at all. The whole point of this row IS the
+        // picture, so it shows immediately; clicking the line still closes it again.
+        el.dataset.open = '1';
         const img = document.createElement('img');
         img.className = 'cycle-image-thumb';
-        img.src = 'data:image/png;base64,' + d.image_base64;
         img.alt = d.filename || 'Generated image';
-        img.title = 'Click to open file';
-        if (d.file_path) {
-            img.dataset.filePath = d.file_path;
-            img.addEventListener('click', () => window.open(img.dataset.filePath));
+        const rel = String(d.file_path || '').replace(/^\/files\//, '');
+        // The error fallback tag reads this name instead of a generic 'image'.
+        img.dataset.name = d.filename || String(rel).split('/').pop() || 'image';
+        if (d.image_base64) {
+            img.src = 'data:image/png;base64,' + d.image_base64;
+            img.title = 'Click to open full size';
+            if (rel) {
+                // Same click contract as the path branch: mint a fresh media token instead of
+                // window.open() on a workspace-relative path (that URL does not exist in the
+                // browser and opened nothing).
+                img.dataset.path = rel;
+                img.addEventListener('click', () => {
+                    if (typeof openMessageImage === 'function') openMessageImage(img);
+                });
+            }
+        } else if (rel) {
+            img.dataset.path = rel;
+            img.title = 'Click to open full size';
+            img.addEventListener('click', () => {
+                if (typeof openMessageImage === 'function') openMessageImage(img);
+            });
+            img.addEventListener('error', () => messageImageError(img));
+            (async () => {
+                try {
+                    if (typeof window.getMediaToken !== 'function') throw new Error('no media token helper');
+                    const token = await window.getMediaToken(rel);
+                    const url = '/api/download?path=' + encodeURIComponent(rel)
+                        + '&inline=true&t=' + encodeURIComponent(token);
+                    // conversation_id keeps a per-chat workspace resolvable on the download
+                    // route (same rule message.js follows with withConv).
+                    img.src = (typeof withConv === 'function') ? withConv(url) : url;
+                } catch (e) {
+                    messageImageError(img);
+                }
+            })();
+        } else {
+            img.alt = d.filename || 'image';
+            messageImageError(img);
+            return;
         }
         detail.appendChild(img);
         const meta = document.createElement('div');

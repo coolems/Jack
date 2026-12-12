@@ -369,10 +369,17 @@ async def run_generation_turn(channel, channel_ws: ChannelWebSocket, *, db_path:
         # --- persist the assistant answer (the bus guarantees this even when nobody was looking) ---
         if final_response and not stop_event.is_set():
             try:
+                # (2026-12-12) Images the AI presented this turn (turn_log image rows) ride
+                # the answer row too, so a history reload renders them in the assistant
+                # bubble as well as inside the turn block.
+                _assistant_media = None
+                if cycle is not None:
+                    _assistant_media = [r["path"] for r in (cycle.log.images or []) if r.get("path")]
                 # The returned id links this turn's cycle-history row to the answer it
                 # describes (turn_log.message_id), so a reload can place the block exactly
                 # where the answer sits in the history.
-                answer_msg_id = save_assistant_message(db_path, conv_id, final_response)
+                answer_msg_id = save_assistant_message(db_path, conv_id, final_response,
+                                                       media_urls=_assistant_media)
                 channel._answer_persisted = True  # (2026-09-09 audit) answer is now in the DB
             except Exception as e:
                 logger.error(f"[CHATBUS] Failed to persist assistant message for conv={conv_id}: {e}")

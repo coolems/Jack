@@ -649,7 +649,10 @@ function handleWebSocketMessage(data, ownerConvId) {
         let lastMsg = chatContainer.lastElementChild;
         if (lastMsg && lastMsg.classList.contains('assistant') && lastMsg.dataset.streaming) {
             const contentDiv = lastMsg.querySelector('.content-text');
-            if (contentDiv) contentDiv.innerHTML = parseMarkdown(st.streamingBuffer, true);
+            if (contentDiv) {
+                contentDiv.innerHTML = parseMarkdown(st.streamingBuffer, true);
+                if (typeof mdImages === 'function') mdImages(contentDiv);
+            }
             const messageContent = lastMsg.querySelector('.message-content');
             if (messageContent) messageContent.setAttribute('data-raw-content', st.streamingBuffer);
             // The answer has started: reasoning is finished, so the panel settles (no pulse,
@@ -726,6 +729,15 @@ function handleWebSocketMessage(data, ownerConvId) {
     if (data.type === 'image_generated') {
         const block = _cycleTarget(convId, data);
         if (block) CycleBlock.addImage(block, data);
+        return;
+    }
+
+    // (2026-12-12) The DURABLE image row of a turn (cycle_recorder.image): carries the
+    // workspace-relative path, never base64. Painted as the image row of this block, so a
+    // reload rebuilds the same card from the persisted turn_log payload.
+    if (data.type === 'cycle_image') {
+        const block = _cycleTarget(convId, data);
+        if (block) CycleBlock.addImage(block, Object.assign({ image: data.image }, data));
         return;
     }
 

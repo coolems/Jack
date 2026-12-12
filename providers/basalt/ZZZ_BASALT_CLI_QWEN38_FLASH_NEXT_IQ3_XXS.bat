@@ -98,8 +98,22 @@ rem dynamic vision tower. Raise it if the desktop flickers, lower it if the
 rem engine plans fewer cells than MAX_CONTEXT.
 set "VRAM_RESERVE=512"
 rem RAM left free for the rest of the system. The engine holds the page-locked
-rem prompt buffers (largest chunk, hand-offs) above this.
+rem prompt buffers (largest chunk, hand-offs) above this, and its serve RAM guard
+rem stops a request whenever free RAM falls under it.
 set "RAM_RESERVE=8192"
+rem RAM copy of the experts (the tier beside the VRAM cache), in GiB. Left to
+rem auto the engine fills RAM down to its own floor, which measured 11.1 GiB of
+rem 49.7 GiB free - about 1 GiB above the RAM_RESERVE guard. The checkpoint pool
+rem (789 MiB page-locked), the parked conversations, the prewarm's page cache and
+rem the desktop then take that 1 GiB, and once free RAM sits under the guard the
+rem serve loop starts requests and stops them again ("RAM low ... request
+rem stopped; 0 generated (cancelled)") until RAM comes back: every caller gets
+rem an empty answer in ~0.2 s, for as long as the pressure lasts.
+rem An explicit budget keeps the headroom: 21 GiB of experts in RAM leaves ~15 GiB
+rem free at start instead of ~9 GiB. The experts that leave RAM are the cold ones,
+rem read from the pack on a swap like any other file miss. Tune it against the
+rem start log's "RAM x GiB free" line: keep that above RAM_RESERVE + 6144.
+set "RESIDENT_BUDGET_GIB=21"
 rem 8 = the engine's own default for this model (its MTP drafter).
 set "SPEC=8"
 rem Default temperature for requests that leave the field out (the pack's own
@@ -136,8 +150,10 @@ rem the machine has 64 GiB of RAM, so the primed pages compete with the experts
 rem the engine page-locks.
 set "PREWARM_AHEAD_MIB=768"
 rem The prewarm pauses while free RAM is under this, so it never pushes the
-rem engine's page-locked expert copy into the pagefile.
-set "PREWARM_MIN_FREE_MIB=4096"
+rem engine's page-locked expert copy into the pagefile, and never fills the page
+rem cache down into the RAM_RESERVE guard (4096 used to: the cache it primed in
+rem front of the load was the last few GiB the guard needed).
+set "PREWARM_MIN_FREE_MIB=12288"
 set "PREWARM_MAX_MINUTES=30"
 
 set "EXE=%ROOT%bin\basalt.exe"
@@ -199,6 +215,7 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo   "engine": {
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
 >> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
+>> "%CFG%" echo     "resident-budget-gib": %RESIDENT_BUDGET_GIB%,
 >> "%CFG%" echo     "spec": %SPEC%
 >> "%CFG%" echo   },
 >> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
@@ -239,7 +256,7 @@ echo   engine     v%ENGINEV%   %EXE%
 echo   pack       %PACK%   (%PACK_GIB% GiB)
 echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
 echo   kv %KV%   spec %SPEC%   vision %VISION%
-echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB
+echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB   experts in ram %RESIDENT_BUDGET_GIB% GiB
 if /i not "%PREWARM%"=="0" echo   prewarm    %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead of the engine, log cli\prewarm.log
 if /i "%PREWARM%"=="0" echo   prewarm    off
 echo   api key    %BASALT_API_KEY%
@@ -252,7 +269,7 @@ echo.
 
 if /i "%MODE%"=="check" (
     echo  [check] config written and validated - engine probe:
-    "%EXE%" --gpu-plan --model "%PACK%" --max-context %MAX_CONTEXT% --kv %KV% --ram-reserve-mib %RAM_RESERVE%
+    "%EXE%" --gpu-plan --model "%PACK%" --max-context %MAX_CONTEXT% --kv %KV% --ram-reserve-mib %RAM_RESERVE% --resident-budget-gib %RESIDENT_BUDGET_GIB%
     echo  [check] done - nothing started.
     exit /b 0
 )

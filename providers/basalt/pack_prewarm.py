@@ -111,12 +111,12 @@ def process_read_bytes(pid: int) -> int:
     return 0
 
 
-def engine_read_bytes(name: str) -> int | None:
-    """Cumulative bytes read by every process with this image name, None when none runs."""
+def engine_read_map(name: str) -> dict[int, int] | None:
+    """Bytes read so far by each process with this image name, keyed by pid; None when none runs."""
     pids = pids_by_name(name)
     if not pids:
         return None
-    return sum(process_read_bytes(pid) for pid in pids)
+    return {pid: process_read_bytes(pid) for pid in pids}
 
 
 def read_block(path: str, offset: int, length: int) -> int:
@@ -189,6 +189,7 @@ def prewarm(args: argparse.Namespace) -> int:
                args.min_free_mib, args.engine))
     pos = 0
     engine_bytes = 0
+    engine_base: dict[int, int] | None = None
     engine_seen_at: float | None = None
     engine_touch = time.time()
     report = 0.0
@@ -201,7 +202,7 @@ def prewarm(args: argparse.Namespace) -> int:
                 break
             if pos >= size:
                 break
-            seen = engine_read_bytes(args.engine)
+            seen = engine_read_map(args.engine)
             if seen is None:
                 if engine_seen_at is None:
                     if now - rec.started > args.grace_s:
@@ -212,8 +213,19 @@ def prewarm(args: argparse.Namespace) -> int:
                     break
             else:
                 engine_seen_at = engine_seen_at or now
-                if seen > engine_bytes:
-                    engine_bytes = seen
+                if engine_base is None:
+                    # A process's read counter is cumulative for its whole life, and this image
+                    # name also matches an engine another model left running (that one showed
+                    # 96 GiB here and froze the pacing at a negative lead). Pace on the growth
+                    # each process shows from its first sighting, never on the absolute value.
+                    engine_base = dict(seen)
+                    rec.say("prewarm engine counters: %d process(es), %d MiB read before the warm-up"
+                            % (len(seen), sum(seen.values()) // MiB))
+                grew = 0
+                for pid, total in seen.items():
+                    grew += max(0, total - engine_base.setdefault(pid, total))
+                if grew > engine_bytes:
+                    engine_bytes = grew
                     engine_touch = now
             lead = pos - engine_bytes
             if lead >= ahead:

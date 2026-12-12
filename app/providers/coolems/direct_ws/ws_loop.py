@@ -210,8 +210,12 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
 
             elif t == "health_check":
                 logger.info(f"[SERVER<-CLIENT] Health check via Direct WS from {peer}")
-                local = server_provider._get_local_provider()
-                ok, err = (await local.health_check(force=False))[:2]
+                # Fleet-aware availability only: server_provider.health_check() answers from
+                # the backend registry (llama nodes / Strata / DeepSeek / OpenAI) in dynamic
+                # mode and from the single local engine otherwise. The legacy per-node llama
+                # probe is NOT called here - a provider that is not up is a normal state, not
+                # an error, so this poll must not log or raise one.
+                ok, err, _names = await server_provider.health_check(force=False)
                 # (2026-10 fleet) The SERVER is healthy when ANY node serves traffic -
                 # the brain's local node being down must not report the whole fleet down.
                 from app.providers.llama.backend_registry import get_registry

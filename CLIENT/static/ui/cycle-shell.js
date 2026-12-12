@@ -584,6 +584,7 @@ const CycleShell = {
         if (markdown && typeof parseMarkdown === 'function') {
             el.classList.remove('live');
             el.innerHTML = parseMarkdown(el.dataset.raw, !!this._openOf(el));
+            if (typeof mdImages === 'function') mdImages(el);
         } else {
             el.classList.add('live');
             el.textContent = el.dataset.raw;
@@ -634,6 +635,7 @@ const CycleShell = {
             if (el._paintTimer) { clearTimeout(el._paintTimer); el._paintTimer = null; }
             el._lastPaint = now;
             el.innerHTML = parseMarkdown(visibleText(), true);
+            if (typeof mdImages === 'function') mdImages(el);
             return;
         }
         if (!el._paintTimer) {
@@ -641,6 +643,7 @@ const CycleShell = {
                 el._paintTimer = null;
                 el._lastPaint = Date.now();
                 el.innerHTML = parseMarkdown(visibleText(), true);
+                if (typeof mdImages === 'function') mdImages(el);
             }, this.LIVE_PAINT_MS - (now - el._lastPaint));
         }
     },
@@ -854,6 +857,13 @@ const CycleShell = {
         (p.consents || []).forEach(c => rows.push({ kind: 'consent', d: { step_no: c.step_no, kind: c.kind, decision: c.decision, payload: c.payload, at_ts: c.at_ts } }));
         (p.grants || []).forEach(g => rows.push({ kind: 'grant', d: { step_no: g.step_no, kind: g.kind, at_ts: g.at_ts } }));
         (p.feedback || []).forEach(f => rows.push({ kind: 'notice', d: { step_no: f.step_no, text: f.text, at_ts: f.at_ts } }));
+        // Images of this turn (2026-12-12): path-based rows - the picture is served from
+        // the workspace file through the authenticated download endpoint, so a reload
+        // shows the same image card the live turn showed.
+        (p.images || []).forEach(im => rows.push({ kind: 'image', d: {
+            step_no: im.step_no, filename: im.filename, file_path: im.path || '',
+            width: im.width, height: im.height, at_ts: im.at_ts,
+        } }));
         // Question cards of this turn, rebuilt from the persisted row so a reload shows
         // question + answer exactly as the live turn showed them.
         (p.questions || []).forEach(q => rows.push({ kind: 'question', d: {
@@ -881,6 +891,11 @@ const CycleShell = {
         // NO last-tool strip here (user rule 2026-11-08, revised): a rebuilt turn is a
         // SETTLED turn - its answer was already delivered, so the live strip must not come
         // back. The tool rows above carry the same information in the expanded body.
+        // A turn that PRESENTED an image opens itself (2026-12-14): the user asked to be
+        // shown a picture, so a reload must not hide it behind a click on the collapsed turn.
+        if ((p.images || []).length && !block.node.classList.contains('expanded')) {
+            CycleBlock.toggle(block);
+        }
         block.timerEl.textContent = _fmtSec(Number(p.elapsed_sec || 0));
         CycleBlock._renderSummary(block);
         // A rebuilt turn is SETTLED: each loop keeps ONLY its own last message (2026-11-09

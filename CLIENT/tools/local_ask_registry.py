@@ -22,7 +22,9 @@ LOCAL_TOOL_ROLES: Dict[str, frozenset] = {
 }
 
 #: name -> handler, the inventory this registry can dispatch.
-TOOL_HANDLERS: Dict[str, Any] = {TOOL_NAME: ask_user_question}
+TOOL_HANDLERS: Dict[str, Any] = {
+    TOOL_NAME: ask_user_question,
+}
 
 
 def is_local_tool(name: str) -> bool:

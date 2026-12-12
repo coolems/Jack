@@ -139,6 +139,7 @@ const CycleBlock = {
             questionCards: {},   // request_id -> mounted once (a replayed frame must not double-mount)
             toolNoOf: {},        // call_id -> 1-based tool number (one row per call)
             toolEls: {},         // call_id -> row element
+            imageRows: {},       // call_id -> image row element (instant + durable frame = ONE row)
             // ONE segment per REASONING STEP (user request 2026-11-08): step_no -> {thinkingEl,
             // answerEl}. Each step's answer is its own element, so answers of turn 5 and turn 6
             // stack one UNDER another instead of running together in one box. A steer is not a
@@ -477,19 +478,42 @@ const CycleBlock = {
         return el;
     },
 
+    /**
+     * One image of this turn. TWO frame shapes reach here:
+     *   'image_generated' (tool layer) - instant base64 card, may carry file_path;
+     *   'cycle_image' (recorder)       - the DURABLE row (d.image = {filename, path, ...}),
+     *                                    no base64: the row renders from the file path.
+     * A call_id seen twice is the same image (instant frame + durable frame) - the row is
+     * added once, the second frame only refreshes the thumbnail.
+     */
     addImage(block, d) {
-        this.addRow(block, 'image', d);
-        if (block.lastEl_) {
-            const img = document.createElement('img');
-            img.className = 'cycle-image-thumb';
-            img.src = 'data:image/png;base64,' + d.image_base64;
-            img.alt = d.filename || 'Generated image';
-            if (d.file_path) {
-                img.dataset.filePath = d.file_path;
-                img.addEventListener('click', () => window.open(img.dataset.filePath));
-            }
-            block.lastEl.appendChild(img);
+        if (!block) return null;
+        const img = d.image || {};
+        const filename = img.filename || d.filename || 'image';
+        const path = img.path || '';
+        const callId = d.call_id || '';
+        if (callId && block.imageRows && block.imageRows[callId]) {
+            return block.imageRows[callId];
         }
+        const el = this.addRow(block, 'image', {
+            step_no: img.step_no || d.step_no || block.counts.turns,
+            at_ts: img.at_ts || (Date.now() / 1000),
+            filename: filename,
+            image_base64: d.image_base64 || '',
+            file_path: path || d.file_path || '',
+            width: img.width || d.width,
+            height: img.height || d.height,
+            setup: d.setup, pipeline: d.pipeline, model_id: d.model_id, dtype: d.dtype,
+        }, true);   // an image is a fact of this turn even when its block already settled
+        if (callId) {
+            block.imageRows = block.imageRows || {};
+            block.imageRows[callId] = el;
+        }
+        // AN IMAGE OPENS ITS TURN (fix 2026-12-14): .cycle-body is display:none until the turn
+        // is expanded, so the picture stayed hidden inside a collapsed block. The user asked
+        // to be SHOWN something - the turn opens itself so the image is on screen.
+        if (el && block.node && !block.node.classList.contains('expanded')) this.toggle(block);
+        return el;
     },
 
     /** A consent card appeared: a pending row inside the block + the card in the live strip. */
