@@ -29,21 +29,18 @@ download or the generation.
 GPU-ADAPTIVE TIERING
 At every call the PC is probed first (nvidia-smi, stdlib only) and the model files +
 pipeline mode are chosen to fit the GPU, so one tool works from a 6 GB laptop card to a
-5090:
+5090. Every tier runs Qwen-Image (Apache 2.0); they differ only by quantization:
     high (>= 24 GB)   Qwen-Image in FP8 storage + cpu offload - the strongest open model in
-                      the lineup, ~50 FlowMatchEuler steps, true_cfg_scale 4.0. img2img uses
-                      the SEPARATE Qwen-Image-Edit repo (instruction-based).
-    mid  (12-23.9 GB) Z-Image-Turbo in FP8 storage (~9 guidance-free steps, ~17 GB peak
-                      resident; cpu offload auto-added below ~18 GB probed VRAM).
-    low  (< 12 GB)    bf16 SANA-Sprint 0.6B (~7.7 GB download) + cpu offload, peak ~4.3 GB.
-                      OPT-IN UPGRADE to the ~5 GB int8 build of that same model when one is
-                      configured: _SANA_INT8_06_MODEL_ID (a published HF repo) or
-                      _SANA_INT8_06_LOCAL_DIR (a folder built by scripts/quantize_sana_int8.py,
-                      no Hub needed). The worker dequantizes int8 to the SAME bf16 tensors at
-                      load, so VRAM and speed are unchanged; quality sits a notch below the
-                      mid tier - the deliberate trade for the small download. With no build
-                      configured the tier runs the bf16 repo, so nothing ever depends on an
-                      artifact that may not exist.
+                      the lineup, ~50 FlowMatchEuler steps, true_cfg_scale 4.0.
+    mid  (12-23.9 GB) Qwen-Image in Q4_K_S GGUF (~12.3 GB transformer) + cpu offload.
+    low  (< 12 GB)    Qwen-Image in Q3_K_S GGUF (~8.8 GB transformer) + cpu offload - the
+                      smallest Qwen footprint.
+GGUF tiers load the quantized transformer via QwenImageTransformer2DModel.from_single_file
++ GGUFQuantizationConfig and inject it into a pipeline built from the base repo (config_repo),
+so the text encoder / VAE / scheduler come from there.
+MULTI-IMAGE: every img2img call uses Qwen-Image-Edit-2511 (QwenImageEditPlusPipeline), which
+accepts a LIST of input images and reasons over all of them together - pass several paths in
+'reference_images' and the model understands each one.
 
 USER-DEFINED TIER OVERRIDE
 config/config.py IMAGE_GEN_TIER_OVERRIDE ('auto'|'high'|'mid'|'low', default 'low') pins
@@ -63,7 +60,7 @@ __tool_description__ = {
     "type": "function",
     "function": {
         "name": "generate_image",
-        "description": "Generate an image from a text prompt (diffusion pipeline). Saves PNG in .temp/images/ and returns the image data. width/height default to user settings (600x400), snapped and clamped to the GPU tier's pixel budget; oversized requests render clamped and upscale to exact size.",
+        "description": "Generate an image from a text prompt, optionally editing/combining ONE OR MORE reference images (Qwen-Image-Edit-2511 understands all inputs together). Saves PNG in .temp/images/ and returns the image data. width/height default to user settings (600x400), snapped and clamped to the GPU tier's pixel budget; oversized requests render clamped and upscale to exact size.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -93,13 +90,18 @@ __tool_description__ = {
                     "type": "string",
                     "description": "Output name without extension."
                 },
+                "reference_images": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "One or more reference image paths (inside working_root). The model receives and understands ALL of them together - use this to combine/edit multiple images."
+                },
                 "reference_image": {
                     "type": "string",
-                    "description": "Reference image path (inside working_root) for img2img."
+                    "description": "Single reference image path (back-compat; prefer reference_images for multiple)."
                 },
                 "strength": {
                     "type": "number",
-                    "description": "img2img strength 0.0-1.0.",
+                    "description": "img2img strength 0.0-1.0 (ignored by Qwen-Image-Edit, which is instruction-based).",
                     "default": 0.6
                 }
             },
@@ -130,8 +132,10 @@ logger = logging.getLogger("COOLEMS.Tools.Generate")
 WORKER_SOURCE = '''"""Image Generation Worker - runs in the self-unpacked tool venv subprocess.
 Reads a JSON task from stdin, generates an image and writes the PNG into working_root,
 printing a single JSON result line to stdout.
-GPU-ADAPTIVE LOADING (/ SANA-Sprint , Qwen): the task carries 'pipeline'
-('qwen_image'|'zimage'|'sana_sprint'), 'model_id', 'dtype' ('bf16'|'fp8'|'int8'), 'offload'
+QWEN-IMAGE WORKER: the task carries 'pipeline' ('qwen_image'), 'model_id',
+'dtype' ('bf16'|'fp8'|'gguf'), 'offload', plus 'config_repo'/'gguf_file' for GGUF tiers.
+Multi-image: 'reference_images' (list) is passed to QwenImageEditPlusPipeline, which
+receives and reasons over every input image together.
 """
 
 import sys
@@ -202,166 +206,75 @@ def _clamp_resolution(task, snap=32):
     return max(width, snap), max(height, snap)
 
 
-def _sana_steps():
-    """SANA-Sprint is sCM-distilled for EXACTLY 2 steps.
-
-    The SCM scheduler only supports its intermediate_timestep schedule at 2 steps
-    (any other count raises ValueError unless custom timesteps are supplied), and
-    the model's quality is tuned for that 2-step trajectory - so user-supplied
-    step counts are ignored for this pipeline.
-    """
-    return 2
-
-
-def _sana_guidance(task):
-    """Guidance scale for SANA-Sprint (guidance-distilled: it needs > 1).
-
-    The repo default is 4.5. A caller value of 0 / missing / <= 1 means 'use the
-    model default'; a larger explicit value is honored as-is.
-    """
-    try:
-        gs = float(task.get("guidance_scale") or 0.0)
-    except (TypeError, ValueError):
-        gs = 0.0
-    return gs if gs > 1.0 else 4.5
-
-
-def _int8_snapshot_dir(model_id):
-    """Directory holding the int8 build's scales sidecar, or None when unavailable.
-
-    model_id is either a LOCAL folder (an int8 build built by scripts/quantize_sana_int8.py)
-    or a Hub repo id - the host passes whichever it configured, so a local build needs no
-    download and no Hub access.
-    """
-    mid = str(model_id or "")
-    if mid and os.path.isdir(mid):
-        return mid
-    try:
-        from huggingface_hub import snapshot_download
-        return snapshot_download(mid, local_files_only=True)
-    except Exception:
-        try:
-            from huggingface_hub import hf_hub_download
-            p = hf_hub_download(repo_id=mid, filename="model_index.json")
-            return os.path.dirname(p)
-        except Exception:
-            return None
-
-
-def _dequantize_int8_linears(pipe, model_id):
-    """Dequantize an int8 SANA-Sprint build (low tier, /) to bf16 in memory.
-
-    Loading went through the normal bf16 path, so each Linear weight currently HOLDS ITS
-    exactly the tensors an int8-quantized model is supposed to produce (same VRAM/speed as
-    bf16), only the download was smaller. Returns dequantized count.
-    """
-    import os
-
-    import torch
-    from safetensors.torch import load_file
-
-    snap = _int8_snapshot_dir(model_id)
-    if not snap:
-        raise RuntimeError("cannot locate the int8 snapshot dir (scales sidecar)")
-    total = 0
-    for sub in ("text_encoder", "transformer"):
-        comp = getattr(pipe, sub, None)
-        if comp is None:
-            continue
-        spath = os.path.join(snap, sub, "scales.safetensors")
-        if not os.path.isfile(spath):
-            continue  # component has no sidecar (e.g. VAE) - nothing to dequantize
-        scales = load_file(spath, device="cpu")
-        scale_keys = {k[: -len(".scale")] for k in scales.keys() if k.endswith(".scale")}
-        done = 0
-        for cname, mod in list(comp.named_modules()):
-            key = (cname + ".weight") if cname else "weight"
-            if key not in scale_keys:
-                continue
-            w = getattr(mod, "weight", None)
-            if not isinstance(w, torch.nn.Parameter):
-                raise RuntimeError(f"int8 build: expected a weight parameter at {key}")
-            scale = scales[key + ".scale"]
-            with torch.no_grad():
-                mod.weight = torch.nn.Parameter(
-                    (w.to(torch.float32) * scale.unsqueeze(1)).to(torch.bfloat16),
-                    requires_grad=False)
-            done += 1
-        if done != len(scale_keys):
-            raise RuntimeError(f"int8 build: dequantized {done}/{len(scale_keys)} "
-                               f"Linear weights in {sub} - corrupt sidecar?")
-        total += done
-    if total == 0:
-        raise RuntimeError("int8 build produced no scales sidecar - nothing was dequantized")
-    return total
 def _load_pipeline(pipeline_cls, task):
-    """Load the tier-appropriate pipeline (model/dtype/offload come from the task).
+    """Load the tier-appropriate Qwen-Image pipeline (model/dtype/offload from the task).
 
-    Local-first: an already-cached snapshot loads with local_files_only=True in a couple of
-    seconds; only when the cache is missing/incomplete does it fall back to downloading
-    inside this worker's own subprocess budget, which per tier is generous enough for a
-    first-run ~10-30 GB download (client).
-
-    If that repo is unavailable (not published yet, or offline with no local cache) it
-    transparently falls back to the bf16 SANA-Sprint 0.6B so generation never breaks.
-    Returns (pipe, loaded_model_id, loaded_dtype) - the caller reports which files actually
-    ran.
+    dtype 'gguf' (low/mid tiers): the transformer is loaded from a GGUF quantized
+    checkpoint via QwenImageTransformer2DModel.from_single_file + GGUFQuantizationConfig,
+    then injected into the pipeline built from the base repo (config_repo) so the text
+    encoder / VAE / scheduler come from there. dtype 'fp8' (high tier): the transformer
+    stays in FP8 e4m3fn storage with bf16 compute via layerwise casting. dtype 'bf16':
+    plain load. Local-first: a cached snapshot loads without network.
+    Returns (pipe, loaded_model_id, loaded_dtype).
     """
     import torch
 
-    model_id = task.get("model_id") or "Tongyi-MAI/Z-Image-Turbo"
     dtype_name = str(task.get("dtype", "bf16")).lower()
     offload = bool(task.get("offload"))
-    loaded_model_id, loaded_dtype = model_id, dtype_name
+    config_repo = str(task.get("config_repo") or task.get("model_id") or "").strip()
+    loaded_model_id = task.get("model_id") or config_repo
+    loaded_dtype = dtype_name
 
-    if dtype_name == "int8":
+    if dtype_name == "gguf":
+        from huggingface_hub import hf_hub_download
+        from diffusers import GGUFQuantizationConfig, QwenImageTransformer2DModel
+
+        gguf_file = str(task.get("gguf_file") or "").strip()
+        if not gguf_file:
+            raise ValueError("gguf tier requires a 'gguf_file' in the task")
         try:
-            pipe = pipeline_cls.from_pretrained(model_id, torch_dtype=torch.bfloat16,
+            gguf_path = hf_hub_download(repo_id=task["model_id"], filename=gguf_file,
+                                        local_files_only=True)
+        except Exception:
+            gguf_path = hf_hub_download(repo_id=task["model_id"], filename=gguf_file)
+        transformer = QwenImageTransformer2DModel.from_single_file(
+            gguf_path,
+            quantization_config=GGUFQuantizationConfig(compute_dtype=torch.bfloat16),
+            config=config_repo,
+            subfolder="transformer",
+            torch_dtype=torch.bfloat16,
+        )
+        try:
+            pipe = pipeline_cls.from_pretrained(config_repo, transformer=transformer,
+                                                torch_dtype=torch.bfloat16,
                                                 local_files_only=True)
         except Exception:
-            try:
-                pipe = pipeline_cls.from_pretrained(model_id, torch_dtype=torch.bfloat16)
-            except Exception as e:
-                # Int8 build unavailable (unpublished / offline without cache): fall
-                # back to the bf16 SANA-Sprint 0.6B - same model class as this tier's int8 build (v9).
-                fb = "Efficient-Large-Model/Sana_Sprint_0.6B_1024px_diffusers"
-                import logging as _lg
-                _lg.getLogger("worker").warning(
-                    f"int8 SANA-Sprint unavailable ({str(e)[:160]}) - falling back to bf16")
-                try:
-                    pipe = pipeline_cls.from_pretrained(fb, torch_dtype=torch.bfloat16,
-                                                        local_files_only=True)
-                except Exception:
-                    pipe = pipeline_cls.from_pretrained(fb, torch_dtype=torch.bfloat16)
-                loaded_model_id, loaded_dtype = fb, "bf16"
-        if loaded_dtype == "int8":
-            _dequantize_int8_linears(pipe, model_id)
+            pipe = pipeline_cls.from_pretrained(config_repo, transformer=transformer,
+                                                torch_dtype=torch.bfloat16)
     else:
+        model_id = task.get("model_id") or config_repo
         try:
             pipe = pipeline_cls.from_pretrained(model_id, torch_dtype=torch.bfloat16,
                                                 local_files_only=True)
         except Exception:
             pipe = pipeline_cls.from_pretrained(model_id, torch_dtype=torch.bfloat16)
 
-    # fp8 tier (v21: Qwen high tier + Z-Image mid tier): keep the transformer in FP8
-    # e4m3fn STORAGE with bf16 compute via diffusers' layerwise casting (>= 0.40). The
-    # upcast happens per-layer on the fly - half the VRAM of a resident bf16, no
-    # Transformer Engine needed on any NVIDIA card. Precision-critical layers
-    # (norms/embeddings/projections) stay in the compute dtype by default, so quality is
-    # near-bf16. Loading starts from bf16 so F8_E4M3 checkpoint tensors are cast to a
-    # usable module dtype first; layerwise casting then shrinks storage back to fp8.
-    if dtype_name == "fp8":
-        try:
-            pipe.transformer.enable_layerwise_casting(
-                storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)
-        except Exception as e:
-            # Older diffusers without layerwise casting: degrade to plain bf16.
-            import logging as _lg
-            _lg.getLogger("worker").warning(f"layerwise fp8 unavailable ({e}); using bf16")
+        # fp8 tier (high): keep the transformer in FP8 e4m3fn STORAGE with bf16 compute
+        # via diffusers' layerwise casting (>= 0.40). The upcast happens per-layer on the
+        # fly - half the VRAM of a resident bf16, no Transformer Engine needed. Loading
+        # starts from bf16 so F8_E4M3 checkpoint tensors are cast to a usable module dtype
+        # first; layerwise casting then shrinks storage back to fp8.
+        if dtype_name == "fp8":
+            try:
+                pipe.transformer.enable_layerwise_casting(
+                    storage_dtype=torch.float8_e4m3fn, compute_dtype=torch.bfloat16)
+            except Exception as e:
+                import logging as _lg
+                _lg.getLogger("worker").warning(f"layerwise fp8 unavailable ({e}); using bf16")
 
     if offload and torch.cuda.is_available():
-        # Stream the big components (transformer / text encoder) from CPU RAM to the
-        # GPU one at a time - peak VRAM ~4-6 GB (0.6B/1.6B int8 builds) vs ~11 GB resident.
+        # Stream the big components (transformer / text encoder) from CPU RAM to the GPU
+        # one at a time - keeps peak VRAM low on smaller cards.
         pipe.enable_model_cpu_offload()
     else:
         pipe.to("cuda" if torch.cuda.is_available() else "cpu")
@@ -452,71 +365,58 @@ def _qwen_cfg_scale(task):
     return gs if gs > 1.0 else 4.0
 
 
+def _load_reference_images(task):
+    """Load the reference image(s) from the task into a list of PIL images.
+
+    Accepts BOTH shapes the host may send:
+      * 'reference_images': a LIST of paths (multi-image - the model receives and
+        understands every one of them), and/or
+      * 'reference_image':  a single path (back-compat).
+    Order is preserved. Returns a list (possibly empty for pure text2img).
+    """
+    from diffusers.utils import load_image
+
+    paths = []
+    refs = task.get("reference_images")
+    if isinstance(refs, (list, tuple)):
+        paths.extend(str(p) for p in refs if p)
+    single = task.get("reference_image")
+    if single:
+        paths.append(str(single))
+
+    images = []
+    for p in paths:
+        images.append(load_image(p))
+    return images
+
+
 def generate_text_to_image(task):
-    """Generate image from text prompt (pipeline chosen by the GPU tier)."""
-    pipeline_name = str(task.get("pipeline") or "zimage").lower()
+    """Generate image from a text prompt (Qwen-Image, tier-chosen quant)."""
+    pipeline_name = str(task.get("pipeline") or "qwen_image").lower()
+    if pipeline_name not in ("qwen_image", "qwen"):
+        raise ValueError(f"Unknown pipeline {pipeline_name!r} for text2img "
+                         f"(this worker supports qwen_image only)")
+
+    from diffusers import QwenImagePipeline
 
     prompt = task["prompt"]
-    # Tier-aware snap (2026-10-05, v21): Qwen-Image (high) and SANA-Sprint (low) require
-    # multiples of 32; Z-Image (mid) validates multiples of 16.
-    width, height = _clamp_resolution(task, snap=32 if pipeline_name in ("qwen_image", "sana_sprint") else 16)
+    # Qwen-Image requires multiples of 32.
+    width, height = _clamp_resolution(task, snap=32)
     task["_used_width"], task["_used_height"] = width, height
 
-    if pipeline_name == "qwen_image":
-        from diffusers import QwenImagePipeline
-
-        # v21 high tier: ~50 FlowMatchEuler steps is the model's tuned trajectory; an
-        # explicit caller step count (task carries one) always wins.
-        num_inference_steps = task.get("num_inference_steps") or 50
-        pipe, lm_id, ld_ty = _load_pipeline(QwenImagePipeline, task)
-        task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
-        image = pipe(
-            prompt=prompt,
-            negative_prompt="",
-            true_cfg_scale=_qwen_cfg_scale(task),
-            height=height,
-            width=width,
-            num_inference_steps=num_inference_steps,
-        ).images[0]
-
-    elif pipeline_name == "sana_sprint":
-        from diffusers import SanaSprintPipeline
-
-        # 2-step sCM-distilled model at native 1024px - the tier's max_pixels clamp
-        # keeps us inside its trained resolution range. v9: low tier may be OUR int8
-        # SANA-Sprint 0.6B build, dequantized to bf16 at load (see _load_pipeline).
-        pipe, lm_id, ld_ty = _load_pipeline(SanaSprintPipeline, task)
-        task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
-        image = pipe(
-            prompt=prompt,
-            height=height,
-            width=width,
-            num_inference_steps=_sana_steps(),
-            guidance_scale=_sana_guidance(task),
-        ).images[0]
-    elif pipeline_name in ("zimage", "z_image"):
-        from diffusers import ZImagePipeline
-
-        num_inference_steps = task.get("num_inference_steps", 9)
-        guidance_scale = task.get("guidance_scale", 0.0)
-
-        # Load the tier-appropriate model (HF cache inside <runtime_dir>/hf_cache).
-        pipe, lm_id, ld_ty = _load_pipeline(ZImagePipeline, task)
-        task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
-        image = pipe(
-            prompt=prompt,
-            height=height,
-            width=width,
-            num_inference_steps=num_inference_steps,
-            guidance_scale=guidance_scale,
-        ).images[0]
-    else:
-        # A manifest naming a pipeline this worker does not know must fail LOUDLY - the
-        # old catch-all silently rendered with Z-Image even when the tier asked for
-        # something else (2026-10-23: that is how the Qwen remap crashed with a FrozenDict
-        # error instead of a clear message).
-        raise ValueError(f"Unknown pipeline {pipeline_name!r} for text2img "
-                         f"(this worker supports qwen_image, sana_sprint, zimage)")
+    # ~50 FlowMatchEuler steps is the model's tuned trajectory; an explicit caller
+    # step count always wins.
+    num_inference_steps = task.get("num_inference_steps") or 50
+    pipe, lm_id, ld_ty = _load_pipeline(QwenImagePipeline, task)
+    task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
+    image = pipe(
+        prompt=prompt,
+        negative_prompt="",
+        true_cfg_scale=_qwen_cfg_scale(task),
+        height=height,
+        width=width,
+        num_inference_steps=num_inference_steps,
+    ).images[0]
 
     result = _save_and_encode(task, image)
     result["message"] = "Image generated successfully"
@@ -524,89 +424,59 @@ def generate_text_to_image(task):
 
 
 def _qwen_edit_task(task):
-    """A copy of the task re-pointed at the Edit repo (img2img high tier).
+    """A copy of the task re-pointed at the Edit repo (img2img / multi-image).
 
-    Qwen-Image-Edit is a SEPARATE repo/architecture from Qwen-Image, so the pipeline
-    must be loaded from `edit_model_id` while every other task field (dtype/offload/
-    max_pixels) stays as the tier configured it. Falling back to the built-in id keeps
-    a tier table that predates `edit_model_id` working instead of loading the base
-    model into QwenImageEditPipeline (which fails on a missing component).
+    Qwen-Image-Edit-2511 is a SEPARATE repo/architecture from Qwen-Image, so the
+    pipeline must be loaded from `edit_model_id` (or its GGUF sibling) while every
+    other task field (dtype/offload/max_pixels) stays as the tier configured it.
     """
     t = dict(task)
-    t["model_id"] = str(t.get("edit_model_id") or "").strip() or _QWEN_EDIT_MODEL_ID
+    edit_id = str(t.get("edit_model_id") or "").strip()
+    if edit_id:
+        t["model_id"] = edit_id
+        # GGUF tiers: point at the Edit repo's own GGUF file so the multi-image
+        # pipeline loads quantized weights too.
+        edit_gguf = str(t.get("edit_gguf_file") or "").strip()
+        if edit_gguf:
+            t["gguf_file"] = edit_gguf
     return t
 
 
 def generate_image_to_image(task):
-    """Generate image from reference image + prompt (pipeline chosen by the GPU tier)."""
-    import torch
-    from diffusers.utils import load_image
+    """Generate/transform from ONE OR MORE reference images + prompt.
 
-    pipeline_name = str(task.get("pipeline") or "zimage").lower()
+    Uses QwenImageEditPlusPipeline (Qwen-Image-Edit-2511), which accepts a LIST of
+    input images and reasons over all of them together - the multi-image capability.
+    There is NO strength parameter on this path (instruction-based editing), so
+    task['strength'] is intentionally ignored.
+    """
+    pipeline_name = str(task.get("pipeline") or "qwen_image").lower()
+    if pipeline_name not in ("qwen_image", "qwen"):
+        raise ValueError(f"Unknown pipeline {pipeline_name!r} for img2img "
+                         f"(this worker supports qwen_image only)")
+
+    from diffusers import QwenImageEditPlusPipeline
 
     prompt = task["prompt"]
-    reference_image_path = task["reference_image"]
-    # Tier-aware snap (2026-10-05, v21): Qwen-Image (high) and SANA-Sprint (low) require
-    # multiples of 32; Z-Image (mid) validates multiples of 16.
-    width, height = _clamp_resolution(task, snap=32 if pipeline_name in ("qwen_image", "sana_sprint") else 16)
+    width, height = _clamp_resolution(task, snap=32)
     task["_used_width"], task["_used_height"] = width, height
-    strength = task.get("strength", 0.6)
 
-    # Load reference image at the (clamped) target resolution.
-    init_image = load_image(reference_image_path).resize((width, height))
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    ref_images = _load_reference_images(task)
+    if not ref_images:
+        raise ValueError("img2img mode requires at least one reference image")
 
-    if pipeline_name == "qwen_image":
-        # v21 high tier img2img: the SEPARATE Edit repo - instruction-based editing.
-        # QwenImageEditPipeline has NO strength parameter (image + prompt only), so
-        # task["strength"] is intentionally ignored on this path.
-        from diffusers import QwenImageEditPipeline
-
-        num_inference_steps = task.get("num_inference_steps") or 50
-        pipe, lm_id, ld_ty = _load_pipeline(QwenImageEditPipeline, _qwen_edit_task(task))
-        task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
-        image = pipe(
-            image=init_image,
-            prompt=prompt,
-            negative_prompt="",
-            true_cfg_scale=_qwen_cfg_scale(task),
-            height=height,
-            width=width,
-            num_inference_steps=num_inference_steps,
-        ).images[0]
-
-    elif pipeline_name == "sana_sprint":
-        from diffusers import SanaSprintImg2ImgPipeline
-
-        pipe, lm_id, ld_ty = _load_pipeline(SanaSprintImg2ImgPipeline, task)
-        task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
-        image = pipe(
-            prompt=prompt,
-            image=init_image,
-            strength=strength,
-            num_inference_steps=_sana_steps(),
-            guidance_scale=_sana_guidance(task),
-            generator=torch.Generator(device).manual_seed(42),
-        ).images[0]
-    elif pipeline_name in ("zimage", "z_image"):
-        from diffusers import ZImageImg2ImgPipeline
-
-        num_inference_steps = task.get("num_inference_steps", 9)
-        guidance_scale = task.get("guidance_scale", 0.0)
-
-        pipe, lm_id, ld_ty = _load_pipeline(ZImageImg2ImgPipeline, task)
-        task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
-        image = pipe(
-            prompt=prompt,
-            image=init_image,
-            strength=strength,
-            num_inference_steps=num_inference_steps,
-            guidance_scale=guidance_scale,
-            generator=torch.Generator(device).manual_seed(42),
-        ).images[0]
-    else:
-        raise ValueError(f"Unknown pipeline {pipeline_name!r} for img2img "
-                         f"(this worker supports qwen_image, sana_sprint, zimage)")
+    num_inference_steps = task.get("num_inference_steps") or 50
+    pipe, lm_id, ld_ty = _load_pipeline(QwenImageEditPlusPipeline, _qwen_edit_task(task))
+    task["_loaded_model_id"], task["_loaded_dtype"] = lm_id, ld_ty
+    image = pipe(
+        image=ref_images,
+        prompt=prompt,
+        negative_prompt="",
+        true_cfg_scale=_qwen_cfg_scale(task),
+        height=height,
+        width=width,
+        num_inference_steps=num_inference_steps,
+    ).images[0]
 
     result = _save_and_encode(task, image)
     result["message"] = "Image transformed successfully"
@@ -635,14 +505,10 @@ def main():
 
         # Report the tier choice so logs show which pipeline ran.
         if isinstance(result, dict):
-            result["pipeline"] = task.get("pipeline") or "zimage"
-            # v8: report what ACTUALLY loaded (the int8 build, or the bf16 fallback).
+            result["pipeline"] = task.get("pipeline") or "qwen_image"
+            # Report what ACTUALLY loaded (the quant the tier selected).
             result["model_id"] = task.get("_loaded_model_id") or task.get("model_id")
             result["dtype"] = task.get("_loaded_dtype") or task.get("dtype")
-            if str(result.get("dtype")) == "int8":
-                result["model_loaded"] = "int8"
-            elif str(task.get("pipeline")) == "sana_sprint":
-                result["model_loaded"] = "bf16"
             result["offload"] = bool(task.get("offload"))
 
         # Output result as JSON to stdout.
@@ -667,9 +533,9 @@ if __name__ == "__main__":
 
 _DEFAULT_MANIFEST = {
         "name": "generate_image",
-        "version": 25,  # mirrors tools/generate_tool/tool_manifest.json - only used when a legacy SERVER ships no TOOL_MANIFEST at all
+        "version": 26,  # mirrors tools/generate_tool/tool_manifest.json - only used when a legacy SERVER ships no TOOL_MANIFEST at all
         "runtime_name": "generate_tool",
-        "requirements": ["torch==2.9.1+cu128", "diffusers>=0.40", "transformers", "accelerate>=0.17.0"],
+        "requirements": ["torch==2.9.1+cu128", "diffusers>=0.40", "transformers", "accelerate>=0.17.0", "gguf"],
         "extra_index_urls": ["https://download.pytorch.org/whl/cu128"],
     }
 
@@ -681,80 +547,27 @@ _WORKER_FILENAME = "image_worker.py"
 # table below picks which one each machine downloads and loads.
 # ---------------------------------------------------------------------------
 
-#: v21 high-tier model - Qwen/Qwen-Image (20B MMDiT + Qwen2.5-VL-7B encoder), the strongest
-#: open image model in the lineup. Runs FP8-stored with cpu offload on >= 24 GB cards;
-#: img2img uses the separate Edit repo below via QwenImageEditPipeline (instruction-based).
+#: High-tier text2img model - Qwen/Qwen-Image (20B MMDiT + Qwen2.5-VL-7B encoder), the
+#: strongest open image model in the lineup. Runs FP8-stored with cpu offload on >= 24 GB
+#: cards; also the config source for the GGUF tiers (text encoder / VAE / scheduler).
 _QWEN_MODEL_ID = "Qwen/Qwen-Image"
 
-#: v21 high-tier img2img model - instruction-based editing, NO strength parameter.
-_QWEN_EDIT_MODEL_ID = "Qwen/Qwen-Image-Edit"
+#: Multi-image edit model - Qwen-Image-Edit-2511 (QwenImageEditPlusPipeline). Accepts a
+#: LIST of input images and reasons over all of them together (character / multi-person
+#: consistency). Used for every img2img / multi-image call on every tier.
+_QWEN_EDIT_MODEL_ID = "Qwen/Qwen-Image-Edit-2511"
 
-#: Mid-tier model (v21) - Z-Image-Turbo in FP8 storage (~9 guidance-free steps). Pre-v21 it
-#: was the high tier's bf16 resident line; v7 kept SANA-Sprint for mid only until then.
-_MODEL_ID = "Tongyi-MAI/Z-Image-Turbo"
+#: GGUF quantized checkpoints (Apache 2.0, unsloth Dynamic 2.0). The low tier uses Q3_K_S
+#: (~8.8 GB) and the mid tier Q4_K_S (~12.3 GB); the high tier uses the fp8 diffusers repo
+#: above instead. Each tier downloads ONLY its own file via hf_hub_download(filename=...).
+_QWEN_GGUF_REPO = "unsloth/Qwen-Image-GGUF"
+_QWEN_GGUF_LOW_FILE = "qwen-image-Q3_K_S.gguf"
+_QWEN_GGUF_MID_FILE = "qwen-image-Q4_K_S.gguf"
 
-#: v7 mid/low-tier model - NVIDIA SANA-Sprint 1.6B, sCM-distilled to EXACTLY 2 steps
-#: at native 1024px (~9.7 GB download; ~11 GB peak resident, ~5.3 GB offloaded).
-_SANA_MODEL_ID = "Efficient-Large-Model/Sana_Sprint_1.6B_1024px_diffusers"
-
-
-#: v8 int8 build of SANA-Sprint 1.6B (built with scripts/quantize_sana_int8.py --size 1.6
-#: from the Apache-2.0 bf16 repo above; ~6 GB). Superseded by the 0.6B build below and never
-#: selected by any tier - set it ONLY on a machine that already cached that repo, so
-#: _migrate_legacy_model_cache keeps the existing cache. Empty = no such build deployed.
-_SANA_INT8_16_MODEL_ID = ""
-
-#: Optional int8 LOW-TIER build of SANA-Sprint 0.6B (scripts/quantize_sana_int8.py --size
-#: 0.6, from the Apache-2.0 bf16 repo below). Every nn.Linear weight is stored as true int8
-#: + a per-channel scale sidecar: ~5 GB instead of ~7.7 GB bf16 (Gemma encoder int8 ~3.2 GB
-#: + 0.6B transformer int8 ~0.6 GB + VAE bf16 1.25 GB, the hard floor). Generation runs on
-#: exactly the same bf16 tensors - the worker dequantizes at load (see _dequantize_int8_linears
-#: in WORKER_SOURCE) - so VRAM and speed are unchanged; quality sits a notch below the 1.6B
-#: mid tier, the deliberate trade for the small download.
-#: EMPTY = NOT CONFIGURED: the low tier runs the bf16 0.6B below (~7.7 GB). An empty field is
-#: the ONLY representation of "no int8 build here" - the tier table always names a real repo,
-#: so there is no placeholder id to keep in sync or to accidentally download.
-#: Set to a published HF repo id ('owner/name') to move the low tier onto the int8 build.
-_SANA_INT8_06_MODEL_ID = ""
-
-#: Same int8 build addressed as a LOCAL folder instead of a Hub repo - the path
-#: scripts/quantize_sana_int8.py printed (default: <CLIENT>/tools/runtimes/generate_tool/
-#: hf_cache/sana_sprint_0.6b_int8). Works offline with no publish step, on the machine that
-#: built it. Takes priority over _SANA_INT8_06_MODEL_ID when both are set and the folder is
-#: complete. EMPTY = not configured.
-_SANA_INT8_06_LOCAL_DIR = ""
-
-#: v7 low-tier model - NVIDIA's bf16 SANA-Sprint 0.6B: ~7.7 GB download, same
-#: pipeline/speed as the mid tier. The low tier's DEFAULT model (see TIER_MODELS).
-_SANA_06_MODEL_ID = "Efficient-Large-Model/Sana_Sprint_0.6B_1024px_diffusers"
-
-
-def _int8_build_configured() -> str:
-    """The configured int8 low-tier build as a loadable id, or '' when there is none.
-
-    Priority: a complete LOCAL folder (_SANA_INT8_06_LOCAL_DIR) wins over a published Hub
-    id (_SANA_INT8_06_MODEL_ID), so a build made on this machine is used without any
-    download. A local dir must look like the quantizer's output - model_index.json plus a
-    scales.safetensors sidecar in text_encoder/ or transformer/ - so a half-built or wrong
-    folder is reported as 'not configured' instead of failing at load time. An empty field
-    means 'no int8 build': the low tier keeps the bf16 repo.
-    """
-    local = str(_SANA_INT8_06_LOCAL_DIR or "").strip()
-    if local and os.path.isdir(local):
-        if not os.path.isfile(os.path.join(local, "model_index.json")):
-            logger.warning(f"  int8 local build {_SANA_INT8_06_LOCAL_DIR!r} has no "
-                           f"model_index.json - ignoring it")
-            return ""
-        has_scales = any(
-            os.path.isfile(os.path.join(local, sub, "scales.safetensors"))
-            for sub in ("text_encoder", "transformer"))
-        if not has_scales:
-            logger.warning(f"  int8 local build {_SANA_INT8_06_LOCAL_DIR!r} has no "
-                           f"scales.safetensors sidecar - ignoring it")
-            return ""
-        return local
-    mid = str(_SANA_INT8_06_MODEL_ID or "").strip()
-    return mid if "/" in mid else ""
+#: GGUF quantized EDIT checkpoints (same repo family, QwenImageEditPlusPipeline weights).
+_QWEN_EDIT_GGUF_REPO = "unsloth/Qwen-Image-Edit-2511-GGUF"
+_QWEN_EDIT_GGUF_LOW_FILE = "qwen-image-edit-2511-Q3_K_S.gguf"
+_QWEN_EDIT_GGUF_MID_FILE = "qwen-image-edit-2511-Q4_K_S.gguf"
 
 
 # ---------------------------------------------------------------------------
@@ -764,29 +577,19 @@ def _int8_build_configured() -> str:
 # ---------------------------------------------------------------------------
 
 #: Every repo this tool may cache - _migrate_legacy_model_cache must never move away
-#: a cache that already holds ANY of these (e.g. an FP8 or SANA variant). Optional int8
-#: builds join through _known_model_ids() only when configured, so no cache path is ever
-#: built from an empty id.
+#: a cache that already holds ANY of these (the Qwen base, the Edit-2511 repo, and the
+#: two GGUF repos).
 KNOWN_MODEL_IDS = [
         _QWEN_MODEL_ID,
         _QWEN_EDIT_MODEL_ID,
-        "Tongyi-MAI/Z-Image-Turbo",
-        "ykarout/Z-Image-Turbo-FP8-Full",
-        _SANA_MODEL_ID,
-        _SANA_06_MODEL_ID,
+        _QWEN_GGUF_REPO,
+        _QWEN_EDIT_GGUF_REPO,
     ]
 
 
 def _known_model_ids() -> list:
-    """Cache ids to protect: the fixed list plus any CONFIGURED int8 build id.
-
-    Evaluated at call time, so an int8 id set later (or by a per-machine edit) is respected
-    without re-importing. A local-folder build is not a repo id and never appears here -
-    nothing lives in the HF cache for it.
-    """
-    return KNOWN_MODEL_IDS + [
-        m for m in (_SANA_INT8_16_MODEL_ID, _SANA_INT8_06_MODEL_ID) if str(m).strip()
-    ]
+    """Cache ids to protect from legacy-cache migration."""
+    return list(KNOWN_MODEL_IDS)
 
 # Tier -> pipeline choice. VRAM thresholds follow MEASURED peak usage (2026-09-13):
 #   * Z-Image bf16 resident peaks ~23 GB  -> only for >= 24 GB cards (5090/A6000).
@@ -797,40 +600,41 @@ def _known_model_ids() -> list:
 #     keeps activations small (laptop 4070 8GB, laptop 3060 6GB).
 TIER_MODELS = {
     "high": {
-        # >= 24 GB (v21): Qwen/Qwen-Image FP8 storage + cpu offload - the strongest open
-        # model in the lineup; img2img via the separate Edit repo (edit_model_id).
+        # >= 24 GB: Qwen/Qwen-Image FP8 storage + cpu offload - the strongest open model
+        # in the lineup; multi-image via the separate Edit-2511 repo (edit_model_id).
         "model_id": _QWEN_MODEL_ID,
         "edit_model_id": _QWEN_EDIT_MODEL_ID,
         "dtype": "fp8",
         "offload": True,
-        # v25 (user request): Qwen-Image cannot go above ~1760x992 natively - the budget is
-        # pinned to that ceiling so generations stay inside the model's trained range;
-        # anything above it is still LANCZOS-upscaled by _maybe_upscale.
         "max_pixels": 1760 * 992,   # = 1,745,920 px (Qwen-Image native ceiling)
         "pipeline": "qwen_image",
     },
     "mid": {
-        # 12-23.9 GB (v21): Z-Image-Turbo in FP8 storage - ~9 guidance-free steps; fp8 halves
-        # transformer storage (~17 GB peak resident). On probed VRAM below ~18 GB the caller
-        # adds cpu offload so 12/16 GB cards run it without OOM.
-        "model_id": _MODEL_ID,
-        "dtype": "fp8",
-        "offload": False,
+        # 12-23.9 GB: Qwen-Image in Q4_K_S GGUF (~12.3 GB transformer) + cpu offload.
+        # The GGUF transformer is loaded via from_single_file and injected into a pipeline
+        # built from the base repo (config_repo); multi-image uses the Edit-2511 GGUF.
+        "model_id": _QWEN_GGUF_REPO,
+        "gguf_file": _QWEN_GGUF_MID_FILE,
+        "config_repo": _QWEN_MODEL_ID,
+        "edit_model_id": _QWEN_EDIT_GGUF_REPO,
+        "edit_gguf_file": _QWEN_EDIT_GGUF_MID_FILE,
+        "dtype": "gguf",
+        "offload": True,
         "max_pixels": 1024 * 1024,
-        "pipeline": "zimage",
+        "pipeline": "qwen_image",
     },
     "low": {
-        # < 12 GB (v25): bf16 SANA-Sprint 0.6B (~7.7 GB) + cpu offload, peak ~4.3 GB.
-        # This table ALWAYS names a repo that exists. The ~5 GB int8 build of the same
-        # model is an opt-in upgrade: when _int8_build_configured() returns a local folder
-        # or a published repo id, generate_image() swaps model_id/dtype here - the worker
-        # dequantizes to the SAME bf16 tensors, so VRAM and speed are unchanged and quality
-        # is a notch below the 1.6B mid tier (the trade for the smaller download).
-        "model_id": _SANA_06_MODEL_ID,
-        "dtype": "bf16",
+        # < 12 GB: Qwen-Image in Q3_K_S GGUF (~8.8 GB transformer) + cpu offload - the
+        # smallest Qwen footprint. Same load path as mid; multi-image uses the Edit GGUF.
+        "model_id": _QWEN_GGUF_REPO,
+        "gguf_file": _QWEN_GGUF_LOW_FILE,
+        "config_repo": _QWEN_MODEL_ID,
+        "edit_model_id": _QWEN_EDIT_GGUF_REPO,
+        "edit_gguf_file": _QWEN_EDIT_GGUF_LOW_FILE,
+        "dtype": "gguf",
         "offload": True,
         "max_pixels": 768 * 512,
-        "pipeline": "sana_sprint",
+        "pipeline": "qwen_image",
     },
 }
 
@@ -899,9 +703,9 @@ def _classify_tier(gpu_info: dict) -> str:
 #: Used only as the SAFETY NET for IMAGE_GEN_TIER_OVERRIDE: if the user pins a tier their
 #: GPU cannot afford, generate_image keeps the auto-classified tier instead of crashing.
 TIER_MIN_VRAM_MIB = {
-    "high": 24 * 1024,   # v21 Qwen/Qwen-Image fp8 + cpu offload (20B MMDiT + 7B encoder)
-    "mid": 12 * 1024,    # v21 Z-Image-Turbo fp8 resident peaks ~17 GB; offloaded below ~18 GB
-    "low": 0,            # SANA-Sprint offloaded - fits any card (peak ~4.3-5.3 GB)
+    "high": 24 * 1024,   # Qwen/Qwen-Image fp8 + cpu offload (20B MMDiT + 7B encoder)
+    "mid": 12 * 1024,    # Qwen-Image Q4_K_S GGUF + cpu offload
+    "low": 0,            # Qwen-Image Q3_K_S GGUF + cpu offload - fits any card
 }
 
 
@@ -1479,11 +1283,7 @@ def _model_prep_script(model_ids=None) -> str:
 
             "models = " + repr(ids) + "\n"
 
-            # The FP8 repo ships an alternate e5m2 transformer nobody loads - skip it so a
-
-            # client that still uses the v6 table downloads ~14 GB instead of ~20 GB.
-
-            "ignore = {'ykarout/Z-Image-Turbo-FP8-Full': ['transformer/diffusion_pytorch_model_e5m2.safetensors']}\n"
+            "ignore = {}\n"
 
             # Manifest pre-fetch (v12): the true file list + sizes BEFORE the download starts,
 
@@ -2192,16 +1992,13 @@ def _ensure_model_cached(rt: dict, model_ids=None) -> bool:
     """
     ids = ([str(m) for m in model_ids if str(m)] if isinstance(model_ids, (list, tuple))
            else [str(model_ids)] if model_ids else None)
-    # A LOCAL int8 build is already on disk - snapshot_download would try to fetch a repo
-    # named like that path. Skip it (the worker loads the folder directly); other ids in the
-    # list (e.g. a tier's second repo) still get their normal pre-flight.
     if ids:
         ids = [m for m in ids if not os.path.isdir(m)]
         if not ids:
             logger.info("  Model pre-flight skipped: the configured model is a local folder")
             return True
     _migrate_legacy_model_cache(rt)
-    cmd = [rt["python_exe"], "-c", _model_prep_script(ids or [_MODEL_ID])]
+    cmd = [rt["python_exe"], "-c", _model_prep_script(ids or [_QWEN_MODEL_ID])]
 
     progress = _setup_progress(rt)
     # current_file starts as an explicit None - the manifest branch returns early
@@ -2409,20 +2206,20 @@ def generate_image(
     num_inference_steps: int = 9,
     guidance_scale: float = 0.0,
     output_filename: str = "generated_image",
+    reference_images: list = None,
     reference_image: str = None,
     strength: float = 0.6
 ) -> dict:
     """Generate an image via the GPU-adaptive pipeline (subprocess in the tool venv).
 
     PROBES THE CLIENT'S NVIDIA GPU FIRST and picks tier-appropriate model files plus
-    pipeline mode, so any card from a 6 GB laptop 3060 to a 5090 runs comfortably:
-      high  (>= 24 GB)   Qwen-Image in FP8 + cpu offload; img2img through the separate
-                         Qwen-Image-Edit repo (instruction-based, no strength).
-      mid   (12-23.9 GB) Z-Image-Turbo in FP8 (~9 guidance-free steps, ~17 GB resident;
-                         cpu offload auto-added below ~18 GB probed VRAM).
-      low   (< 12 GB)    bf16 SANA-Sprint 0.6B + cpu offload, resolution-clamped; the ~5 GB
-                         int8 build of that model when one is configured (dequantized to the
-                         same bf16 tensors at load).
+    pipeline mode, so any card from a 6 GB laptop 3060 to a 5090 runs comfortably.
+    Every tier runs Qwen-Image (Apache 2.0), differing only by quantization:
+      high  (>= 24 GB)   Qwen-Image in FP8 + cpu offload.
+      mid   (12-23.9 GB) Qwen-Image in Q4_K_S GGUF + cpu offload.
+      low   (< 12 GB)    Qwen-Image in Q3_K_S GGUF + cpu offload (smallest footprint).
+    Multi-image: pass several paths in reference_images - Qwen-Image-Edit-2511 receives
+    and reasons over ALL of them together.
 
     width/height omitted -> the user's Settings > Runtime values, read LIVE from the
     CLIENT settings.json (default 600x400); an explicit caller value always wins. The
@@ -2497,38 +2294,12 @@ def generate_image(
         # any value other than the schema default of 9.
         if str(cfg.get("pipeline") or "") == "qwen_image" and int(num_inference_steps) == 9:
             num_inference_steps = 50
-        # v25 opt-in int8 low tier: swap the bf16 0.6B for OUR int8 build ONLY when one is
-        # configured (a complete local folder or a published repo id). Unconfigured -> the
-        # tier stays on the bf16 repo named in the table, so no generation ever depends on
-        # an artifact that may not exist.
-        int8_id = _int8_build_configured()
-        if int8_id and str(cfg.get("pipeline") or "") == "sana_sprint":
-            cfg = dict(cfg)
-            cfg["model_id"] = int8_id
-            cfg["dtype"] = "int8"
-            logger.info(f"  Low tier int8 build: {int8_id} (~5 GB, dequantized to bf16 at load)")
-        elif str(cfg.get("dtype")) == "int8":
-            # A manifest still asking for int8 with no build configured: keep bf16 so the
-            # call cannot fail on a repo/dir that is not there.
-            logger.warning(f"  Tier '{tier}' asks for dtype int8 but no int8 build is "
-                           f"configured (_SANA_INT8_06_MODEL_ID / _SANA_INT8_06_LOCAL_DIR) - "
-                           f"running bf16 {cfg.get('model_id')}")
-            cfg = dict(cfg)
-            cfg["dtype"] = "bf16"
-
-        # v21 mid tier: Z-Image-Turbo FP8 resident peaks ~17 GB - probed VRAM below ~18 GB
-        # gets cpu offload added so 12/16 GB cards run it without OOM (manifest promise).
-        if str(cfg.get("pipeline") or "") == "zimage" and gpu_info \
-                and int(gpu_info.get("vram_mib") or 0) < 18 * 1024:
-            cfg = dict(cfg)
-            cfg["offload"] = True
-            logger.info(f"  Mid tier on {gpu_info['name']} (< 18 GB VRAM): cpu offload added")
         if gpu_info:
             logger.info(f"  GPU probe: {gpu_info['name']} | "
                         f"{gpu_info.get('vram_mib', 0)} MiB VRAM | sm_{gpu_info.get('compute_cap', '?')}")
         else:
             logger.warning("  GPU probe found no NVIDIA GPU - using the legacy bf16 path")
-        logger.info(f"  Tier '{tier}': pipeline={cfg.get('pipeline', 'zimage')} "
+        logger.info(f"  Tier '{tier}': pipeline={cfg.get('pipeline', 'qwen_image')} "
                     f"model={cfg['model_id']} dtype={cfg['dtype']} "
                     f"offload={bool(cfg.get('offload'))} max_pixels={cfg.get('max_pixels')}")
         # v24: flag oversized requests now - the worker generates at the tier budget and
@@ -2577,18 +2348,26 @@ def generate_image(
                 "message": f"Tool runtime setup failed: {e}"
             }
 
-        # Prepare the tier's model cache with its OWN budget BEFORE generation (2026-09-12).
+        # Prepare the tier's model cache with its OWN budget BEFORE generation.
         # First run on a fresh machine downloads the tier's repos into <runtime_dir>/hf_cache
-        # - ~80 GB for the high tier (Qwen/Qwen-Image + Qwen/Qwen-Image-Edit, bf16 weights
-        # stored as fp8 at load), ~17 GB for mid (Z-Image fp8), ~7.7 GB for low (SANA bf16).
-        # Later runs are a couple of seconds. Non-fatal: the worker has its own per-tier
-        # download budget as a net.
+        # - high tier: Qwen/Qwen-Image + Qwen-Image-Edit-2511 (bf16 weights, fp8 at load);
+        # mid/low tiers: the base repo (config) + the tier's GGUF transformer file + the
+        # Edit-2511 GGUF file for multi-image. Later runs are a couple of seconds.
+        # Non-fatal: the worker has its own per-tier download budget as a net.
         try:
-            # High tier needs TWO repos (base + img2img Edit) - pass them as a list so ONE
-            # prep-script run downloads both sequentially with one shared progress state.
-            model_ids = [cfg["model_id"]]
+            # Every tier needs the base config repo + the tier's model repo + the Edit repo
+            # for multi-image. Pass them as a list so ONE prep-script run downloads them all
+            # sequentially with one shared progress state. For GGUF tiers the base repo
+            # (config_repo) supplies the text encoder / VAE / scheduler; the GGUF repo holds
+            # the quantized transformer file (downloaded by filename in the worker).
+            model_ids = []
+            config_repo = cfg.get("config_repo")
+            if isinstance(config_repo, str) and config_repo.strip():
+                model_ids.append(config_repo)
+            if cfg["model_id"] not in model_ids:
+                model_ids.append(cfg["model_id"])
             edit_id = cfg.get("edit_model_id")
-            if isinstance(edit_id, str) and edit_id.strip() and edit_id != cfg["model_id"]:
+            if isinstance(edit_id, str) and edit_id.strip() and edit_id not in model_ids:
                 model_ids.append(edit_id)
             _ensure_model_cached(rt, model_ids)
         except Exception as e:
@@ -2605,40 +2384,50 @@ def generate_image(
             "guidance_scale": guidance_scale,
             "output_filename": output_filename,
             "working_root": effective_working,
-            # GPU tier choice (2026-09-12 / v7 2026-09-13): which pipeline + files to load and how.
-            "pipeline": cfg.get("pipeline", "zimage"),
+            # GPU tier choice: which pipeline + files to load and how.
+            "pipeline": cfg.get("pipeline", "qwen_image"),
             "model_id": cfg["model_id"],
-            # v21 high tier img2img: separate instruction-based Edit repo.
+            # GGUF tiers: the quantized transformer file + the base repo that supplies the
+            # text encoder / VAE / scheduler config.
+            "gguf_file": cfg.get("gguf_file"),
+            "config_repo": cfg.get("config_repo"),
+            # Multi-image edit repo (Qwen-Image-Edit-2511) + its GGUF sibling for gguf tiers.
             "edit_model_id": cfg.get("edit_model_id"),
+            "edit_gguf_file": cfg.get("edit_gguf_file"),
             "dtype": cfg.get("dtype", "bf16"),
             "offload": bool(cfg.get("offload")),
             "max_pixels": cfg.get("max_pixels"),
         }
 
-        # Determine mode - SECURE: validate reference_image inside working_root before use.
+        # Determine mode - SECURE: validate every reference image inside working_root.
+        # reference_images (list) is the multi-image path; reference_image (single) is
+        # back-compat. Both are accepted; order is preserved.
+        ref_paths = []
+        if isinstance(reference_images, (list, tuple)):
+            ref_paths.extend(str(p) for p in reference_images if p)
         if reference_image:
-            # SCRATCH FALLBACK (2026-11-09): a bare image name is usually one we generated
-            # or captured, which now lives in .temp/images or .temp/screenshots.
+            ref_paths.append(str(reference_image))
+
+        validated_refs = []
+        for rp in ref_paths:
             try:
-                validated_ref = validate_file_access(
-                    reference_image,
-                    effective_working,
-                    label="Reference image"
-                )
+                validated = validate_file_access(rp, effective_working, label="Reference image")
             except (ValueError, FileNotFoundError) as e:
-                validated_ref = locate_scratch_image(reference_image, effective_working)
-                if validated_ref:
-                    logger.info(f"  Reference image found in the scratch folder: {validated_ref}")
+                validated = locate_scratch_image(rp, effective_working)
+                if validated:
+                    logger.info(f"  Reference image found in the scratch folder: {validated}")
                 else:
                     logger.warning(f"  Reference image rejected by path guard: {e}")
-            if not validated_ref or not is_image_file(validated_ref):
-                logger.warning(f"  Reference path is not a valid image: {validated_ref}")
-                mode = "text2img"
+            if validated and is_image_file(validated):
+                validated_refs.append(validated)
             else:
-                mode = "img2img"
-                task["reference_image"] = validated_ref
-                task["strength"] = strength
-                logger.info(f"  Mode: image-to-image with reference: {validated_ref}")
+                logger.warning(f"  Reference path is not a valid image: {rp}")
+
+        if validated_refs:
+            mode = "img2img"
+            task["reference_images"] = validated_refs
+            task["strength"] = strength
+            logger.info(f"  Mode: image-to-image with {len(validated_refs)} reference(s): {validated_refs}")
         else:
             mode = "text2img"
 
@@ -2674,7 +2463,7 @@ def generate_image(
             error_msg = (
                 f"Image generation timed out ({timeout_s} seconds). The model "
                 f"cache was ready, so this usually means a CPU-only machine or an unusually "
-                f"slow GPU/disk. Tier '{tier}' used pipeline {cfg.get('pipeline', 'zimage')} "
+                f"slow GPU/disk. Tier '{tier}' used pipeline {cfg.get('pipeline', 'qwen_image')} "
                 f"model {cfg['model_id']} (dtype={cfg.get('dtype')}, offload={bool(cfg.get('offload'))}). "
                 f"Check that the tool venv can use CUDA (torch.cuda.is_available())."
             )
