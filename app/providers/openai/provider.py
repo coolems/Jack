@@ -31,7 +31,7 @@ from config import (
 from ..base import BaseProvider
 from ..llama.http_client import close_async_client
 from ..llama.model_identity import model_key as model_key_of
-from ..llama.vision_support import VisionNotAvailableError
+from ..llama.vision_support import VisionNotAvailableError, registry_vision_flag
 from ..token_stats import TokenStats
 from .models import fetch_models
 from .non_streaming import chat_non_streaming as _chat_non_streaming
@@ -211,7 +211,14 @@ class OpenAIProvider(BaseProvider):
         return CONTEXT_WINDOW_TOKENS
 
     def _model_supports_images(self, model: str) -> bool:
-        """Vision flag of this model from the static table (gpt-4o/4.1/5, o-series)."""
+        """Vision flag of this model from the static table (gpt-4o/4.1/5, o-series).
+
+        The live registry answers first (same reason as the DeepSeek backend: a dynamic-fleet
+        child handle never fills its own /models cache), the static entry stays the fallback.
+        """
+        flag = registry_vision_flag(model)
+        if flag is not None:
+            return flag
         entry = self._entry_for(model)
         return bool(entry and entry.get("vision"))
 

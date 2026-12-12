@@ -18,6 +18,11 @@ rem     Inkling 2 Mini CLI, 8088 the Qwen4 NVFP4 CLI)
 rem  - no API key by default. Set BASALT_API_KEY before calling to require one.
 rem  - writes its own run config per start:
 rem      cli\basalt-cli-qwen4-35b-a3b-basalt-mxfp8.json
+rem  - speeds up the load itself: PREWARM=1 (the default) starts
+rem    pack_prewarm.py beside the engine, which streams this pack in 8 MiB blocks
+rem    and keeps the OS file cache a fixed lead in front of the engine's own small
+rem    reads (its progress goes to cli\prewarm.log). PREWARM=0 = engine only, the
+rem    start-up behaviour before this file grew the prewarm.
 rem
 rem  Usage:
 rem    ZZZ_BASALT_CLI_QWEN4_MXFP8.bat          write the config, validate it,
@@ -114,7 +119,7 @@ rem that do not fit the card plus its host buffers above this.
 set "RAM_RESERVE=8192"
 rem 8 = the engine's own default for this model (its MTP drafter); on one card
 rem the pack's DFlash 2 block drafter runs by default and this is its window.
-set "SPEC=8"
+set "SPEC=16"
 rem Default temperature for requests that leave the field out (the pack's own
 rem default is 1.0). A request's own "temperature" always wins over this.
 set "TEMPERATURE=1"
@@ -130,6 +135,27 @@ rem VRAM plus buffers. A 32 GB card keeps roughly 24 GiB of the 33.2 GB of
 rem experts, so the RAM side is a few GiB of experts on top of the page-locked
 rem prompt buffers - the guard is the NVFP4 file's 16 GiB plus room for that.
 set "NEED_FREE_MIB=24576"
+
+rem ---- big-block prewarm of the pack ----------------------------------------
+rem The engine's own loader (basalt.exe 0.7.3) has no flag for its read size and
+rem reads the pack in small requests, which on this C: drive tops out around
+rem 300-350 MB/s. The same file read here as 8 MiB blocks from 4 streams measures
+rem 0.8-3.0 GB/s (run "pack_prewarm.py --bench" to re-measure it), so PREWARM=1
+rem starts pack_prewarm.py beside the engine: it streams the pack that way and
+rem stays only PREWARM_AHEAD_MIB in front of the engine's own read counter, and
+rem the engine's small reads then come out of the OS file cache, not the drive.
+rem It stops on its own (pack passed, engine gone, engine idle, max minutes) and
+rem logs to cli\prewarm.log. PREWARM=0 starts the engine exactly as before.
+set "PREWARM=1"
+set "PREWARM_BLOCK_MIB=8"
+set "PREWARM_THREADS=4"
+rem Lead over the engine. Bigger absorbs the engine's slower stretches, but the
+rem primed pages live in the same 64 GiB as the experts the engine page-locks.
+set "PREWARM_AHEAD_MIB=1024"
+rem The prewarm pauses while free RAM is under this, so it never pushes the
+rem engine's page-locked expert copy into the pagefile.
+set "PREWARM_MIN_FREE_MIB=4096"
+set "PREWARM_MAX_MINUTES=30"
 
 set "EXE=%ROOT%bin\basalt.exe"
 set "PY=%ROOT%.venv\Scripts\python.exe"
@@ -232,6 +258,8 @@ echo   pack       %PACK%   (%PACK_GIB% GiB)
 echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
 echo   kv %KV%   spec %SPEC%   vision %VISION%   ple-io %PLE_IO%
 echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB
+if /i not "%PREWARM%"=="0" echo   prewarm    %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead of the engine, log cli\prewarm.log
+if /i "%PREWARM%"=="0" echo   prewarm    off
 echo   api key    %BASALT_API_KEY%
 echo   listening  http://%HOST%:%PORT%   local network: http://%LANIP%:%PORT%
 echo   OpenAI     http://%LANIP%:%PORT%/v1   (also Anthropic API)
@@ -245,6 +273,15 @@ if /i "%MODE%"=="check" (
     "%EXE%" --gpu-plan --model "%PACK%" --max-context %MAX_CONTEXT% --kv %KV% --ram-reserve-mib %RAM_RESERVE%
     echo  [check] done - nothing started.
     exit /b 0
+)
+
+rem ---- big-block prewarm, in front of the engine's own small reads ----------
+rem Started here (after the port and RAM checks, before the load) so it feeds the
+rem cache from the first byte the engine asks for. "%CLI%" exists by now.
+if /i not "%PREWARM%"=="0" (
+    if exist "%CLI%\prewarm.log" del "%CLI%\prewarm.log"
+    start "basalt-prewarm" /b /low "%PY%" "%ROOT%pack_prewarm.py" --pack "%PACK%" --engine basalt.exe --block-mib %PREWARM_BLOCK_MIB% --threads %PREWARM_THREADS% --ahead-mib %PREWARM_AHEAD_MIB% --min-free-mib %PREWARM_MIN_FREE_MIB% --max-minutes %PREWARM_MAX_MINUTES% --log "%CLI%\prewarm.log"
+    echo  prewarm    streaming the pack to the file cache beside the load
 )
 
 rem ---- the CLI call (foreground; the server runs as a child of basalt.exe) --

@@ -7,8 +7,9 @@ CLIENT supplies workspace context per tool turn and never writes prompts to disk
 Empty until delivery completes.
 
 with_response_language_tag(prompt) appends the response-language rule: every final
-answer must open with a [LANG:xx] tag so downstream consumers (the auto-speaker)
-read the language from FACTS instead of guessing it from diacritics.
+answer carries a [LANG:xx] tag on its own line at the very top (in tool turns,
+right below the "Agentic AI: TASK DONE" marker) so downstream consumers (the
+auto-speaker) read the language from FACTS instead of guessing it from diacritics.
 """
 
 import logging
@@ -20,10 +21,13 @@ _SYSTEM_PROMPT: str = ""
 _CHAT_PROMPT: str = ""
 
 #: Appended to every turn prompt (chat + agentic). The tag rides on the answer
-#: text; voice-ui.js parses it and forces that language on the TTS.
+#: text on its own line at the very top; voice-ui.js parses it and forces that
+#: language on the TTS. In agentic/tool turns the "Agentic AI: TASK DONE" marker
+#: is the first line and the tag sits right below it.
 RESPONSE_LANG_RULE = (
     "## RESPONSE LANGUAGE TAG\n"
-    "Start EVERY final answer with the tag [LANG:xx] on its own first line, "
+    "Put the tag [LANG:xx] on its own line at the very top of every final answer "
+    "(in agentic/tool turns, right below the 'Agentic AI: TASK DONE' marker line), "
     "where xx is the ISO 639-1 code (two lowercase letters) of the language you "
     "actually wrote the answer in - whatever it is (any language, no fixed "
     "list). Pick the code that is most accurate for the answer's language; do "
@@ -73,8 +77,9 @@ def with_workspace_working_root(prompt: str, working_root: str) -> str:
 def with_response_language_tag(prompt: str) -> str:
     """Append the response-language rule (idempotent).
 
-    Applied to every turn prompt so each final answer opens with [LANG:xx];
-    the auto-speaker reads that tag and forces the TTS voice instead of
+    Applied to every turn prompt so each final answer carries [LANG:xx] on its
+    own line at the very top (in tool turns, below the "Agentic AI: TASK DONE"
+    marker); the auto-speaker reads that tag and forces the TTS voice instead of
     guessing the language from diacritics."""
     if not prompt:
         prompt = ""

@@ -53,8 +53,8 @@ rem  ~1.5 GiB per doubling instead of ~5. Measured on an RTX 5090 (build b12977,
 rem  q8_0/q8_0 KV, -np 1, desktop ~2.9 GiB included):
 rem      32768 -> 13 444 MiB      65536 -> 13 820 MiB
 rem     131072 -> 14 554 MiB     262144 -> 16 028 MiB  (full native window)
-rem  262144 is set below because -np splits it: 32 slots x 8192 tokens each, and
-rem  8192 is the floor an agentic turn needs. Slots do NOT multiply the cache -
+rem  524288 is set below because -np splits it: 16 slots x 32768 tokens each, and 8192 is
+rem  the floor an agentic turn needs. Slots do NOT multiply the cache -
 rem  -np divides the same one - so the 16 GiB number above already covers 32.
 rem
 rem  ctx PAST 262144 - the trained window is a soft wall, not a hard one: llama.cpp
@@ -140,14 +140,17 @@ set "THREADS=22"
 set "THREADSB=44"
 set "NGL=99"
 rem  slots - --parallel N splits CTX across N slots, so the pair is what matters:
-rem  CTX=262144 / PARALLEL=32 = 8192 tokens per slot, which is exactly the floor a
-rem  tool/agentic turn needs (MIN_AGENTIC_CONTEXT_TOKENS). Going wider than 32 slots
-rem  would push per-slot context below that floor and the server would refuse every
-rem  tool request; going narrower wastes the card. 262144 is this model's trained
-rem  window, so no rope scaling is involved. Wider than 32 slots needs the bigger
-rem  window: CTX=1048576 (1M, yarn x4 - see the block above) puts 32768 in each of
-rem  32 slots instead of 8192, for ~9 GiB more VRAM than the 256K run.
-set "PARALLEL=32"
+rem  CTX=524288 / PARALLEL=16 = 32768 tokens per slot, 4x the floor a tool/agentic turn
+rem  needs (MIN_AGENTIC_CONTEXT_TOKENS = 8192). 16 is the shipped fleet size: it is what
+rem  profiles.json "max_parallel_slots" and strata_servers.json 8081 "concurrency" say, and
+rem  the three must agree or workspaces queue against a server that has room (see
+rem  tests/test_parallel_slots.py). Going wider than 16 slots at this CTX pushes per-slot
+rem  context down - 32 slots would leave 16384, still above the floor but half the room;
+rem  past 64 slots (8192 each) the server would refuse every tool request. Going narrower
+rem  wastes the card. 524288 is 2x this model's trained 262144 window, so the rope block
+rem  below adds yarn x2 by itself; CTX=262144 (the trained window, no rope flags) with
+rem  PARALLEL=32 would give 8192 per slot - exactly the floor, nothing to spare.
+set "PARALLEL=16"
 rem Batch sizes - these size the PROMPT ingestion chunk. They do not raise
 rem tokens/sec: generation is one token per step, batch = 1 either way.
 set "BATCH=2048"

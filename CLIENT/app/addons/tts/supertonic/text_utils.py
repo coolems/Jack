@@ -169,7 +169,7 @@ _NOISE_RE = re.compile(
 #: the server strips them too so ANY caller of the engine (a model tool calling
 #: reg.speak with a raw final answer) gets the same clean speech.
 _META_RE = re.compile(
-    r"(?i)Agentic AI\s*[:.]?\s*TASK DONE|^\s*\[LANG:\s*[a-z]{2}\]\s*",
+    r"(?i)Agentic AI\s*[:.]?\s*TASK DONE|\[LANG:\s*[a-z]{2}\]",
 )
 
 

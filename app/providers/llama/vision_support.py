@@ -42,6 +42,38 @@ def _looks_like_mmproj_error(err_text: str) -> bool:
     return "image input is not supported" in low or "you may need to provide the mmproj" in low
 
 
+
+
+def registry_vision_flag(model: str) -> Optional[bool]:
+    """Vision capability of *model* as the LIVE backend registry discovered it.
+
+    Why this exists: in dynamic mode a chat runs on a per-model child backend created by
+    LlmBackend.provider() - a handle that never fills its own /models cache, because the
+    endpoint probe stores the parsed entries on the BACKEND (endpoint_models). A provider
+    answering from its own empty cache therefore reported "no image input modality" for a
+    model that does accept images (deepseek-flash), so every image was refused and stripped.
+
+    Returns True/False when the registry knows the model, None when it cannot answer (no
+    registry, unknown model, llama node, endpoint not probed yet) so the caller can fall back
+    to its own metadata.
+    """
+    try:
+        from .model_identity import model_key as model_key_of
+        from .backend_registry import get_registry
+        reg = get_registry()
+        if reg is None:
+            return None
+        want = model_key_of(model or "")
+        if not want:
+            return None
+        for b in reg.backends_for_model(model or ""):
+            source = getattr(b, "parent", None) or b
+            for entry in getattr(source, "endpoint_models", None) or []:
+                if entry.get("key") == want:
+                    return bool(entry.get("vision"))
+    except Exception as e:  # pragma: no cover - defensive: a capability lookup must never break a turn
+        logger.debug("[VISION] registry vision lookup failed for %r: %s", model, e)
+    return None
 def check_model_vision(model_filename: str) -> Dict:
     """Report whether a model has vision, or needs an mmproj next to it.
 

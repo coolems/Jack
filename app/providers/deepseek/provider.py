@@ -30,7 +30,7 @@ from config import (
 from ..base import BaseProvider
 from ..llama.http_client import close_async_client
 from ..llama.model_identity import model_key as model_key_of
-from ..llama.vision_support import VisionNotAvailableError
+from ..llama.vision_support import VisionNotAvailableError, registry_vision_flag
 from ..token_stats import TokenStats
 from .models import fetch_models
 from .non_streaming import chat_non_streaming as _chat_non_streaming
@@ -245,7 +245,16 @@ class DeepSeekProvider(BaseProvider):
         return CONTEXT_WINDOW_TOKENS
 
     def _model_supports_images(self, model: str) -> bool:
-        """input_modalities of this model from /models (deepseek-flash: text+image)."""
+        """input_modalities of this model from /models (deepseek-flash: text+image).
+
+        The live registry answers first: under the dynamic fleet this handle is a per-model
+        child backend whose own /models cache is never filled (the endpoint probe keeps the
+        entries on the backend), and reading only that empty cache refused images for a
+        vision-capable model. Own cache stays the fallback for standalone/CLI use.
+        """
+        flag = registry_vision_flag(model)
+        if flag is not None:
+            return flag
         entry = self._entry_for(model)
         return bool(entry and entry.get("vision"))
 

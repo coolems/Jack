@@ -750,7 +750,12 @@ AGENTIC_MAX_TOOL_ARGS_CHARS: int = 12000
 # (2026-11-21) On a truncated generation (finish_reason == "length") the loop resumes the
 # model with thinking DISABLED so the continuation is emitted concisely instead of re-burning
 # the output budget on a huge reasoning block - the observed root cause of the truncation.
-AGENTIC_TRUNCATION_RESUME_THINKING: bool = False
+# (2026-12-12) FIX: bool False was NOT "disable thinking" - it only means "send no thinking
+# instruction", so a reasoning model falls back to its BAKED-IN default (often high) and
+# re-burns the output budget on reasoning, re-truncating forever. An explicit "none" level
+# maps to reasoning_effort="none" (or enable_thinking=false) in the serving node's own
+# vocabulary, so the continuation really is emitted without a reasoning block.
+AGENTIC_TRUNCATION_RESUME_THINKING: str = "none"
 
 # --- Database ---
 # FIX (2026-08-17): anchor the DB file to the CLIENT start point (<CLIENT>/) instead of

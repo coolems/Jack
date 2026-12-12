@@ -14,11 +14,10 @@ from typing import List, Dict, Any
 from .base_mode import (
     BaseModeConfig,
     build_messages,
-    strip_images_from_messages,
-    is_vision_unavailable_error,
     push_token_stats,
     check_stop_event,
 )
+from .vision_notice import is_vision_unavailable_error, vision_unavailable_reply
 from app.providers.coolems_client.errors import BackendUnavailableError, ContextWindowExceededError
 
 
@@ -53,8 +52,8 @@ async def _stream_normal_turn(config: NormalModeConfig, messages: List[Dict]):
 
     Returns (final_response, stats).
 
-    - Vision self-heal: a model with no mmproj rejects image input with HTTP 500 -
-      the base64 blobs are stripped and the turn retried text-only once.
+    - Vision refusal: the model cannot accept pixels, so no text-only retry happens - the
+      turn ends with vision_notice's honest "I can't see the image" answer (stats None).
     - Backend-outage resume: a recoverable BackendUnavailableError does not kill the
       turn - the prepared messages are preserved and re-sent by
       resume_after_backend_outage once the backend is healthy again. Only a
@@ -90,17 +89,19 @@ async def _stream_normal_turn(config: NormalModeConfig, messages: List[Dict]):
         )
         return await _chat_stream_once(config, messages)
     except Exception as err:
-        if not is_vision_unavailable_error(err):
-            raise
-        removed = strip_images_from_messages(messages)
-        logger.warning(
-            f"Vision unavailable for model '{config.model}' ({removed} base64 image(s) stripped). "
-            f"Retrying text-only so the turn survives."
-        )
-        try:
-            return await _chat_stream_once(config, messages)
-        except BackendUnavailableError as err2:
-            return await resume_after_backend_outage(config, messages, err2)
+        # A vision refusal is final: the pixels never reached the model, so there is nothing
+        # to re-ask. Answer honestly instead of stripping the images and pretending to see.
+        if is_vision_unavailable_error(err):
+            logger.warning(
+                f"Vision unavailable for model '{config.model}' in normal mode: {err}. "
+                f"Answering that the image cannot be seen (no text-only retry)."
+            )
+            return vision_unavailable_reply(
+                config.model,
+                image_count=len(getattr(config, "image_data", None) or []),
+                filenames=getattr(config, "image_paths", None),
+            ), None
+        raise
 
 
 
@@ -128,7 +129,7 @@ async def normal_mode(
         logger.info(f"Sending {len(config.image_data)} image(s) to provider vision API")
 
     # Stream the response via provider - now returns (response, TokenStats).
-    # Vision self-heal + backend-outage resume live in _stream_normal_turn (see there).
+    # Vision refusal + backend-outage resume live in _stream_normal_turn (see there).
     final_response, stats = await _stream_normal_turn(config, messages)
 
     # Push token stats to the UI via WebSocket - bulletproof per-user delivery.

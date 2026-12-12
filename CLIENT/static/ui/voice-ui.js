@@ -23,8 +23,10 @@
  *    language, never guessed from diacritics; the old fingerprint scan runs only
  *    when a tag is missing. The tag and the "Agentic AI: TASK DONE" marker are
  *    stripped before speaking. The answer is split into sentences and spoken one
- *    after another; sentence N+1 is synthesized while N is still playing, so
- *    there is no gap between them. A new spoken answer stops the previous one.
+ *    after another out of a rolling buffer that keeps the next STREAM_BUFFER_SENTENCES
+ *    sentences synthesized ahead of the one playing (refilled until the last sentence
+ *    was spoken), so the player never waits on the TTS between sentences. A new
+ *    spoken answer stops the previous one.
  *    Turning the speaker OFF stops playback AND cancels the whole remaining
  *    queue (active sentence + prefetched next + everything left).
  *
@@ -74,6 +76,20 @@ const VoiceUI = (() => {
     let spkOn = false;
     let devMic = '', devSpk = ''; // device ids from addons.json ('' = system default)
 
+    // Rolling jitter buffer for streamed speech: this many complete sentences are kept
+    // synthesized AHEAD of the one being spoken, refilled continuously until the last
+    // sentence of the answer has played. Playback opens only once the buffer holds this
+    // many sentences, so a slow model / slow TTS round-trip is absorbed up front instead
+    // of turning into a pause after every sentence.
+    const STREAM_BUFFER_SENTENCES = 3;
+    // A model that stops emitting before the buffer fills must not leave the speaker
+    // silent: after this long without a new sentence the first one is spoken anyway.
+    const STREAM_START_GRACE_MS = 1200;
+
+    let stream = null;             // streaming speech state { convId, buf, lang, active, agentic, seq,
+                                   //   sentences, ready, waiters, fetchIdx, playIdx, playing,
+                                   //   playChain, lastSentenceAt, done }
+
     // ===== helpers =============================================================
 
     function _audioEl() {
@@ -99,6 +115,10 @@ const VoiceUI = (() => {
         // answer's first sentence for the same 20 s (the "new answer starts late" lag).
         for (const c of activeCtls) { try { c.abort(); } catch (e) {} }
         activeCtls.clear();
+        // A dropped stream must not leave a play loop parked on a clip that will never
+        // arrive: release every clip wait (they resolve null, the loop then sees a dead
+        // generation and returns).
+        _streamWakeAll(stream);
     }
 
     /** Apply TTS-enabled flag + the selected mic/speaker devices from one /api/addons
@@ -402,7 +422,7 @@ const VoiceUI = (() => {
     function _splitSentences(text) {
         const clean = (text || '')
             .replace(/Agentic AI:\s*TASK DONE/gi, '')
-            .replace(/^\s*\[LANG:\s*[a-z]{2}\]\s*/i, '')
+            .replace(/\[LANG:\s*[a-z]{2}\]/i, '')
             .trim();
         if (!clean) return [];
         const parts = _terminateLines(_speakablePunct(clean))
@@ -551,7 +571,9 @@ const VoiceUI = (() => {
         the TTS is forced to that language instead of guessing. '' when the model
         omitted the tag - only then does the diacritic fallback below apply. */
     function _extractLangTag(text) {
-        const m = /^\s*\[LANG:\s*([a-z]{2})\]/i.exec(text || '');
+        // The tag sits right below the "Agentic AI: TASK DONE" marker, so it is
+        // within the first ~100 chars (not necessarily at position 0).
+        const m = /\[LANG:\s*([a-z]{2})\]/i.exec((text || '').slice(0, 100));
         return m ? m[1].toLowerCase() : '';
     }
 
@@ -714,6 +736,251 @@ const VoiceUI = (() => {
         }).catch(() => {});
     }
 
+    // ===== STREAMING SPEECH (2026-12-12) =========================================
+    // Speak the final answer AS IT STREAMS, instead of waiting for the whole turn.
+    // The "Agentic AI: TASK DONE" marker OPENS the final answer, so the first
+    // streamed chunk already says "this is the answer - start talking".
+    //
+    // (2026-12-29) JITTER BUFFER: the speaker no longer starts on the very first
+    // sentence. Playback opens once STREAM_BUFFER_SENTENCES sentences are
+    // synthesized, and the prefetch keeps refilling that depth until the LAST
+    // sentence has been spoken - the same look-ahead the turn-end speak() path
+    // always had, now maintained continuously instead of only once. A trailing
+    // partial sentence is held back and flushed at turn end. Falls back to
+    // speak() when the stream never engaged.
+
+    /** Strip the completion marker + [LANG:xx] tag from the START of a streamed
+        answer (they arrive as the answer's header). */
+    function _stripStreamMeta(text) {
+        return (text || '')
+            .replace(/Agentic AI:\s*TASK DONE/gi, '')
+            .replace(/\[LANG:\s*[a-z]{2}\]/i, '')
+            .replace(/^\s+/, '');
+    }
+
+    /** Index just past the last sentence terminator (. ! ?) that is followed by
+        whitespace or end-of-text; -1 when the buffer holds no complete sentence. */
+    function _lastSentenceEnd(text) {
+        let idx = -1;
+        for (let i = 0; i < text.length; i++) {
+            const c = text[i];
+            if (c === '.' || c === '!' || c === '?') {
+                const n = text[i + 1];
+                if (n === undefined || /\s/.test(n)) idx = i + 1;
+            }
+        }
+        return idx;
+    }
+
+    /** Store a synthesized clip and wake whoever is waiting on that index.
+        url === null means the synthesis failed - the player skips that sentence. */
+    function _streamReady(s, idx, url) {
+        s.ready.set(idx, url);
+        const waiters = s.waiters.get(idx);
+        if (waiters) {
+            s.waiters.delete(idx);
+            for (const w of waiters) w(url);
+        }
+    }
+
+    /** Resolve with the clip for idx once it is synthesized (a blob URL, or null for
+        a failed sentence). null is also the answer when the stream is dropped, so a
+        play loop can never hang on a clip that will never arrive. */
+    function _streamWaitFor(s, idx) {
+        if (s.ready.has(idx)) return Promise.resolve(s.ready.get(idx));
+        return new Promise(res => {
+            if (!s.waiters.has(idx)) s.waiters.set(idx, []);
+            s.waiters.get(idx).push(res);
+        });
+    }
+
+    /** Release every pending clip wait. Called whenever the stream is dropped
+        (reset, new turn, speaker off) so no loop stays parked on a dead stream. */
+    function _streamWakeAll(s) {
+        if (!s || !s.waiters) return;
+        for (const list of s.waiters.values()) for (const w of list) w(null);
+        s.waiters.clear();
+    }
+
+    /** May the player open its mouth on sentence playIdx? The jitter buffer holds
+        the first words until STREAM_BUFFER_SENTENCES sentences are queued; once the
+        answer is being spoken the loop never re-gates (a hole in the middle of an
+        answer is worse than a short lead). A model that goes quiet before filling
+        the buffer is not waited on forever - the first sentence starts anyway. */
+    function _streamCanPlay(s) {
+        if (s.playIdx >= s.sentences.length) return false;    // nothing left to speak yet
+        if (s.playIdx > 0 || s.done) return true;             // already talking / answer ended
+        if (s.sentences.length >= STREAM_BUFFER_SENTENCES) return true;
+        return (Date.now() - s.lastSentenceAt) >= STREAM_START_GRACE_MS;
+    }
+
+    /** Keep STREAM_BUFFER_SENTENCES sentences synthesized ahead of the speaker.
+        Re-entrant by design: every completion and every new sentence calls it
+        again, so the buffer is refilled continuously from the first sentence to
+        the last one instead of only for the first batch. A failed request stores
+        null so the player skips that sentence without stalling the rest. */
+    function _pumpStreamPrefetch() {
+        if (!stream || !stream.active || !spkOn) return;
+        const s = stream;
+        while (s.fetchIdx < s.sentences.length
+               && s.fetchIdx - s.playIdx < STREAM_BUFFER_SENTENCES) {
+            const idx = s.fetchIdx++;
+            const gen = s.seq;
+            _fetchSpeech(s.sentences[idx], s.lang).then(url => {
+                if (stream !== s || s.seq !== gen || !spkOn) {
+                    if (url) URL.revokeObjectURL(url);
+                    return;
+                }
+                _streamReady(s, idx, url);
+                _pumpStreamPrefetch();
+                _pumpStreamPlay();
+            }).catch(() => {
+                if (stream !== s || s.seq !== gen || !spkOn) return;
+                _streamReady(s, idx, null);      // failed sentence - skipped at play time
+                _pumpStreamPrefetch();
+                _pumpStreamPlay();
+            });
+        }
+    }
+
+    /** Speak the buffered sentences, in order, on one serialized chain.
+        The clip for the next index is AWAITED instead of the loop bailing out and
+        being restarted by a later event: a restart costs a full re-entry and was
+        the per-sentence stutter. `playing` is always cleared in `finally` and the
+        chain keeps a .catch(), so one bad clip can never freeze the speaker. */
+    function _pumpStreamPlay() {
+        if (!stream || !stream.active || !spkOn) return;
+        const s = stream;
+        if (s.playing) return;
+        s.playing = true;
+        s.playChain = s.playChain.then(async () => {
+            try {
+                while (stream === s && s.seq === speakSeq && spkOn) {
+                    if (!_streamCanPlay(s)) break;      // buffer too shallow - wait for more text
+                    const url = await _streamWaitFor(s, s.playIdx);
+                    if (stream !== s || s.seq !== speakSeq || !spkOn) return;
+                    s.ready.delete(s.playIdx);
+                    s.playIdx++;
+                    _pumpStreamPrefetch();               // window moved - refill at once
+                    if (!url) continue;                  // failed sentence - skip it
+                    const ok = await _playStreamClip(url, s.seq);
+                    if (!ok) return;                     // superseded / stopped
+                }
+            } catch (e) {
+                if (stream === s && s.seq === speakSeq && spkOn) {
+                    showNotification('Speech failed: ' + e.message + ' (Settings > Addons > TTS)', 'error');
+                }
+            } finally {
+                s.playing = false;
+                // Text may have landed while we were deciding to stop.
+                if (stream === s && s.seq === speakSeq && spkOn && _streamCanPlay(s)) {
+                    _pumpStreamPlay();
+                }
+            }
+        }).catch(() => { s.playing = false; });
+    }
+
+    /** Play one synthesized clip; resolves false when superseded/stopped. */
+    async function _playStreamClip(url, seq) {
+        try {
+            const a = _audioEl();
+            try { if (devSpk && a.setSinkId) await a.setSinkId(devSpk); } catch (e) {}
+            a.src = url;
+            const started = a.play();
+            started.catch(() => {});
+            let startWatch = null;
+            try {
+                await Promise.race([
+                    started,
+                    new Promise((_, rej) => { startWatch = setTimeout(() => rej(new Error('playback did not start')), PLAY_START_MS); }),
+                ]);
+            } finally {
+                if (startWatch) clearTimeout(startWatch);
+            }
+            await new Promise(res => {
+                const wd = setTimeout(res, PLAY_TIMEOUT_MS);
+                const done = () => { clearTimeout(wd); res(); };
+                a.onended = done;
+                a.onerror = done;
+                playWaiter = done;
+            });
+            playWaiter = null;
+            if (seq === speakSeq) setTimeout(() => URL.revokeObjectURL(url), 5000);
+            else URL.revokeObjectURL(url);
+            return true;
+        } catch (e) {
+            playWaiter = null;
+            URL.revokeObjectURL(url);
+            if (seq === speakSeq && spkOn) showNotification('Speech failed: ' + e.message + ' (Settings > Addons > TTS)', 'error');
+            return seq === speakSeq;
+        }
+    }
+
+    /** Move every complete sentence of the stream buffer into the speak queue; keep
+        the trailing partial (no terminator yet) for the next chunk / turn end. */
+    function _feedStream() {
+        if (!stream || !stream.active) return;
+        const end = _lastSentenceEnd(stream.buf);
+        let stable = stream.buf;
+        let rest = '';
+        if (end >= 0) {
+            stable = stream.buf.slice(0, end);
+            rest = stream.buf.slice(end);
+        } else if (stream.buf.length < MAX_CHUNK) {
+            return;   // no complete sentence yet - wait for more text
+        }
+        stream.buf = rest;
+        const sentences = _splitSentences(stable);
+        if (!sentences.length) return;
+        for (const s of sentences) stream.sentences.push(s);
+        stream.lastSentenceAt = Date.now();
+        _pumpStreamPrefetch();
+        _pumpStreamPlay();
+    }
+
+    /** Live answer chunk. isAgentic=true means intermediate loop text must be
+        ignored until the marker is seen; false (normal turn) speaks immediately. */
+    function onStreamChunk(convId, text, isAgentic) {
+        if (!spkOn || !text) return;
+        if (typeof COOLEMS === 'undefined') return;
+        if (convId && COOLEMS.currentConversation && convId !== COOLEMS.currentConversation) return;
+        if (!stream || stream.convId !== convId || stream.done) {
+            _streamWakeAll(stream);      // the previous stream is dead - release its waits
+            const seq = ++speakSeq;
+            _stopPlayback();
+            stream = { convId, buf: '', lang: '', active: false, agentic: !!isAgentic, seq,
+                       sentences: [], ready: new Map(), waiters: new Map(),
+                       fetchIdx: 0, playIdx: 0, playing: false, playChain: Promise.resolve(),
+                       lastSentenceAt: Date.now(), done: false };
+        } else if (isAgentic !== undefined) {
+            stream.agentic = !!isAgentic;
+        }
+        stream.buf += text;
+        if (!stream.active) {
+            if (stream.agentic) {
+                // The marker may be split across chunks, so test the accumulated header.
+                if (!/Agentic AI:\s*TASK DONE/i.test(stream.buf.slice(0, 80))) return;
+            }
+            stream.active = true;
+            stream.lang = _extractLangTag(stream.buf);
+            stream.buf = _stripStreamMeta(stream.buf);
+            stream.lastSentenceAt = Date.now();
+        }
+        _feedStream();
+    }
+
+    /** A tool call began (or a new turn started): any buffered text was
+        intermediate loop text, not the final answer - drop it so the marker is
+        detected on a fresh buffer. */
+    function onStreamReset(convId) {
+        if (!stream || stream.convId !== convId) return;
+        _streamWakeAll(stream);
+        _stopPlayback();
+        ++speakSeq;
+        stream = null;
+    }
+
+
     // ===== TURN HOOKS (called from websocket.js) ================================
 
     /** done / cycle_end: if the speaker is on and this turn delivered a final
@@ -722,10 +989,34 @@ const VoiceUI = (() => {
         speaker ON the user must hear the AI's last response, whether or not the
         turn ran tools. */
     function onTurnDone(convId, finalText) {
-        const clean = (finalText || '').trim();
         if (!spkOn) return;
         if (typeof COOLEMS === 'undefined') return;
         if (convId && COOLEMS.currentConversation && convId !== COOLEMS.currentConversation) return;
+        // Flush any trailing partial sentence the stream held back, then mark the stream
+        // done so the next turn's onStreamChunk starts a fresh buffer. The stream object
+        // stays alive until then so the prefetch/play pumps can finish the tail.
+        if (stream && stream.convId === convId && stream.active) {
+            const s = stream;
+            // The stream usually catches the tag in the header, but re-derive from the
+            // full final text as a fallback (a tiny first chunk may have split the tag).
+            s.lang = s.lang || _extractLangTag(finalText) || _detectAnswerLang(finalText);
+            const rest = (s.buf || '').trim();
+            s.buf = '';
+            s.done = true;
+            if (rest && /[A-Za-z\u00C0-\u024F\u0400-\u04FF0-9]/.test(rest)) {
+                for (const chunk of _splitSentences(rest)) s.sentences.push(chunk);
+                s.lastSentenceAt = Date.now();
+            }
+            // `done` releases the jitter buffer: a tail shorter than
+            // STREAM_BUFFER_SENTENCES is spoken instead of waiting for text that
+            // will never arrive.
+            _pumpStreamPrefetch();
+            _pumpStreamPlay();
+            return;
+        }
+        _streamWakeAll(stream);
+        stream = null;
+        const clean = (finalText || '').trim();
         if (!clean) return;
         speak(clean);
     }
@@ -746,7 +1037,7 @@ const VoiceUI = (() => {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
 
-    return { onTurnDone, refreshTtsState };
+    return { onTurnDone, onStreamChunk, onStreamReset, refreshTtsState };
 })();
 
 window.VoiceUI = VoiceUI;

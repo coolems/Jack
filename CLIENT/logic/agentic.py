@@ -115,8 +115,7 @@ RULES:
 1. Answer from what you see. Do NOT call any tool just to look at an attached image - the pixels are already here with this message.
 2. Only the files listed above exist for this message; never invent other image filenames.
 3. Use transcribe_image (OCR) ONLY when the user explicitly asks to transcribe / extract text from these images ("transcribe", "extract the text", "what does it say"). Never run OCR by default just because an image is attached - seeing the image is not the same as transcription.
-4. If you genuinely cannot see the pixels (vision reported unavailable for this model) and the user\'s question depends on the image content, transcribe_image is allowed as a last resort - call it on one of the exact filenames listed above.
-5. For any image that is NOT attached (a file on disk, a screenshot, a saved copy), use view_image to SEE it. transcribe_image is never the way to look at an image - only the explicit OCR ask from rule 3. To describe what an image shows, view_image is ALWAYS the tool."""
+4. For any image that is NOT attached (a file on disk, a screenshot, a saved copy), use view_image to SEE it. transcribe_image is never the way to look at an image - only the explicit OCR ask from rule 3. To describe what an image shows, view_image is ALWAYS the tool."""
         agent_system += image_context
 
 

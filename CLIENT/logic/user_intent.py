@@ -17,7 +17,7 @@ STEER_INTERJECTION_HEADER = (
     "[USER MESSAGE WHILE YOU WERE WORKING - this is NOT a stop request. "
     "Answer or consider it now, then CONTINUE the original task from where you left it. "
     "Do NOT end the task, do NOT restart it from scratch, and do NOT write the completion "
-    "marker just because you answered this message. End with 'Agentic AI: TASK DONE' only "
+    "marker just because you answered this message. Begin with 'Agentic AI: TASK DONE' only "
     "when the ORIGINAL task (as now specified) is genuinely finished.]"
 )
 
@@ -25,7 +25,7 @@ STEER_INTERJECTION_HEADER = (
 STEER_STOP_HEADER = (
     "[USER STOP REQUEST - the user explicitly asked to STOP the current task. "
     "STOP the work now: do not call further tools, summarize what you completed and what "
-    "remains, and end your response with 'Agentic AI: TASK DONE'.]"
+    "remains, and begin your response with 'Agentic AI: TASK DONE'.]"
 )
 
 #: Verbs that mean "end this run" when they are not negated.

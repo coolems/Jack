@@ -10,7 +10,7 @@ rem  nothing else.
 rem
 rem  This file lives in the providers\basalt root (the folder holding bin\,
 rem  serve\, cli\, .venv). Paths under this folder are built from "%~dp0";
-rem  the pack itself is on D: and is named absolutely at PACK / PACKJSON below.
+rem  the pack itself is on C: and is named absolutely at PACK / PACKJSON below.
 rem
 rem  - port 8084 bound to 0.0.0.0  -> broadcast on the local network
 rem    (8081 Strata, 8082 the 27B CLI, 8083 the looped node, 8084 Flash-Next
@@ -19,6 +19,12 @@ rem     Q8_K_XL CLI - 8088 is the Qwen4 NVFP4 CLI - 8084 is this one)
 rem  - no API key by default. Set BASALT_API_KEY before calling to require one.
 rem  - writes its own run config per start:
 rem      cli\basalt-cli-qwen3.8-flash-next-ud-iq3-xxs.json
+rem  - speeds up the load itself: PREWARM=1 (the default) starts
+rem    pack_prewarm.py beside the engine, which streams this pack in 8 MiB blocks
+rem    from 8 streams and keeps the OS file cache a fixed lead in front of the
+rem    engine's own small reads (its progress goes to cli\prewarm.log).
+rem    PREWARM=0 = engine only, the start-up behaviour before this file grew the
+rem    prewarm.
 rem
 rem  Usage:
 rem    ZZZ_BASALT_CLI_QWEN38_FLASH_NEXT_IQ3_XXS.bat          write the config,
@@ -29,8 +35,8 @@ rem                                                          the config, print
 rem                                                          the GPU plan, exit
 rem
 rem  Pack (jesdga/Qwen3.8-Flash-Next-Basalt on Hugging Face, .basalt format v2):
-rem  Qwen3.8-FN-UD-IQ3_XXS.basalt, 87,602,085,467 bytes (81.59 GiB), downloaded
-rem      to D:\AI\ZZ_models\Basalt_qwen3.8-flash-next-iq3\
+rem  Qwen3.8-FN-UD-IQ3_XXS.basalt, 87,602,085,467 bytes (81.59 GiB), now on C:
+rem      C:\Transfer\Models\Basalt_qwen3.8-flash-next-iq3\   (moved off D:)
 rem  PACK_BYTES below is the FINAL byte count of the released pack. The size
 rem  check in the preflight is advisory only: a mismatch prints a warning and
 rem  the endpoint starts anyway, so a finished download is never blocked by a
@@ -59,10 +65,10 @@ if defined BASALT_ROOT (
 set "MODE=%~1"
 
 rem ---- the one pack this file starts ----------------------------------------
-rem Absolute, on D:. PACKJSON is the same path with forward slashes for the
+rem Absolute, on C:. PACKJSON is the same path with forward slashes for the
 rem config JSON (no escaping); PACK is the Windows form for the exists checks.
-set "PACKJSON=D:/AI/ZZ_models/Basalt_qwen3.8-flash-next-iq3/Qwen3.8-FN-UD-IQ3_XXS.basalt"
-set "PACK=D:\AI\ZZ_models\Basalt_qwen3.8-flash-next-iq3\Qwen3.8-FN-UD-IQ3_XXS.basalt"
+set "PACKJSON=C:/Transfer/Models/Basalt_qwen3.8-flash-next-iq3/Qwen3.8-FN-UD-IQ3_XXS.basalt"
+set "PACK=C:\Transfer\Models\Basalt_qwen3.8-flash-next-iq3\Qwen3.8-FN-UD-IQ3_XXS.basalt"
 rem Byte count of the released pack (jesdga HF repo: Qwen3.8-FN-UD-IQ3_XXS.basalt).
 set "PACK_BYTES=87602085467"
 set "PACK_GIB=81.59"
@@ -105,6 +111,35 @@ rem buffers (the experts that do not fit the card, the page-locked prompt
 rem buffers, host buffers).
 set "NEED_FREE_MIB=16384"
 
+rem ---- big-block prewarm of the pack ----------------------------------------
+rem The engine's own loader (basalt.exe 0.7.x) has no flag for its read size and
+rem reads the pack in small requests: this pack on C: (Crucial P5 NVMe, PCIe gen3
+rem x4) measures ~210 MB/s as one stream of 4 KiB blocks and 365-879 MB/s as 8 MiB
+rem blocks from 4-16 streams (run "pack_prewarm.py --bench" to re-measure it).
+rem Both C: packs carry the NTFS "Compressed" attribute (compression ratio 1.0), so
+rem cold reads pay decompression on top of the link. "compact /u" on the pack shows
+rem the link's real ~3 GB/s and lifts the engine's own load with it.
+rem PREWARM=1 starts pack_prewarm.py beside the engine: it streams the pack that
+rem way, stays only PREWARM_AHEAD_MIB in front of the engine's own read counter,
+rem and the engine's small reads then come out of the OS file cache, not the
+rem drive. It stops on its own (pack passed, engine gone, engine idle, max
+rem minutes) and logs to cli\prewarm.log. PREWARM=0 starts the engine as before.
+set "PREWARM=1"
+set "PREWARM_BLOCK_MIB=8"
+rem 8 streams: on this NVMe the depth pays, and while the pack stays compressed each
+rem stream also carries its own decompression - cold 8 MiB x4 365, x8 715, x16 879,
+rem 32 MiB x4 425 MB/s, so depth beats block size. Fewer streams only if the engine
+rem needs the cores.
+set "PREWARM_THREADS=8"
+rem Lead over the engine. Kept to 768 MiB on purpose: this pack is 81.59 GiB and
+rem the machine has 64 GiB of RAM, so the primed pages compete with the experts
+rem the engine page-locks.
+set "PREWARM_AHEAD_MIB=768"
+rem The prewarm pauses while free RAM is under this, so it never pushes the
+rem engine's page-locked expert copy into the pagefile.
+set "PREWARM_MIN_FREE_MIB=4096"
+set "PREWARM_MAX_MINUTES=30"
+
 set "EXE=%ROOT%bin\basalt.exe"
 set "PY=%ROOT%.venv\Scripts\python.exe"
 set "CLI=%ROOT%cli"
@@ -119,7 +154,7 @@ if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% & pause & exit /b 2 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
     echo      The download is not finished yet ^(or the file has another name^).
-    echo      Folder: D:\AI\ZZ_models\Basalt_qwen3.8-flash-next-iq3\
+    echo      Folder: C:\Transfer\Models\Basalt_qwen3.8-flash-next-iq3\
     echo      Source: https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt/tree/main
     pause
     exit /b 2
@@ -205,6 +240,8 @@ echo   pack       %PACK%   (%PACK_GIB% GiB)
 echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
 echo   kv %KV%   spec %SPEC%   vision %VISION%
 echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB
+if /i not "%PREWARM%"=="0" echo   prewarm    %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead of the engine, log cli\prewarm.log
+if /i "%PREWARM%"=="0" echo   prewarm    off
 echo   api key    %BASALT_API_KEY%
 echo   listening  http://%HOST%:%PORT%   local network: http://%LANIP%:%PORT%
 echo   OpenAI     http://%LANIP%:%PORT%/v1   (also Anthropic API)
@@ -218,6 +255,15 @@ if /i "%MODE%"=="check" (
     "%EXE%" --gpu-plan --model "%PACK%" --max-context %MAX_CONTEXT% --kv %KV% --ram-reserve-mib %RAM_RESERVE%
     echo  [check] done - nothing started.
     exit /b 0
+)
+
+rem ---- big-block prewarm, in front of the engine's own small reads ----------
+rem Started here (after the port and RAM checks, before the load) so it feeds the
+rem cache from the first byte the engine asks for. "%CLI%" exists by now.
+if /i not "%PREWARM%"=="0" (
+    if exist "%CLI%\prewarm.log" del "%CLI%\prewarm.log"
+    start "basalt-prewarm" /b /low "%PY%" "%ROOT%pack_prewarm.py" --pack "%PACK%" --engine basalt.exe --block-mib %PREWARM_BLOCK_MIB% --threads %PREWARM_THREADS% --ahead-mib %PREWARM_AHEAD_MIB% --min-free-mib %PREWARM_MIN_FREE_MIB% --max-minutes %PREWARM_MAX_MINUTES% --log "%CLI%\prewarm.log"
+    echo  prewarm    streaming the pack to the file cache beside the load
 )
 
 rem ---- the CLI call (foreground; the server runs as a child of basalt.exe) --

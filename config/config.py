@@ -281,8 +281,8 @@ LLAMA_SERVER_PARALLEL: int = 1                          # DEFAULT slots for a LO
 # showed "8 slot(s)" for a server that reported 10 and the 9th/10th slot were never used.
 # Raise it here only together with the context math: --ctx-size is split across slots, so
 # N slots means ctx/N per slot. Tool turns need MIN_AGENTIC_CONTEXT_TOKENS per slot, so the
-# shipped Gemma-4-12B pair is -c 262144 with --parallel 32 (8192 each - exactly the floor).
-# 32 is therefore also the widest this model goes: more slots needs a bigger window.
+# shipped Gemma-4-12B pair is -c 524288 with --parallel 16 (32768 each - 4x the floor).
+# 32 stays the ceiling this guard allows: a wider run needs the ctx to grow with it.
 LLAMA_MAX_CONCURRENCY: int = 32                         # Hard ceiling per llama instance (1..32)
 LLAMA_SERVER_CACHE_RAM: int = 4096                      # Max RAM (MB) for KV cache (prevents OOM on tool calls)
 

@@ -1,7 +1,7 @@
 """Shared base code for normal and agentic chat modes.
 
-BaseModeConfig (shared fields), build_messages(), strip_images_from_messages(),
-attach_images_to_current_user_message(), is_vision_unavailable_error(), push_token_stats().
+BaseModeConfig (shared fields), build_messages(), attach_images_to_current_user_message(),
+push_token_stats(). The vision refusal answer lives in vision_notice.py.
 """
 
 import logging
@@ -193,27 +193,6 @@ def build_messages(
     return messages
 
 
-def strip_images_from_messages(messages: List[Dict]) -> int:
-    """Remove the 'images' key (base64 blobs) from every message, in place.
-
-    Fallback for a model with no multimodal projector: llama.cpp rejects image input with
-    HTTP 500, but the prompt already lists the saved filenames, so the model can still name
-    the files and read them via OCR. Drops each stripped message's cached _est_tokens so the
-    budget stops charging for pixels that are gone. Returns the number of blobs removed.
-    """
-    removed = 0
-    for msg in messages or []:
-        if isinstance(msg, dict) and msg.get("images"):
-            removed += len(msg["images"])
-            del msg["images"]
-            try:
-                from utils.history_manager import invalidate_message_tokens
-                invalidate_message_tokens(msg)  # images gone -> cached count is stale
-            except Exception:
-                pass  # counting still works, just uncached for this message
-    return removed
-
-
 MAX_TOOL_IMAGE_B64_CHARS = 2 * 1024 * 1024  # ~1.5MB raw image - cap so one screenshot can't eat the context
 MAX_ATTACHED_IMAGES_PER_TURN = 8            # total images (user-uploaded + tool-viewed) riding on one turn
 
@@ -273,15 +252,6 @@ def attach_images_to_current_user_message(messages: List[Dict], new_b64_list: Li
         except Exception:
             pass
     return added
-
-
-def is_vision_unavailable_error(error: BaseException) -> bool:
-    """True when the provider says image input is not supported (no mmproj).
-
-    Matches both the clean VisionNotAvailableError message and any RuntimeError
-    that carries the same text after crossing the WebSocket relay pipe.
-    """
-    return "vision is not available" in str(error).lower()
 
 
 async def push_token_stats(websocket: Any, stats: Any, session_stats: Optional[Dict] = None):

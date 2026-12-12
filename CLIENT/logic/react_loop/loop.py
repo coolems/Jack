@@ -28,6 +28,7 @@ from utils.history_trimmer import safe_trim_history, get_token_count
 from utils.token_counter import refresh_exact_token_cache
 
 from ..base_mode import push_token_stats, check_stop_event
+from ..vision_notice import is_vision_unavailable_error, vision_unavailable_reply
 from ..context_report import build_budget_report, log_budget
 from ..read_tasks import ReadTasks
 from ..repeat_guard import RepeatToolCallGuard
@@ -304,6 +305,26 @@ async def run_react_loop(
 
 
             except RuntimeError as _prov_err:
+                # ---- VISION REFUSAL: answer honestly, never pretend to have seen it ----
+                # The model cannot accept image input, so the pixels never arrived. There is
+                # no text-only retry (no image stripping): the turn ends with the plain
+                # "I can't see the image" answer, and the user decides what to do next.
+                if is_vision_unavailable_error(_prov_err):
+                    _image_count = sum(
+                        len(m.get("images") or []) for m in messages if isinstance(m, dict)
+                    )
+                    logger.warning(
+                        f"[AGENTIC.DEBUG] react_loop - VISION UNAVAILABLE for '{config.model}' "
+                        f"({_image_count} image(s) could not be delivered): ending the turn "
+                        f"with an honest 'cannot see' answer. {_prov_err}"
+                    )
+                    final_response = vision_unavailable_reply(
+                        getattr(config, "model", ""),
+                        image_count=_image_count,
+                        filenames=getattr(config, "image_paths", None),
+                    )
+                    await _rec(cycle.announce_final(step_no) if cycle else None)
+                    break
                 if _is_context_exhaustion(_prov_err) and context_recoveries < MAX_CONTEXT_RECOVERIES:
                     context_recoveries += 1
                     logger.warning(
@@ -503,7 +524,7 @@ async def run_react_loop(
                         pass  # UI socket may already be closed
                 messages.append({"role": "user", "content": (
                     "[SYSTEM NOTICE] " + instruction
-                    + " End with 'Agentic AI: TASK DONE' only when the task is finished."
+                    + " Begin with 'Agentic AI: TASK DONE' only when the task is finished."
                 )})
                 tool_iteration += 1
                 continue
@@ -828,10 +849,10 @@ async def run_react_loop(
                                 f"call and no completion marker, so this run is treated as stalled. This is NOT a "
                                 f"context limit - the window is at {pct_now}% ({state.current_tokens} of {state.window_tokens} tokens, "
                                 f"{max(0, state.window_tokens - state.current_tokens)} still free). "
-                                "If the task is finished: provide your final answer and end with "
+                                "If the task is finished: provide your final answer and begin with "
                                 "'Agentic AI: TASK DONE'. If it is NOT finished: do NOT claim completion - write a "
                                 "plan file (plan_<YYYYMMDD_HHMM>_continue.md - write_file with path='' puts it in .temp/plans/) naming what is "
-                                "done and the exact remaining steps, then end with 'Agentic AI: TASK DONE' so the "
+                                "done and the exact remaining steps, then begin with 'Agentic AI: TASK DONE' so the "
                                 "next run can resume from that plan."
                             )
                         }
@@ -865,7 +886,7 @@ async def run_react_loop(
                 # Keep the history contract: final answers end with the TASK DONE marker
                 # (the model may have been cut off before writing it).
                 if "Agentic AI: TASK DONE" not in final_response:
-                    final_response += "\n\nAgentic AI: TASK DONE"
+                    final_response = "Agentic AI: TASK DONE\n\n" + final_response
 
 
         # Final token usage log

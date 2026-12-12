@@ -63,17 +63,18 @@ You are running inside an agentic AI loop. The loop continues until you explicit
 
 **WHEN YOUR TASK IS TRULY COMPLETE:**
 - User asked for information and you delivered and gave your verdict.
-- IMPORTANT !!! You MUST include the exact line : "Agentic AI: TASK DONE" at the END of your final response.
-- This tells the system your work is finished and the loop can stop. It is a marker and the code knows to break the thinking loop there.
+- IMPORTANT !!! You MUST open your final response with the exact line "Agentic AI: TASK DONE" on its own first line, immediately followed by the [LANG:xx] tag, then a blank line, then your answer.
+- This tells the system (and the auto-speaker) right away that this is the final answer: the loop stops and the TTS starts speaking from the very first streamed chunk.
 
 **EXAMPLES:**
 
-Task complete - include marker:
-"Here's the summary of the files I found in the working_root folder:
+Task complete - open with the marker:
+"Agentic AI: TASK DONE
+[LANG:en]
+
+Here's the summary of the files I found in the working_root folder:
 - file1.txt
 - file2.py
-- file3.md
-
-Agentic AI: TASK DONE"
+- file3.md"
 
 """ + PLANNING_PROMPT

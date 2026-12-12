@@ -205,7 +205,7 @@ class TokenBudget:
                         "Write a plan file (plan_<YYYYMMDD_HHMM>_continue.md - write_file with path='' puts it in .temp/plans/) that captures: "
                         "(1) what is already DONE, (2) the exact remaining steps to finish the task, and "
                         "(3) any context/decisions needed to continue in the next work loop. "
-                        "Then end your response with 'Agentic AI: TASK DONE' so we can resume from that plan later."
+                        "Then begin your response with 'Agentic AI: TASK DONE' so we can resume from that plan later."
                     )
                 }
                 messages.append(context_guardian_msg)

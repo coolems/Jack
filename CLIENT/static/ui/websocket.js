@@ -492,6 +492,7 @@ function handleWebSocketMessage(data, ownerConvId) {
     if (data.type === 'cycle_start') {
         if (!_replayShouldRenderCycleFrame(convId, data.turn_id)) return;
         CycleBlock.open(convId, data.turn_id, data, null, true);
+        if (typeof VoiceUI !== 'undefined') VoiceUI.onStreamReset(convId);
         // A steering message typed in the first instants of the turn (or while this view
         // was being rebuilt) had no block to land in - paint those rows now.
         if (typeof paintPendingSteers === 'function') paintPendingSteers(convId, data.turn_id);
@@ -608,6 +609,9 @@ function handleWebSocketMessage(data, ownerConvId) {
             // A later tool_start re-opens it - a tool is running again.
             if (kind === 'answer') CycleBlock.clearLastTool(block);
             CycleBlock.addStreamChunk(block, kind, data.content || '');
+            if (kind === 'answer' && typeof VoiceUI !== 'undefined' && (!st || !st.inReplay)) {
+                VoiceUI.onStreamChunk(convId, data.content || '', true);
+            }
             if (COOLEMS.autoScrollEnabled && !COOLEMS.userScrolledUp && wasNearBottom) scrollToBottom();
             else if (COOLEMS.userScrolledUp && COOLEMS.isStreaming) showScrollIndicator();
             return;
@@ -635,6 +639,10 @@ function handleWebSocketMessage(data, ownerConvId) {
             if (COOLEMS.autoScrollEnabled && !COOLEMS.userScrolledUp && wasNearBottom) scrollToBottom();
             else if (COOLEMS.userScrolledUp && COOLEMS.isStreaming) showScrollIndicator();
             return;
+        }
+
+        if (typeof VoiceUI !== 'undefined' && (!st || !st.inReplay)) {
+            VoiceUI.onStreamChunk(convId, data.content || '', false);
         }
 
         st.streamingBuffer += data.content;
@@ -677,6 +685,7 @@ function handleWebSocketMessage(data, ownerConvId) {
         // answer starts being delivered (cycle_final / settle).
         const block = _cycleTarget(convId, data);
         if (block) CycleBlock.addToolStart(block, data);
+        if (typeof VoiceUI !== 'undefined') VoiceUI.onStreamReset(convId);
         return;
     }
 

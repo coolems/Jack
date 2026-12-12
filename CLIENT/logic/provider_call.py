@@ -1,10 +1,8 @@
 """Provider call handling with automatic restart on connection errors.
 
-Vision self-healing fallback — when the loaded model has
-no multimodal projector (mmproj), llama.cpp rejects ANY image input with HTTP 500.
-Instead of killing the whole agentic turn, we strip the base64 images from the
-message list and retry once: the prompt text already lists every attached file's
-saved name, so the model can still work (e.g. via transcribe_image OCR) without pixels.
+A vision refusal is NOT recovered here: there is no image-stripping retry any more. When the
+model cannot accept pixels the caller ends the turn with the honest answer from
+logic/vision_notice.py ("I can't see the image"), and the user decides what to do next.
 """
 
 import json
@@ -13,6 +11,8 @@ import time
 from typing import List, Dict, Any, Tuple
 
 from app.providers.coolems_client.errors import BackendUnavailableError
+
+from .vision_notice import is_vision_unavailable_error
 
 logger = logging.getLogger("COOLEMS.Logic.ProviderCall")
 
@@ -38,7 +38,6 @@ async def call_provider_with_retry(
     effective_thinking = (
         config.enable_thinking if enable_thinking_override is None else enable_thinking_override
     )
-    vision_fallback_used = False
     for attempt in range(2):
         try:
             provider_call_start = time.time()
@@ -60,30 +59,16 @@ async def call_provider_with_retry(
             return result, stats
 
         except Exception as err:
-            # ---- VISION SELF-HEALING FALLBACK (2026-08-24) -------------------
-            # Model has no mmproj -> llama.cpp 500 "image input is not supported".
-            # Strip images and retry ONCE so the text question still gets answered.
-            from .base_mode import strip_images_from_messages, is_vision_unavailable_error
-
-            if (not vision_fallback_used
-                    and attempt == 0
-                    and is_vision_unavailable_error(err)):
-                removed = strip_images_from_messages(messages)
-                vision_fallback_used = True
+            # ---- VISION REFUSAL: no retry - the caller answers honestly ------------
+            # The model cannot accept image input, so the pixels never reached it. Stripping
+            # them and re-asking text-only would produce an answer that pretends to have seen
+            # the image; react_loop ends the turn with vision_notice's honest reply instead.
+            if is_vision_unavailable_error(err):
                 logger.warning(
-                    f"[AGENTIC.DEBUG] Vision unavailable for model '{config.model}' "
-                    f"({removed} base64 image(s) stripped). Retrying text-only so the turn survives."
+                    f"[AGENTIC.DEBUG] Vision unavailable for model '{config.model}': {err} - "
+                    f"no text-only retry; the loop answers that it cannot see the image."
                 )
-                try:
-                    await config.websocket.send_text(json.dumps({
-                        "type": "system",
-                        "content": ("Vision is not available for this model (no mmproj projector loaded). "
-                                    "Continuing without pixels - attached image filenames are still listed in the prompt, "
-                                    "so I can transcribe them via OCR if needed."),
-                    }))
-                except Exception:
-                    logger.debug("WebSocket send failed during vision-fallback notice")
-                continue  # retry with stripped messages
+                raise
 
             # ---- BACKEND UNAVAILABLE RESUME (2026-11-19 strata OOM/restart) ----
             # The engine is down/restarting (503 / OOM / no-progress). Do NOT unwind the

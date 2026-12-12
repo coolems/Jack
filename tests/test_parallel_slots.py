@@ -135,11 +135,13 @@ def test_cap_equal_to_slots_admits_every_workspace():
     asyncio.run(scenario())
 
 
-# --- the shipped 32-way configuration must stay coherent -------------------------------
+# --- the shipped fleet configuration must stay coherent --------------------------------
 #
 # One dial lives in three files, and the 2026-12-11 bug was exactly that drift: the bat
 # said --parallel 10, the guard said 8, the profile said 4. These tests read the SHIPPED
 # files, so moving one of them without the others fails here instead of in a log at 3am.
+# The shipped slot count itself is NOT hard-coded: the bat is the source of truth, the
+# other two dials are checked against it (they are what silently queue a workspace away).
 
 import json
 import re
@@ -173,13 +175,17 @@ def _strata_8081():
     return next(entry for entry in entries if entry.get("port") == 8081)
 
 
-def test_shipped_config_is_coherent_for_32_parallel_sessions():
+def test_shipped_config_is_coherent_for_the_shipped_parallel_sessions():
     """Slot count, per-slot context, endpoint bound and guard must all agree."""
-    cap = _admin_profile()["max_parallel_slots"]
-    assert cap >= 32, f"admin max_parallel_slots is {cap}, expected >= 32"
-
     parallel, ctx = _bat_knobs()
-    assert parallel == cap, f"bat --parallel {parallel} != profile max_parallel_slots {cap}"
+    assert parallel >= 1, f"bat --parallel {parallel} is not a usable slot count"
+
+    cap = _admin_profile()["max_parallel_slots"]
+    assert cap == parallel, (
+        f"profile max_parallel_slots {cap} != bat --parallel {parallel}: the role admits "
+        f"{cap} generation(s) while the endpoint serves {parallel} - one of the two dials "
+        f"was moved alone"
+    )
 
     per_slot = ctx // parallel
     assert per_slot >= MIN_AGENTIC_CONTEXT_TOKENS, (
