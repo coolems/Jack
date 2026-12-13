@@ -3,7 +3,8 @@
  *
  * First setting: PYTHON DIALOG BEHAVIOR for the python_exec approval dialog.
  *   manual (default) -> the dialog waits until the user decides (no timeout).
- *   auto             -> the dialog still opens, but after N seconds it approves itself and runs.
+ *   auto             -> after N seconds it approves itself and runs; N = 0 approves the
+ *                       request instantly and the dialog is never shown.
  *
  * Second setting: IMAGE GENERATOR for generate_image().
  *   Model line: auto (default) -> classify by probed GPU VRAM (high / mid / low);
@@ -155,7 +156,7 @@ async function refreshRuntimeSettingsFromApi() {
             if (data && data[mk] === 'auto') m = 'auto';
             if (data && Number.isFinite(parseInt(data[sk], 10))) s = parseInt(data[sk], 10);
         }
-        approvals[kind] = { mode: m, seconds: Math.min(3600, Math.max(1, s)) };
+        approvals[kind] = { mode: m, seconds: Math.min(3600, Math.max(0, s)) };
     });
 
     // Image Generator values (tier + default resolution).
@@ -300,13 +301,13 @@ function readApprovalsFromControls() {
     let pyMode = (pyAuto && pyAuto.checked) ? 'auto' : 'manual';
     let pySeconds = pySec ? parseInt(pySec.value, 10) : NaN;
     if (!Number.isFinite(pySeconds)) pySeconds = 5;
-    out.python = { mode: pyMode, seconds: Math.min(3600, Math.max(1, pySeconds)) };
+    out.python = { mode: pyMode, seconds: Math.min(3600, Math.max(0, pySeconds)) };
     CONSENT_KINDS.filter(function (kind) { return kind !== 'python'; }).forEach(function (kind) {  // desktop row added 2026-11-07
         const autoEl = document.getElementById(kind + 'ConsentAuto');
         const secInput = document.getElementById(kind + 'ConsentSeconds');
         let s = secInput ? parseInt(secInput.value, 10) : NaN;
         if (!Number.isFinite(s)) s = 5;
-        out[kind] = { mode: (autoEl && autoEl.checked) ? 'auto' : 'manual', seconds: Math.min(3600, Math.max(1, s)) };
+        out[kind] = { mode: (autoEl && autoEl.checked) ? 'auto' : 'manual', seconds: Math.min(3600, Math.max(0, s)) };
     });
     return out;
 }
@@ -327,11 +328,11 @@ async function saveRuntimeSettings() {
         if (el && el.checked) imageGenTier = el.value;
     });
 
-    // Clamp the seconds value to 1..3600 before sending.
+    // Clamp the seconds value to 0..3600 before sending (0 = instant auto-allow, no dialog).
     const secInput = document.getElementById('pyExecAutoSeconds');
     let seconds = secInput ? parseInt(secInput.value, 10) : NaN;
     if (!Number.isFinite(seconds)) seconds = 5;
-    seconds = Math.min(3600, Math.max(1, seconds));
+    seconds = Math.min(3600, Math.max(0, seconds));
     if (secInput && String(seconds) !== secInput.value.trim()) secInput.value = String(seconds);
 
     // (2026-07-18 unified consent dialog) per-kind pairs for all 4 kinds (read from controls).

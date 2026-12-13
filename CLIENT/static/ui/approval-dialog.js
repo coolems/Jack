@@ -132,9 +132,16 @@ const ApprovalDialog = {
      * and CycleBlock.settleCard() removes it, leaving a decision row in the block body.
      * Dedupe is scoped to the mount, so two workspaces can never collide on a request_id.
      */
-    appendCard(data, mount) {
+    appendCard(data, mount, force) {
         const container = mount || document.getElementById('chatContainer');
         if (!container) return;
+        // (0-second auto-allow) this kind is set to auto with 0 seconds: the countdown
+        // armed at frame arrival already delivered the 'allow', so the card is never
+        // shown. The block's pending consent row still folds into its decision row when
+        // the cycle_consent frame arrives, so the turn keeps its durable record.
+        // *force* bypasses this for the one case that must stay answerable: a failed
+        // instant auto-allow delivery (see _autoAllowFailed).
+        if (!force && this.instantAutoAllowed(data)) return;
         const welcome = document.getElementById('welcome');
         if (welcome && welcome.style.display !== 'none') welcome.style.display = 'none';
 
@@ -524,6 +531,7 @@ const ApprovalDialog = {
             convId: String(convId || (data && data.conv_id) || ''),
             kind: this.resolveKind(data),
             requestId: rid, remaining: 0, timer: null, card: null, armed: false,
+            data: data,   // kept so a FAILED instant auto-allow (0 s) can still paint the card
         };
         this._autoApprovals[rid] = st;
         void this._armFromSettings(st);
@@ -563,7 +571,18 @@ const ApprovalDialog = {
         if (mode !== 'auto') return null;                    // manual: wait forever
         let s = parseInt(seconds, 10);
         if (!Number.isFinite(s)) s = 5;
-        return Math.min(3600, Math.max(1, s));
+        return Math.min(3600, Math.max(0, s));
+    },
+
+    /** Synchronous check for the render path: is this frame's kind set to auto-allow
+     *  with 0 seconds? Then the card must NEVER be painted - armAutoApprove delivers
+     *  the 'allow' the moment the frame arrives. Reads the cached runtime settings only
+     *  (never awaits), so a not-yet-synced client falls back to painting the card. */
+    instantAutoAllowed(data) {
+        if (this.resolveKind(data) === 'question') return false;
+        const rt = (typeof COOLEMS !== 'undefined' && COOLEMS.runtimeSettings) ? COOLEMS.runtimeSettings : null;
+        const a = rt && rt.approvals ? rt.approvals[this.resolveKind(data)] : null;
+        return !!(a && a.mode === 'auto' && parseInt(a.seconds, 10) === 0);
     },
 
     /** Resolve this request's auto-approve mode and start its 1 s countdown. */
@@ -573,6 +592,7 @@ const ApprovalDialog = {
         catch (e) { console.error('[APPROVAL-DIALOG] auto-approve settings read failed:', e); }
         if (this._autoApprovals[st.requestId] !== st) return;   // decided while we were reading
         if (seconds === null) { delete this._autoApprovals[st.requestId]; return; }
+        if (seconds === 0) { this._fireAutoAllow(st); return; }  // 0 s: allow instantly, no card
         st.remaining = seconds;
         st.armed = true;
         this._paintCountdown(st);
@@ -685,7 +705,14 @@ const ApprovalDialog = {
      */
     _autoAllowFailed(st, why) {
         const card = st.card;
-        if (!card || !card.querySelector || card.dataset.answered === '1') return;
+        // A 0-second auto-allow skipped the card on purpose. The delivery failed and the
+        // backend still waits with NO timeout, so paint the card now - answerable - instead
+        // of leaving the turn unrecoverable.
+        if (!card) {
+            if (st.data) this.appendCard(st.data, null, true);
+            return;
+        }
+        if (!card.querySelector || card.dataset.answered === '1') return;
         card.querySelectorAll('.exec-btn').forEach(b => { b.disabled = false; });
         const statusEl = card.querySelector('.exec-approval-status');
         if (statusEl) {

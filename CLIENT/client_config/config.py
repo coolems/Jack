@@ -397,7 +397,8 @@ def get_web_relay_address() -> Optional[str]:
 #                 (the original behavior - there is NO timeout).
 #       auto   -> the dialog still opens, but after python_exec_auto_approve_seconds
 #                 it approves itself and the code runs without a click.
-#   python_exec_auto_approve_seconds    : int 1..3600 (default 5)
+#   python_exec_auto_approve_seconds    : int 0..3600 (default 5; 0 = approve instantly,
+#                 the dialog is never shown)
 #   image_gen_tier                      : "auto" | "high" | "mid" | "low"  (2026-10-03, default "auto")
 #       Which model line generate_image() uses. 'auto' = classify by probed GPU VRAM;
 #       the other three pin that tier (same semantics as SERVER config IMAGE_GEN_TIER_OVERRIDE).
@@ -492,11 +493,12 @@ def get_runtime_settings() -> dict:
     if mode not in ("manual", "auto"):
         mode = PYTHON_EXEC_AUTO_APPROVE_DEFAULT
 
+    _raw_sec = settings.get("python_exec_auto_approve_seconds")
     try:
-        seconds = int(str(settings.get("python_exec_auto_approve_seconds") or "").strip())
+        seconds = int(str("" if _raw_sec is None else _raw_sec).strip())
     except (TypeError, ValueError):
         seconds = 0
-    if not (1 <= seconds <= 3600):
+    if not (0 <= seconds <= 3600):
         seconds = PYTHON_EXEC_AUTO_APPROVE_SECONDS_DEFAULT
 
     tier = str(settings.get("image_gen_tier") or "").strip().lower()
@@ -513,9 +515,10 @@ def get_runtime_settings() -> dict:
     question_color = _coerce_question_dialog_color(settings.get("question_dialog_color"))
 
     # (2026-07-18 unified consent dialog) per-kind auto-approve settings, fully detached:
-    # approvals[kind] = {"mode": "manual"|"auto", "seconds": int 1..3600} for all four
+    # approvals[kind] = {"mode": "manual"|"auto", "seconds": int 0..3600} for all four
     # kinds. The frontend starts a countdown from THAT kind's values when rendering the
-    # card; manual = wait forever (the original behavior).
+    # card; manual = wait forever (the original behavior). seconds = 0 means the card is
+    # never shown: the frontend auto-allows the request the moment its frame arrives.
     approvals = {}
     for _kind in CONSENT_KINDS:
         _mode_key, _sec_key = CONSENT_SETTING_KEYS[_kind]
@@ -531,10 +534,10 @@ def get_runtime_settings() -> dict:
         if _kind in CONSENT_NEVER_AUTO_KINDS:
             _mode = "manual"
         try:
-            _sec = int(str(settings.get(_sec_key) or "").strip())
+            _sec = int(str("" if settings.get(_sec_key) is None else settings.get(_sec_key)).strip())
         except (TypeError, ValueError):
             _sec = 0
-        if not (1 <= _sec <= 3600):
+        if not (0 <= _sec <= 3600):
             _sec = _def_sec
         approvals[_kind] = {"mode": _mode, "seconds": _sec}
     return {

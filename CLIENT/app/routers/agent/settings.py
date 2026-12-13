@@ -132,7 +132,7 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
 
             # (2026-10-02) Runtime tab fields: python_exec dialog behavior.
             #   python_exec_auto_approve        : "manual" (default, wait for the user) | "auto"
-            #   python_exec_auto_approve_seconds: 1..3600 (dialog auto-runs after this many seconds)
+            #   python_exec_auto_approve_seconds: 0..3600 (0 = auto-allow instantly, no dialog)
             if "python_exec_auto_approve" in data:
                 mode = str(data["python_exec_auto_approve"]).strip().lower()
                 if mode not in ("manual", "auto"):
@@ -140,13 +140,14 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                 current["python_exec_auto_approve"] = mode
 
             if "python_exec_auto_approve_seconds" in data:
-                raw_sec = str(data.get("python_exec_auto_approve_seconds") or "").strip()
+                _raw = data.get("python_exec_auto_approve_seconds")
+                raw_sec = str("" if _raw is None else _raw).strip()
                 try:
                     sec = int(raw_sec)
                 except (TypeError, ValueError):
                     return JSONResponse(status_code=400, content={"detail": "python_exec_auto_approve_seconds must be a whole number of seconds"})
-                if not (1 <= sec <= 3600):
-                    return JSONResponse(status_code=400, content={"detail": "python_exec_auto_approve_seconds must be between 1 and 3600"})
+                if not (0 <= sec <= 3600):
+                    return JSONResponse(status_code=400, content={"detail": "python_exec_auto_approve_seconds must be between 0 and 3600"})
                 current["python_exec_auto_approve_seconds"] = sec
             # (2026-07-18 unified consent dialog) per-kind auto-approve pairs for every
             # consent card kind - same validation as python_exec, fully detached keys.
@@ -163,12 +164,13 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                         return JSONResponse(status_code=400, content={"detail": _mode_key + " must be manual or auto"})
                     current[_mode_key] = _m
                 if _sec_key in data:
+                    _raw_s = data.get(_sec_key)
                     try:
-                        _s = int(str(data.get(_sec_key) or "").strip())
+                        _s = int(str("" if _raw_s is None else _raw_s).strip())
                     except (TypeError, ValueError):
                         return JSONResponse(status_code=400, content={"detail": _sec_key + " must be a whole number of seconds"})
-                    if not (1 <= _s <= 3600):
-                        return JSONResponse(status_code=400, content={"detail": _sec_key + " must be between 1 and 3600"})
+                    if not (0 <= _s <= 3600):
+                        return JSONResponse(status_code=400, content={"detail": _sec_key + " must be between 0 and 3600"})
                     current[_sec_key] = _s
 
             # (2026-10-03) Runtime tab field: image generator tier. generate_image reads this
