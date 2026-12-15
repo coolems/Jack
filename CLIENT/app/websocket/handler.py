@@ -22,7 +22,10 @@ from typing import Set
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.helpers import get_ws_client_ip
-from app.prompts import get_chat_prompt, get_system_prompt, with_response_language_tag, with_show_images_rule
+from app.prompts import (
+    get_chat_prompt, get_system_prompt,
+    with_response_language_tag, with_show_images_rule,
+)
 from app.schemas import WebSocketChatMessage
 from app.workspace_tree import is_workspace_id
 from client_config import load_search_engines

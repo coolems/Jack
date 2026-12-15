@@ -737,6 +737,26 @@ async def chat_stream(
                         model=model, oom=False, reason="Empty generation stream",
                     )
 
+                # Zero tokens WITH finish_reason "stop": Basalt maps an engine stop (serve RAM
+                # guard, engine error, cancel) to "stop" (serve/api/openai.py finish_reason),
+                # so a stopped request arrives as an empty answer. Returning it empty made the
+                # agent re-ask the same prompt - that is the loop the user sees. Fail once,
+                # non-retryable, naming the one place that says why.
+                if (not was_stopped and not stream_completion.damaged
+                        and not full_response.strip() and not accumulated_tool_calls
+                        and not completion_tokens):
+                    logger.error(
+                        "[STREAM] %s ended with 0 tokens (finish_reason=%r): the engine "
+                        "stopped the request without generating (RAM guard or engine error).",
+                        api_url, finish_reason,
+                    )
+                    raise RuntimeError(
+                        f"Backend {api_url} stopped the request before generating any tokens "
+                        f"(finish_reason={finish_reason!r}, 0 tokens). On Basalt this is the "
+                        "serve RAM guard or an engine error: see the engine log "
+                        "(~/.cache/basalt/<id>/engine.log), free RAM or lower max-context."
+                    )
+
                 if prompt_tokens == 0 and completion_tokens == 0:
                     logger.warning(
                         f"No token statistics received from llama.cpp! "

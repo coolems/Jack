@@ -373,10 +373,21 @@ class LlmBackend:
             return await self._probe_hosted()
 
         from ..http_client import get_async_client
+        from ..health import health_loading_reason
+        loading = ""
         try:
             client = await get_async_client()
             resp = await client.get(f"{self.api_url}/health", timeout=5.0, headers=self.headers)
             ok = resp.status_code == 200
+            if ok:
+                # Basalt: 200 with "loaded": false is a model still LOADING - not routable
+                # (requests would get 503, and /props blocks until the load ends).
+                try:
+                    loading = health_loading_reason(resp.json())
+                except Exception:
+                    loading = ""
+                if loading:
+                    ok = False
         except Exception as e:
             logger.debug("[REGISTRY] %s health probe failed: %s", self.label, e)
             ok = False
@@ -400,6 +411,8 @@ class LlmBackend:
                 )
         else:
             self.healthy = False
+            if loading:
+                self.last_error = loading
 
         if self.healthy:
             self._healthy_event.set()

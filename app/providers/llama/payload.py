@@ -1,9 +1,10 @@
 """Payload builder for llama.cpp /v1/chat/completions requests.
 
-Sampling defaults (top_p, top_k, min_p, presence_penalty) come from config.py - change
-them there, not here.
+Sampling defaults (top_p, top_k, min_p) come from config.py - change them there, not here.
+`presence_penalty` is sent only when the caller gives a value: omitted, the endpoint's own
+server default applies (Basalt config `presence-penalty`; llama.cpp's default is 0 anyway).
 """
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 from config import (
     LLAMA_SERVER_MAX_NEW_TOKENS,
@@ -22,7 +23,7 @@ def build_llama_payload(
     top_p: float = 0.8,
     top_k: int = 20,
     min_p: float = 0.0,
-    presence_penalty: float = 0.0,
+    presence_penalty: Optional[float] = None,
     thinking_kwargs: Dict = None,
     cache_prompt: bool = False,
 ) -> Dict:
@@ -59,8 +60,13 @@ def build_llama_payload(
         "top_p": top_p,
         "top_k": top_k,
         "min_p": min_p,
-        "presence_penalty": presence_penalty,
     }
+
+    # Only when asked for: an omitted field lets the endpoint's server default apply.
+    # (Basalt: per-request fields win over the config's presence-penalty, so sending 0.0
+    # here would switch off the loop-breaking penalty the starter configures.)
+    if presence_penalty is not None:
+        payload["presence_penalty"] = presence_penalty
 
     if tools:
         payload["tools"] = tools

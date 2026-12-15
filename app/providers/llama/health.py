@@ -66,6 +66,22 @@ def _get_all_model_folders() -> list:
     return _get_model_scan_dirs()
 
 
+def health_loading_reason(data) -> str:
+    """Reason text when a 200 /health body says the model is NOT loaded, else ''.
+
+    Basalt answers /health with 200 while a model loads:
+    {"status": "ok", "loaded": false, "loading": true, "percent": 42}.
+    That is not ready: requests sent during a load get 503 and the node must stay out of
+    routing until "loaded" is true. llama.cpp /health sends {"status": "ok"} with no
+    "loaded" key, which is why only an explicit loaded=false counts here.
+    """
+    if not isinstance(data, dict) or data.get("loaded") is not False:
+        return ""
+    pct = data.get("percent")
+    pct_txt = f" {pct:.0f}%" if isinstance(pct, (int, float)) and not isinstance(pct, bool) else ""
+    return f"model loading{pct_txt} (loaded=false)"
+
+
 class HealthChecker:
 
 
@@ -130,6 +146,16 @@ class HealthChecker:
             try:
                 resp = await client.get(f"{self._api_url}/health", headers=self._headers)
                 if resp.status_code == 200:
+                    # 200 with loaded=false (Basalt while a model loads) is NOT ready.
+                    try:
+                        loading = health_loading_reason(resp.json())
+                    except Exception:
+                        loading = ""
+                    if loading:
+                        self._is_healthy = False
+                        error_msg = f"{self._label} {loading}"
+                        logger.debug("%s (%s)", error_msg, self._api_url)
+                        return False, error_msg, []
                     try:
                         models_resp = await client.get(f"{self._api_url}/v1/models", headers=self._headers)
                         models_data = models_resp.json().get("data", [])

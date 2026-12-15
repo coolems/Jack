@@ -8,7 +8,8 @@ behavioural-rules yaml / example workflow), and the workspace-root rule shipped 
 (SERVER 'YOUR ROOT FOLDER' section + the CLIENT per-turn 'WORKSPACE FOR THIS TURN' block).
 
 After: the duplicate sections are gone; every unique rule is still present, worded the
-same. The prompt is 9 664 chars (-1 404, -12.7%).
+same. The prompt was 9 664 chars (-1 404, -12.7%); 2026-12-15 added the shared HOW TO
+WORK workflow rules for every model (10 414 chars).
 """
 
 import os
@@ -57,12 +58,23 @@ def test_every_unique_rule_is_still_present():
     full = _full_prompt()
     for needle in ("## PATH ARGUMENTS", "## CONSENT DIALOGS", "## REMEMBER",
                    "## TOOL RESULTS - READ THEM CAREFULLY", "## PLANNING PROTOCOL",
-                   "## RESPONSE RULES", "##You CANNOT change your working_root directory yourself.",
-                   "## EXTERNAL PATH ACCESS", "Never co a commit without user consent",
+                   "## RESPONSE RULES", "## You CANNOT change your working_root directory yourself.",
+                   "## EXTERNAL PATH ACCESS", "Never commit without user consent",
                    "FAST-TRACK RULE", "plan_<YYYYMMDD_HHMM>.md"):
         assert needle in full, needle
 
 
 def test_prompt_size_went_down():
     full = _full_prompt()
-    assert len(full) < 10_000, len(full)  # was 11 068
+    # 2026-12-15: the general HOW TO WORK rules (read first / quote to prove / exact
+    # arguments / one step at a time) apply to every model, not a per-engine section.
+    assert len(full) < 10_500, len(full)  # was 11 068 before dedupe
+
+
+def test_general_work_rules_are_in_the_shared_contract():
+    full = _full_prompt()
+    for needle in ("## HOW TO WORK - READ, THEN PROVE", "READ FIRST", "QUOTE TO PROVE",
+                   "A BUG NEEDS PROOF", "EXACT TOOL ARGUMENTS", "ONE STEP AT A TIME"):
+        assert needle in full, needle
+    assert "BASALT" not in full
+    assert not os.path.exists(os.path.join(REPO, "CLIENT", "app", "prompts", "basalt_model_prompt.py"))
