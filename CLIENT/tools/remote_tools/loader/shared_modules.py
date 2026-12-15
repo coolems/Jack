@@ -435,6 +435,11 @@ def install_shared_modules(sources: Dict[str, str],
             exec(source_code, exec_globals)
             mod.__dict__.update(exec_globals)
 
+            # Keep the delivered source on the module (2026-12-13): client-side code may
+            # need to materialize it as a REAL file (the background download worker is
+            # spawned as a bare OS process, which needs a path on disk).
+            mod.__remote_source__ = source_code
+
             # Register in sys.modules AND attach to its parent package / tools namespace.
             sys.modules[full_mod_name] = mod
             attach_to_parent(mod, mod_key)

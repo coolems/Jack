@@ -143,11 +143,19 @@
         if (status !== 'running' && status !== 'queued' && job.has_file) {
             actions += btn('eraseFile', 'Erase file', 'danger');
         }
+        // 'Open location' (lower-right corner, CSS margin-left:auto): only while the job
+        // still has something on disk - has_file is computed per poll from the real disk.
+        if (job.has_file) {
+            actions += btn('openLocation', 'Open location', 'open-location');
+        }
+        // The state badge (done / downloading / queued / any other) carries the full save
+        // path as its hover tooltip; the file NAME keeps the source URL as its tooltip.
+        var pathTitle = job.path ? ' title="' + _esc(job.path) + '"' : '';
         var errLine = (status === 'error' && job.error)
             ? '<div class="dl-card-error">' + _esc(String(job.error).slice(0, 300)) + '</div>' : '';
         return '<div class="dl-card" data-status="' + _esc(status) + '">' +
             '<div class="dl-card-top"><span class="dl-card-name" title="' + _esc(job.url || '') + '">' + name + '</span>' +
-            '<span class="dl-badge-state ' + _esc(status) + '">' + _esc(STATUS_LABEL[status] || status) + '</span></div>' +
+            '<span class="dl-badge-state ' + _esc(status) + '"' + pathTitle + '>' + _esc(STATUS_LABEL[status] || status) + '</span></div>' +
             '<div class="dl-bar"><i style="width:' + barPct + '%"></i></div>' +
             '<div class="dl-card-meta">' + _esc(metaParts.join(' · ')) + '</div>' +
             errLine +
@@ -225,6 +233,10 @@
         try { await _json('/' + encodeURIComponent(id) + '/restart', { method: 'POST' }); }
         catch (e) { console.warn('[downloads] restart failed:', e.message); }
         _pollState(true);
+    }
+    async function _openLocation(id) {
+        try { await _json('/' + encodeURIComponent(id) + '/open-location', { method: 'POST' }); }
+        catch (e) { _notify('Open location failed: ' + e.message, 'error'); }
     }
     function _notify(msg, kind) {
         // message.js defines showNotification(message, type); degrade to console when absent.
@@ -395,6 +407,7 @@
                 else if (act === 'restart') _restartJob(id);
                 else if (act === 'eraseJob') _eraseJobRow(id);
                 else if (act === 'eraseFile') _eraseFile(id);
+                else if (act === 'openLocation') _openLocation(id);
             });
         }
         // Always-on slow badge poll: the icon lights up when a download is active

@@ -216,8 +216,10 @@ async def _retry_same_messages(config, messages, model: str):
     """Re-send the SAME in-flight messages against *model* (bypasses call_provider_with_retry
     so a second outage is handled by the resume loop above, not by a fresh run).
 
-    ``tools=`` comes from getattr(..., "ollama_tools", None): the agentic config carries
-    the tool contract; the normal-mode config does not (plain chat has no tools)."""
+    ``tools=`` comes from the active turn context when present (turn-private schema), else
+    from the config seed; the normal-mode config carries no tools."""
+    turn_ctx = getattr(config, "turn_context", None)
+    tools = turn_ctx.tool_schema if turn_ctx is not None else getattr(config, "ollama_tools", None)
     return await config.provider.chat_stream(
         model,
         messages,
@@ -225,7 +227,7 @@ async def _retry_same_messages(config, messages, model: str):
         temperature=config.temperature,
         enable_thinking=config.enable_thinking,
         conv_id=config.conversation_id,
-        tools=getattr(config, "ollama_tools", None),
+        tools=tools,
         stop_event=config.stop_event,
     )
 

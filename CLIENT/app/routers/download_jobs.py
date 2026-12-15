@@ -1,6 +1,6 @@
 """Background download jobs API (/api/downloads/*).
 
-Endpoints: GET /state, POST /{id}/cancel|pause|resume|retry|restart, DELETE /{id}
+Endpoints: GET /state, POST /{id}/cancel|pause|resume|retry|restart|open-location, DELETE /{id}
 (erase entry; ?erase_file=true sends the file to the OS recycle bin), DELETE /history.
 
 THE DATABASE IS THE ONLY STORE. One table (chat_history.db -> download_jobs) holds every
@@ -117,17 +117,45 @@ def _live_worker_pid(conn: sqlite3.Connection):
 
 
 def _public_row(row: dict, live_pid) -> dict:
-    """Add the two read-time facts the panel needs, without rewriting stored rows.
+    """Add the read-time facts the panel needs, without rewriting stored rows.
 
     status: a 'running' row whose owner is not the live worker is reported as 'interrupted'.
     has_file: whether the downloaded file or its .part exists right now - the panel uses
-    it to decide whether 'Erase file' should render at all (nothing to erase, no button).
+    it to decide whether 'Erase file' / 'Open location' should render at all.
+    path: full destination path (dir + filename) - the panel shows it in the status
+    tooltip; the open-location endpoint resolves the same path from the stored row.
     """
     pub = {k: v for k, v in row.items() if not str(k).startswith("_")}
     if pub.get("status") == "running" and int(pub.get("pid") or 0) != int(live_pid or -1):
         pub["status"] = "interrupted"
     pub["has_file"] = _has_file(row)
+    pub["path"] = _file_paths(row)[0]
     return pub
+
+
+def _subprocess_allowed() -> tuple:
+    """SERVER-delivered subprocess permission gate (same contract as /api/reveal).
+
+    Opening the OS file manager starts explorer.exe / open / xdg-open, a child-process
+    execution surface, so the gate the Files panel's "Show in explorer" uses applies here.
+    """
+    from app.keys import is_subprocess_allowed
+    return is_subprocess_allowed()
+
+
+def _reveal_command(target: str, is_file: bool) -> list:
+    """argv that reveals *target* in the OS file manager: a file is SELECTED, a folder opens."""
+    if sys.platform == "win32":
+        explorer = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "explorer.exe")
+        if not os.path.isfile(explorer):
+            explorer = "explorer.exe"
+        # '/select,<path>' is ONE argv element and CreateProcess quotes it - no shell parses
+        # it, so spaces and ',' inside the name survive (explorer splits on the FIRST comma).
+        return [explorer, ("/select," + target) if is_file else target]
+    if sys.platform == "darwin":
+        return ["open", "-R", target] if is_file else ["open", target]
+    folder = os.path.dirname(target) if is_file else target
+    return ["xdg-open", folder]
 
 
 def _recycle_path(path: str) -> bool:
@@ -205,25 +233,80 @@ def _worker_script() -> str:
         path = os.path.normpath(os.path.join(str(root), WORKER_SCRIPT_REL))
         if os.path.isfile(path):
             return path
+    # Last resort (2026-12-13): the SERVER-delivered worker source materialized by
+    # download_jobs_utils (<CLIENT>/tools/download_worker/). This is the only copy a
+    # standalone CLIENT has on disk, so the router must find it too - otherwise Retry /
+    # Resume / orphan-repair could never restart the worker outside the SERVER repo.
+    try:
+        from tools.web_interact import download_jobs_utils as _dju
+        return _dju.worker_script_path()
+    except Exception as e:
+        logger.debug(f"download jobs: delivered-worker fallback unavailable ({e})")
     return ""
+
+
+def _terminate_pid(pid) -> None:
+    """Close a leftover worker process; never raises.
+
+    A worker frozen in a stalled socket read (bad connection) stops beating but stays
+    alive, so the replacement must close it instead of piling up python processes.
+    """
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return
+    if pid <= 0:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10.0, check=False)
+        else:
+            os.kill(pid, 15)
+    except Exception as e:
+        logger.debug(f"download jobs: cannot terminate leftover worker pid {pid} ({e})")
+
+
+def _kill_registered_worker(conn: sqlite3.Connection) -> None:
+    """Close the worker registered in the slot before a replacement is spawned.
+
+    The Downloads panel polls /state on every refresh and orphan-repair calls
+    _spawn_worker() from it, so without this a stalled predecessor would be left in the
+    air and every poll would add ANOTHER worker process.
+    """
+    pid, _beat = _worker_row(conn)
+    if not pid:
+        return
+    _terminate_pid(pid)
+    try:
+        conn.execute("DELETE FROM download_worker WHERE id=1 AND pid=?", (pid,))
+        conn.commit()
+    except sqlite3.Error as e:
+        logger.debug(f"download jobs: cannot clear worker row ({e})")
 
 
 def _spawn_worker(conn: sqlite3.Connection) -> int | None:
     """Start the detached worker if none is running; return its pid (or None).
 
     It talks straight to the same database file, so there is no state handover: the row
-    the caller just queued is all the worker needs.
+    the caller just queued is all the worker needs. A registered-but-not-beating worker is
+    terminated first - its process is frozen, not gone.
     """
     live = _live_worker_pid(conn)
     if live:
         return live
+    _kill_registered_worker(conn)
     script = _worker_script()
     if not script:
         logger.warning("download jobs: cannot locate bg_download_worker.py")
         return None
     kwargs = {}
     if sys.platform == "win32":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200   # DETACHED | NEW_PROCESS_GROUP
+        # DETACHED | NEW_PROCESS_GROUP | CREATE_NO_WINDOW: the worker must never get a
+        # console window of its own - that window used to pop up and steal focus on
+        # every retry, which is exactly what the user sees on a bad connection.
+        kwargs["creationflags"] = (0x00000008 | 0x00000200 | 0x08000000)
     else:
         kwargs["start_new_session"] = True
     try:
@@ -394,6 +477,43 @@ def create_download_jobs_router() -> APIRouter:
             return {"ok": True}
         finally:
             conn.close()
+
+    @router.post("/{job_id}/open-location")
+    async def open_location(job_id: str):
+        """Reveal a job's downloaded file (or its folder) in the OS file manager.
+
+        The target comes ONLY from the stored job row (dir + filename) - never from the
+        request - and must exist on disk right now: the final file, else its .part, else
+        the destination folder itself. The panel renders the button only while has_file
+        is true, so a 404 here means the file vanished after the last poll.
+        """
+        allowed, reason = _subprocess_allowed()
+        if not allowed:
+            raise HTTPException(status_code=403, detail=reason)
+        conn = _conn()
+        try:
+            row = _get_row(conn, job_id)
+        finally:
+            conn.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail="download job not found")
+        final_path, part_path = _file_paths(row)
+        if not final_path:
+            raise HTTPException(status_code=400, detail="download job has no saved path")
+        if os.path.isfile(final_path):
+            target, is_file = final_path, True
+        elif os.path.isfile(part_path):
+            target, is_file = part_path, True
+        elif os.path.isdir(os.path.dirname(final_path)):
+            target, is_file = os.path.dirname(final_path), False
+        else:
+            raise HTTPException(status_code=404, detail="the file is no longer on disk")
+        try:
+            subprocess.Popen(_reveal_command(target, is_file))
+        except Exception as e:
+            logger.error(f"download jobs: cannot open location for {job_id} ({e})")
+            raise HTTPException(status_code=500, detail=str(e))
+        return {"ok": True, "path": target}
 
     @router.delete("/{job_id}")
     async def erase_job(job_id: str, erase_file: bool = False):

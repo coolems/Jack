@@ -96,6 +96,8 @@ from .config import (
     # --- Provider Defaults ---
     PROVIDER_DEFAULT_TIMEOUT,
     PROVIDER_DEFAULT_TEMPERATURE,
+    PROVIDER_STREAM_WAIT_TIMEOUT_SEC,
+    PROVIDER_STREAM_IDLE_TIMEOUT_SEC,
 
     # --- Agentic Loop ---
     AGENTIC_MAX_TOOL_ITERATIONS,
@@ -105,10 +107,13 @@ from .config import (
     AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
     AGENTIC_REPEAT_CALL_WINDOW,
     AGENTIC_MAX_CONSECUTIVE_SAME_TOOL,
-    AGENTIC_ITERATION_TIMEOUT_SEC,
     AGENTIC_TOOL_OUTPUT_MAX_CHARS,
+    AGENTIC_TOOL_RESULT_MAX_CHARS,
+    AGENTIC_TOOL_RESULT_TAIL_CHARS,
+    AGENTIC_TOOL_RESULT_SPILL_KEEP,
     AGENTIC_MAX_TOOL_ARGS_CHARS,
     AGENTIC_TRUNCATION_RESUME_THINKING,
+    AGENTIC_NOTICE_TTL_ITERATIONS,
 
     # --- Database ---
     DB_PATH,
@@ -121,6 +126,7 @@ from .config import (
     FILE_EXEC_OUTPUT_TRUNCATE_CHARS,
     FILE_EXEC_ERROR_TRUNCATE_CHARS,
     FILE_EXEC_TIMEOUT,
+    FILE_EXEC_MAX_TIMEOUT,
     PYEXEC_ABORT_RESULT_PREFIX,
 
     # --- Derived Helpers ---
@@ -132,6 +138,8 @@ from .config import (
     # SERVER updates at runtime (context window, model).
     get_context_window,
     set_context_window,   # adopt the SERVING model's window from a stats frame
+    context_window_scope,        # (2026-12-15 M7) per-turn/sub-agent window override
+    reset_context_window_scope,
     get_model_name,
     _load_settings,
     _save_settings,

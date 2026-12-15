@@ -5,6 +5,7 @@ SERVER via WebSocket relay, direct LLM access is BLOCKED in CLIENT code. Server 
 comes from the Settings UI -> settings.json, the SINGLE SOURCE OF TRUTH. Server config
 with secrets lives in root config/config.py, never in the CLIENT distribution."""
 
+import contextvars
 import logging
 import os
 from typing import Optional
@@ -12,6 +13,12 @@ from typing import Optional
 
 # --- Context / Token Limits ---
 CONTEXT_WINDOW_TOKENS: int | None = None  # Set dynamically from SERVER during auth handshake - NO fallback
+# Per-turn override (2026-12-15 M7): a running turn gets its own window snapshot/update via
+# AgentTurnContext.activate(), so two concurrent turns (or a sub-agent) never overwrite each
+# other's budget through the process-wide default above.
+_context_window_override: contextvars.ContextVar = contextvars.ContextVar(
+    "_context_window_override", default=None
+)
 HISTORY_CONTEXT_FRACTION: float = 0.90
 CHARS_PER_TOKEN: float = 4.0
 SYSTEM_PROMPT_TOKENS_ESTIMATE: int = 2000
@@ -693,7 +700,20 @@ MODEL_NAME: str = ""  # Auto-detected from SERVER loaded models at runtime do no
 # NOTE: CHROME_CDP_PORT is NOT defined here — the SERVER ships it to CLIENT-side browser tools via config_constants (server SoT).
 
 # --- Provider Defaults ---
-PROVIDER_DEFAULT_TIMEOUT: int = 9300    # HTTP/WS timeout (s) for provider API calls — single source of truth (was also exported as API_TIMEOUT; alias removed)
+PROVIDER_DEFAULT_TIMEOUT: int = 9300    # OVERALL ceiling (s) for one provider call — single source of truth (was also exported as API_TIMEOUT; alias removed)
+# (2026-12-15 M3) CHAT-STREAM WATCHDOGS. PROVIDER_DEFAULT_TIMEOUT used to be the single
+# ws.recv() timeout of every provider call, so a SERVER that accepted the request and then
+# went silent hung the agent for 2.6 h with no watchdog. The stream now treats every frame
+# as proof of life and bounds silence per phase (see coolems_client/stream_core.py):
+#   - WAIT: request sent, the SERVER has not started answering yet (it may sit in the queue
+#           behind another generation) -> PROVIDER_STREAM_WAIT_TIMEOUT_SEC of silence.
+#   - IDLE: the answer started (queue_start / content / ...) -> PROVIDER_STREAM_IDLE_TIMEOUT_SEC
+#           of silence between frames. The SERVER's own stall watchdog is <= 600 s on every
+#           backend (llama / OpenAI / DeepSeek), so a healthy SERVER sends its error frame
+#           first; 900 s is the client-side backstop for a wedged SERVER.
+# PROVIDER_DEFAULT_TIMEOUT stays the hard ceiling for the whole call.
+PROVIDER_STREAM_WAIT_TIMEOUT_SEC: int = 1800
+PROVIDER_STREAM_IDLE_TIMEOUT_SEC: int = 900
 # Generation temperature default for CLIENT-side provider calls (mirrors the SERVER's LLAMA_SERVER_TEMP).
 PROVIDER_DEFAULT_TEMPERATURE: float = 0.6
 
@@ -737,11 +757,25 @@ AGENTIC_MAX_CONSECUTIVE_SAME_TOOL: int = 6
 #: legitimate trimming - never a reason to stop the run. The guardian fires on TRIM NO-OP
 #: (stuck_at_limit) instead; the trim log still shows "before -> after" + removed=N tok, so a
 #: large discard stays visible without a second threshold to maintain.
-AGENTIC_ITERATION_TIMEOUT_SEC: int = 180          # Timeout per single provider call iteration (3 minutes)
+# (2026-12-15 M3) AGENTIC_ITERATION_TIMEOUT_SEC was REMOVED: it was never read anywhere, and a
+# wall-clock cap per iteration is the wrong tool anyway - a legitimate long reasoning generation
+# runs for minutes. Stall detection belongs to the chat-stream watchdog (PROVIDER_STREAM_*_SEC).
 # UI frame budget for the `tool_end` notification only (the chat's last-tool strip shows the
-# real result). The ReAct history is NOT trimmed here - it keeps what the tool returned
-# (image data sanitized separately). 160 chars hid the whole tool result from the UI.
+# result preview). The ReAct history is bounded separately by AGENTIC_TOOL_RESULT_MAX_CHARS
+# below (image data sanitized separately). 160 chars hid the whole tool result from the UI.
 AGENTIC_TOOL_OUTPUT_MAX_CHARS: int = 6000
+
+# (2026-12-15) PER-RESULT HISTORY BOUND: the most characters ONE tool result may put into the
+# ReAct loop history. Before this, the loop appended whatever a tool returned, so a few
+# oversized results could fill the whole window and trip the context guardian (run ends
+# early). 24,000 chars (~6K tokens) leaves every legitimate single result whole (read_file
+# returns <= 20,000-char pages, python_exec ~10K stdout) and cuts only outliers - the head
+# and the last AGENTIC_TOOL_RESULT_TAIL_CHARS chars are kept, and the full text spills to
+# .temp/spill/ so the AI can page through it with read_file.
+AGENTIC_TOOL_RESULT_MAX_CHARS: int = 24000
+AGENTIC_TOOL_RESULT_TAIL_CHARS: int = 6000
+# Newest tool-result spill files kept in .temp/spill (older ones are pruned on each spill).
+AGENTIC_TOOL_RESULT_SPILL_KEEP: int = 40
 
 # (2026-11-21) PRE-FLIGHT TOOL-ARGUMENT BUDGET: reject a single tool call whose serialized
 # arguments exceed this many characters BEFORE it is executed, with a targeted notice asking
@@ -759,6 +793,12 @@ AGENTIC_MAX_TOOL_ARGS_CHARS: int = 12000
 # maps to reasoning_effort="none" (or enable_thinking=false) in the serving node's own
 # vocabulary, so the continuation really is emitted without a reasoning block.
 AGENTIC_TRUNCATION_RESUME_THINKING: str = "none"
+
+#: (2026-12-15) Lifetime of a transient loop corrective notice, counted in loop iterations.
+#: A notice emitted at iteration N expires at the top of iteration N+ttl (default 2 = one
+#: following provider request). Keeps a "you are stalled"/"use smaller payloads" notice
+#: from sitting in the live context for the rest of the run after the condition is gone.
+AGENTIC_NOTICE_TTL_ITERATIONS: int = 2
 
 # --- Database ---
 # FIX (2026-08-17): anchor the DB file to the CLIENT start point (<CLIENT>/) instead of
@@ -779,6 +819,10 @@ FILE_MAX_WRITE_BYTES: int = 3221225472
 FILE_EXEC_OUTPUT_TRUNCATE_CHARS: int = 10000
 FILE_EXEC_ERROR_TRUNCATE_CHARS: int = 2000
 FILE_EXEC_TIMEOUT: int = 300
+# (2026-12-15 M3) Upper bound for a python_exec call's own `timeout` argument (default
+# FILE_EXEC_TIMEOUT). It used to be a hard-coded 86400 s (24 h) - a blocking tool call could
+# hold the whole agentic turn for a day. Server config/config.py is the source of truth.
+FILE_EXEC_MAX_TIMEOUT: int = 3600
 # Abort-result marker shared with the delivered python_exec tool (SERVER
 # config/config.py is the source of truth - keep this value in sync with it).
 # tool_executor.py detects the user abort with result_str.startswith(<this>), and
@@ -812,16 +856,17 @@ def get_provider_name() -> str:
     
 
 def max_history_tokens() -> int:
-    """Max history tokens from the SERVER-provided context window.
+    """Max history tokens from the active turn's (or global) context window.
 
-    Raises RuntimeError when CONTEXT_WINDOW_TOKENS has not arrived yet - no hardcoded value."""
-    if CONTEXT_WINDOW_TOKENS is None:
+    Raises RuntimeError when no context window has arrived yet - no hardcoded value."""
+    window = get_context_window()
+    if window is None:
         raise RuntimeError(
             "CONTEXT_WINDOW_TOKENS not set - SERVER handshake not completed. "
             "This should never happen in normal operation as context_window "
             "is received from SERVER during auth_ok."
         )
-    return int(CONTEXT_WINDOW_TOKENS * HISTORY_CONTEXT_FRACTION)
+    return int(window * HISTORY_CONTEXT_FRACTION)
 
 
 def estimate_tokens(text: str) -> int:
@@ -837,20 +882,40 @@ def estimate_tokens(text: str) -> int:
 # (always TypeError) and had zero callers. Live readers below replace import-time
 # captures of CONTEXT_WINDOW_TOKENS / MODEL_NAME, which the SERVER rewrites at runtime
 # via apply_auth_info() -- a name imported once at module load would keep the stale value.
-def get_context_window() -> int:
-    """Live read of CONTEXT_WINDOW_TOKENS (SERVER may it after every auth)."""
+def get_context_window() -> int | None:
+    """Live read of the context window (per-turn override first, global default second)."""
+    override = _context_window_override.get()
+    if override is not None:
+        return override
     return CONTEXT_WINDOW_TOKENS
 
 
-def set_context_window(window, source: str = "") -> int | None:
-    """Adopt *window* as the live CONTEXT_WINDOW_TOKENS; return the value now in force.
+def context_window_scope(window) -> contextvars.Token:
+    """Enter an isolated context-window override for the current task.
 
-    The window has two sources and the NARROWER one used to win by accident: the auth
-    handshake can only report a fleet-wide figure, while every stats frame carries the
-    window of the backend that actually answered (TokenStats.context_window - the same
-    number the UI status bar renders). Writing the serving model's window here keeps the
-    trim budget, the context guardian and the status bar on ONE number, so a notice can no
-    longer claim "92% full" while most of the window is free.
+    Returns the ContextVar token the caller MUST pass to reset_context_window_scope()
+    when the turn/sub-agent ends. A None window keeps the global default live.
+    """
+    try:
+        value = int(window) if window is not None else None
+    except (TypeError, ValueError):
+        value = None
+    if value is not None and value <= 0:
+        value = None
+    return _context_window_override.set(value)
+
+
+def reset_context_window_scope(token) -> None:
+    """Restore the previous context-window override (paired with context_window_scope)."""
+    _context_window_override.reset(token)
+
+
+def set_context_window(window, source: str = "") -> int | None:
+    """Adopt *window* as the live window; return the value now in force.
+
+    When a turn context override is active (AgentTurnContext.activate()), only THIS task's
+    override changes - a stats frame from one concurrent turn cannot rewrite another turn's
+    budget. Outside a turn context the process-wide default is updated (auth handshake).
 
     Missing/zero/unchanged values are a no-op (this is called on every stats frame).
     """
@@ -858,8 +923,23 @@ def set_context_window(window, source: str = "") -> int | None:
     try:
         value = int(window or 0)
     except (TypeError, ValueError):
-        return CONTEXT_WINDOW_TOKENS
-    if value <= 0 or value == CONTEXT_WINDOW_TOKENS:
+        return get_context_window()
+    if value <= 0:
+        return get_context_window()
+    override = _context_window_override.get()
+    if override is not None:
+        if value != override:
+            _context_window_override.set(value)
+            logging.getLogger("COOLEMS").info(
+                f"[CLIENT] turn context_window {override} -> {value} (source: {source or 'unknown'})"
+            )
+        # The global default still records the last serving backend's window for FUTURE
+        # turns and the status endpoint; already-active turns keep their own override, so
+        # this write cannot change another running turn's budget.
+        if value != CONTEXT_WINDOW_TOKENS:
+            CONTEXT_WINDOW_TOKENS = value
+        return value
+    if value == CONTEXT_WINDOW_TOKENS:
         return CONTEXT_WINDOW_TOKENS
     previous = CONTEXT_WINDOW_TOKENS
     CONTEXT_WINDOW_TOKENS = value

@@ -1,23 +1,32 @@
 """Schema management + request_tools / markup auto-recovery (loop-owned control-flow tools)."""
+import hashlib
 import json
 import logging
 from typing import List, Dict, Any, Optional
 
 from ..tool_arguments import input_error
+from .notices import markup_recovered_text
+from .turn_context import schema_of, set_schema
 
 logger = logging.getLogger("COOLEMS.Logic.ReactLoop")
+
+# Schema token cost memo: the schema sent at the start of every turn is the same JSON for a
+# given model, so its exact count is remembered instead of paying a tokenize round-trip each
+# turn. Bounded - the oldest entry is evicted past _SCHEMA_COST_CACHE_MAX entries.
+_SCHEMA_COST_CACHE: Dict[tuple, int] = {}
+_SCHEMA_COST_CACHE_MAX = 32
 
 
 def _schema_by_name(config: Any) -> Dict[str, Dict]:
     """Map tool name -> function def, built ONCE per batch (not once per tool call).
 
     Hoisted out of the per-tool-call loop: the previous code rebuilt this whole dict for
-    every tool in a multi-tool batch (O(tools x calls)). ``request_tools`` can grow
-    ``config.ollama_tools`` mid-batch, so callers re-invoke this helper right after that
-    intercept to keep later calls in the same batch seeing the grown schema.
+    every tool in a multi-tool batch (O(tools x calls)). ``request_tools`` can grow the
+    active context schema mid-batch (schema_of resolves the turn context), so callers
+    re-invoke this helper right after that intercept to keep later calls seeing it.
     """
     schema: Dict[str, Dict] = {}
-    for _d in getattr(config, "ollama_tools", None) or []:
+    for _d in schema_of(config):
         _func = _d.get("function") if isinstance(_d, dict) else None
         if isinstance(_func, dict) and _func.get("name"):
             schema[_func["name"]] = _func
@@ -25,22 +34,34 @@ def _schema_by_name(config: Any) -> Dict[str, Dict]:
 
 
 async def _schema_token_cost(config: Any, tools: List[Dict]) -> int:
-    """Exact token cost of the tool schema, counted ONCE by the server tokenizer.
+    """Exact token cost of the tool schema, memoized per (model, schema JSON).
 
     The schema is sent with every provider request, so its cost is real and must be
     reserved in the message/trim budgets. The server counts it exactly (llama.cpp
-    /tokenize); a chars/4 estimate is used only when the tokenizer is unavailable
-    (deepseek backend / llama down). The caller caches the result in ``est_tools_tokens``
-    and re-counts only when ``_refresh_local_tools`` reports a schema change.
+    /tokenize) - ONE round-trip per distinct (model, schema), not per turn: the same
+    schema returns the memoized number. A chars/4 estimate is used only when the
+    tokenizer is unavailable (deepseek backend / llama down). The caller caches the
+    result in ``est_tools_tokens`` and re-counts only when the schema changes.
     """
     if not tools:
         return 0
+    try:
+        schema_json = json.dumps(tools)
+    except (TypeError, ValueError):
+        schema_json = str(tools)
+    key = (getattr(config, "model", None) or "", hashlib.sha256(schema_json.encode("utf-8")).hexdigest())
+    cached = _SCHEMA_COST_CACHE.get(key)
+    if cached is not None:
+        return cached
     provider = getattr(config, "provider", None)
     tok = getattr(provider, "tokenize", None)
     if callable(tok):
         try:
-            exact = await tok(json.dumps(tools), model=getattr(config, "model", None))
+            exact = await tok(schema_json, model=getattr(config, "model", None))
             if isinstance(exact, int) and exact >= 0:
+                if len(_SCHEMA_COST_CACHE) >= _SCHEMA_COST_CACHE_MAX:
+                    _SCHEMA_COST_CACHE.pop(next(iter(_SCHEMA_COST_CACHE)))
+                _SCHEMA_COST_CACHE[key] = exact
                 return exact
         except Exception as e:  # pragma: no cover - fallback keeps the budget chain alive
             logger.debug(f"[AGENTIC.DEBUG] react_loop - exact schema count unavailable ({e}); using //4")
@@ -48,7 +69,7 @@ async def _schema_token_cost(config: Any, tools: List[Dict]) -> int:
 
 
 async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
-    """Re-merge the CLIENT-LOCAL tool definitions into ``config.ollama_tools``.
+    """Re-merge the CLIENT-LOCAL tool definitions into the active turn schema.
 
     The schema is built ONCE per turn by the websocket handler, so a tool that becomes
     available mid-turn (an MCP server enabled in Settings > MCP and connected afterwards)
@@ -60,7 +81,7 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     churn, no log line). Never raises - a failed refresh keeps the previous schema.
     """
     orch = getattr(config, "tool_orchestrator", None)
-    old = list(getattr(config, "ollama_tools", None) or [])
+    old = list(schema_of(config) or [])
     if orch is None or not old:
         return None
     try:
@@ -99,8 +120,7 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
         f"(added: {sorted(new_names - old_names) or 'none'}; "
         f"removed: {sorted(old_names - new_names) or 'none'})"
     )
-    config.ollama_tools = new
-    return new
+    return set_schema(config, new)
 
 
 def _mcp_instructions_for_tools(config: Any, tool_names: List[str]) -> str:
@@ -122,43 +142,18 @@ def _mcp_instructions_for_tools(config: Any, tool_names: List[str]) -> str:
         return ""
 
 
-async def _handle_request_tools_categories_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
-    """Intercept a request_tools_categories call: return the category index, never dispatch.
-
-    The discovery step of the category-based flow: the model asks which tool categories
-    exist, gets the SERVER-shipped category -> tools index as the tool result, and then
-    calls request_tools with the category it needs. The schema is unchanged (the two
-    control-flow tools are already in it), so None is returned.
-    """
-    tool_id = tc.get("id", "")
-    orch = getattr(config, "tool_orchestrator", None)
-    if orch is None:
-        messages.append({"role": "tool", "content": "Error: request_tools unavailable (no tool orchestrator).",
-                         "tool_call_id": tool_id})
-        return None
-    try:
-        content = orch.get_tool_catalog().strip()
-        if not content:
-            logger.warning(
-                "[AGENTIC.DEBUG] react_loop - request_tools_categories returned EMPTY "
-                "(SERVER shipped no tool_category_index)"
-            )
-            content = "No tool categories available."
-    except Exception as e:
-        logger.error(f"[AGENTIC.DEBUG] react_loop - request_tools_categories failed: {e}")
-        content = f"Error listing categories: {e}"
-    messages.append({"role": "tool", "content": content, "tool_call_id": tool_id})
-    logger.info(f"[AGENTIC.DEBUG] react_loop - request_tools_categories -> {len(content)} chars of category index")
-    return None
-
-
 async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]) -> Optional[List[Dict]]:
     """Intercept a request_tools call: grow the schema, never dispatch to ToolExecutor.
 
     request_tools is the lazy-schema escape hatch owned by the loop. It resolves the
     requested names (+ their folder families) via the orchestrator, sets the grown schema
-    on config, appends a synthetic tool result, and returns the new schema so the caller
-    can re-count its token cost. Returns None when no orchestrator is available.
+    on config, appends a one-line confirmation as the tool result, and returns the new
+    schema so the caller can re-count its token cost. Returns None when no orchestrator
+    is available.
+
+    The result is text-only on purpose: the added tools ride the NATIVE tools payload of
+    every following request, so pasting their schemas again as a tool message would pay
+    for the same definitions twice and keep them in context for the rest of the run.
     """
     func = tc.get("function", {}) if isinstance(tc, dict) else {}
     tool_id = tc.get("id", "")
@@ -184,12 +179,12 @@ async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]
         return d.get("function", {}).get("name", "") if isinstance(d, dict) else ""
 
     try:
-        current = list(getattr(config, "ollama_tools", None) or [])
+        current = list(schema_of(config) or [])
         current_names = {_name_of(d) for d in current}
         new_schema = await orch.inject_tools(
             current, names, api_key=getattr(config, "api_key", None),
         )
-        config.ollama_tools = new_schema
+        new_schema = set_schema(config, new_schema)
         added_defs = [d for d in new_schema if _name_of(d) not in current_names]
         added = sorted(_name_of(d) for d in added_defs)
         available = {_name_of(d) for d in new_schema}
@@ -197,13 +192,7 @@ async def _handle_request_tools_call(tc: Dict, config: Any, messages: List[Dict]
         other = sorted(set(names) - available)
         if other:
             content += (f" Unknown names: {other}. "
-                        "Call request_tools_categories to see the exact category and tool names.")
-        # The full calling contract of every tool that just entered the schema: the model
-        # must never guess parameters from a one-line purpose.
-        from tools.remote_tools.orchestrator import schemas_text as _schemas_text
-        _schemas = _schemas_text(added_defs)
-        if _schemas:
-            content += "\n\nFull schemas of the loaded tools:\n" + _schemas
+                        "Use the category index in your prompt for exact category and tool names.")
         # MCP notes are lazy like the schemas: surface a server's own usage instructions
         # only now that its tools were actually pulled into this turn's schema.
         _mcp_notes = _mcp_instructions_for_tools(config, added)
@@ -227,6 +216,8 @@ async def _recover_markup_tools(
     messages: List[Dict],
     names: List[str],
     injected_names: set,
+    notices: Any = None,
+    iteration: int = 0,
 ) -> Optional[List[Dict]]:
     """Auto-recover a tool call the model wrote as literal text.
 
@@ -238,7 +229,7 @@ async def _recover_markup_tools(
     the caller falls back to a warning and normal flow.
     """
     orch = getattr(config, "tool_orchestrator", None)
-    current = list(getattr(config, "ollama_tools", None) or [])
+    current = list(schema_of(config) or [])
 
     def _name_of(d: Any) -> str:
         return d.get("function", {}).get("name", "") if isinstance(d, dict) else ""
@@ -257,21 +248,21 @@ async def _recover_markup_tools(
         logger.error(f"[AGENTIC.DEBUG] react_loop - markup auto-recovery failed: {e}")
         return None
 
-    config.ollama_tools = new_schema
+    new_schema = set_schema(config, new_schema)
     added = sorted(_name_of(d) for d in new_schema if _name_of(d) not in existing)
     if not added:
         # The names were not in the catalog (hallucinated) - nothing grew, so do not loop.
         return None
 
-    _notice = (
-        "[SYSTEM NOTICE] You wrote a tool call as plain text because that tool was not in "
-        f"your available schema. It is now available natively: {', '.join(added)}. Re-issue "
-        "the call as a REAL tool call (not as text) and continue."
-    )
+    _notice = markup_recovered_text(added)
     _mcp_notes = _mcp_instructions_for_tools(config, added)
     if _mcp_notes:
         _notice += "\n\n" + _mcp_notes
-    messages.append({"role": "user", "content": _notice})
+    if notices is not None:
+        notices.remove(messages, "markup_invalid")
+        notices.emit(messages, "markup_recovered", _notice, iteration=iteration)
+    else:
+        messages.append({"role": "user", "content": _notice})
     logger.info(
         f"[AGENTIC.DEBUG] react_loop - markup auto-recovery: {sorted(fresh)} -> schema "
         f"{len(new_schema)} tool(s), added {added}"

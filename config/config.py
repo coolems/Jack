@@ -366,7 +366,10 @@ WEB_SEARCH_SEARXNG_INSTANCES: list = [
 # --- File Handling (shipped to CLIENT tools via config_constants) ---
 FILE_EXEC_OUTPUT_TRUNCATE_CHARS: int = 10000            # Max python_exec output chars
 FILE_EXEC_ERROR_TRUNCATE_CHARS: int = 2000              # Max python_exec error chars
-FILE_EXEC_TIMEOUT: int = 300                            # Timeout (s) for python_exec (5 minutes)
+FILE_EXEC_TIMEOUT: int = 300                            # Default timeout (s) for python_exec (5 minutes)
+# (2026-12-15 M3) Upper bound for python_exec's own `timeout` argument (was a hard-coded
+# 86400 s = 24 h inside the tool). Shipped to the CLIENT tool via config_constants.
+FILE_EXEC_MAX_TIMEOUT: int = 3600
 # (2026-12-09) SINGLE SOURCE OF TRUTH for the python_exec user-abort result marker.
 # tools/exec_tools/python_exec.py (_format_aborted) STARTS the aborted result with this
 # prefix; CLIENT/logic/tool_executor.py detects the abort with

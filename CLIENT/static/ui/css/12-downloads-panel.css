@@ -107,6 +107,7 @@
 .dl-badge-state {
     font-size: 10px; font-weight: 700; text-transform: uppercase;
     letter-spacing: 0.4px; flex-shrink: 0;
+    cursor: help; /* its tooltip is the file's full save path on disk */
 }
 .dl-badge-state.running, .dl-badge-state.done { color: #22c55e; }
 .dl-badge-state.error { color: #ef4444; }
@@ -156,6 +157,8 @@
 .dl-btn:hover { background: var(--border); }
 .dl-btn.danger { border-color: var(--danger, #ef4444); color: var(--danger, #ef4444); background: transparent; }
 .dl-btn.danger:hover { background: rgba(239,68,68,0.12); }
+/* 'Open location' sits alone in the card's lower-right corner (last action row item) */
+.dl-btn.open-location { margin-left: auto; }
 
 .dl-empty {
     font-size: 12px; color: var(--text-muted);

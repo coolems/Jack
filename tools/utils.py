@@ -1,3 +1,5 @@
+import contextvars
+
 # ---------------------------------------------------------------------------
 # Per-turn attached-image registry (2026-08-26)
 #
@@ -11,22 +13,17 @@
 # that was not registered on the CURRENT turn.
 # ---------------------------------------------------------------------------
 
-_current_turn_attachments: dict = {}
+# PER-TASK ISOLATION (2026-12-15 M7): this used to be a module-level dict shared by the
+# whole process, so two concurrent turns (or a sub-agent) overwrote each other's images.
+# It is now a ContextVar, published by AgentTurnContext.activate() with reset tokens.
+# Tools run in copied contexts (asyncio tasks / to_thread), so each turn sees ONLY its own.
+_current_turn_attachments_ctx = contextvars.ContextVar(
+    "_current_turn_attachments", default=None
+)
 
 
-def set_current_turn_attachments(image_data=None, image_paths=None) -> None:
-    """Register the images attached to the current chat turn (base64 + saved name).
-
-    Called once per turn by CLIENT logic/agentic.py right before the ReAct loop
-    starts. image_data is a list of raw base64 strings and image_paths a parallel
-    list of '/files/<savedname>' entries (both come from process_media_files()).
-    Passing empty/None values CLEARS the registry -- that is how a turn ends.
-
-    Args:
-        image_data: Optional[list[str]] - raw base64 strings, no MIME prefix.
-        image_paths: Optional[list[str]] - '/files/<name>' entries matching image_data order.
-    """
-    global _current_turn_attachments
+def build_turn_attachments(image_data=None, image_paths=None) -> dict:
+    """Build the {saved_filename: base64} map for one turn's uploaded images."""
     mapping = {}
     if image_data and image_paths:
         for b64, path in zip(image_data, image_paths):
@@ -35,18 +32,42 @@ def set_current_turn_attachments(image_data=None, image_paths=None) -> None:
             name = (path or '').split('/')[-1]
             if name:
                 mapping[name] = b64
-    _current_turn_attachments = mapping
+    return mapping
+
+
+def turn_attachments_scope(mapping) -> contextvars.Token:
+    """Set this task's attachment map and return the token for reset (M7)."""
+    return _current_turn_attachments_ctx.set(dict(mapping or {}))
+
+
+def reset_turn_attachments_scope(token) -> None:
+    """Restore the previous task attachment map (paired with turn_attachments_scope)."""
+    _current_turn_attachments_ctx.reset(token)
+
+
+def set_current_turn_attachments(image_data=None, image_paths=None) -> None:
+    """Register the images attached to the CURRENT task/turn (base64 + saved name).
+
+    image_data is a list of raw base64 strings and image_paths a parallel list of
+    '/files/<savedname>' entries (both come from process_media_files()). Passing
+    empty/None values clears THIS task's registry only (other tasks unaffected).
+
+    Args:
+        image_data: Optional[list[str]] - raw base64 strings, no MIME prefix.
+        image_paths: Optional[list[str]] - '/files/<name>' entries matching image_data order.
+    """
+    _current_turn_attachments_ctx.set(build_turn_attachments(image_data, image_paths))
 
 
 def get_current_turn_attachments() -> dict:
-    """Return {saved_filename: base64} for the images attached to the CURRENT turn.
+    """Return {saved_filename: base64} for the images attached to the CURRENT task/turn.
 
     Used by transcribe_image(): when a model asks to transcribe an image that was
     just uploaded, its pixels are already in memory -- use them directly instead of
     re-reading the file from disk (same bytes, zero I/O). Returns {} for filenames
-    not registered on this turn.
+    not registered in this context.
     """
-    return dict(_current_turn_attachments)
+    return dict(_current_turn_attachments_ctx.get() or {})
 
 """Shared utilities module for all COOLEMS tools.
 
@@ -207,6 +228,21 @@ def set_current_working_root(path) -> None:
     """
     resolved = os.path.normpath(os.path.abspath(path)) if path else None
     _working_root_ctx.set(resolved)
+
+def working_root_scope(path) -> contextvars.Token:
+    """Publish *path* for the current task and return the token for reset (M7).
+
+    Unlike set_current_working_root() this can be nested: reset_working_root_scope(token)
+    restores the parent turn's root instead of clearing it to the fallback.
+    """
+    resolved = os.path.normpath(os.path.abspath(path)) if path else None
+    return _working_root_ctx.set(resolved)
+
+
+def reset_working_root_scope(token) -> None:
+    """Restore the previous task working root (paired with working_root_scope)."""
+    _working_root_ctx.reset(token)
+
 
 def get_published_working_root() -> Optional[str]:
     """Return the working root PUBLISHED for the current context, or None.

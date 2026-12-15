@@ -25,13 +25,13 @@ from client_config import (
 
 from utils.history_manager import invalidate_message_tokens
 from utils.history_trimmer import safe_trim_history, get_token_count
-from utils.token_counter import refresh_exact_token_cache
 
 from ..base_mode import push_token_stats, check_stop_event
 from ..vision_notice import is_vision_unavailable_error, vision_unavailable_reply
 from ..context_report import build_budget_report, log_budget
-from ..read_tasks import ReadTasks
+from ..background_jobs import BackgroundJobs
 from ..repeat_guard import RepeatToolCallGuard
+from app.background_job_schema import JOB_TOOL_NAMES
 from ..tool_markup import (
     parse_markup_tool_calls as _parse_markup_tool_calls,
     looks_like_tool_markup as _looks_like_tool_markup,
@@ -43,12 +43,20 @@ from .tools_control import (
     _schema_by_name,
     _schema_token_cost,
     _refresh_local_tools,
-    _handle_request_tools_categories_call,
     _handle_request_tools_call,
     _recover_markup_tools,
 )
-from .execution import _execute_single_tool_call
-from .state import LoopState
+from .execution import _execute_single_tool_call, _execute_tool_batch, can_run_parallel
+from .notices import (
+    LoopNotices,
+    context_recovery_text,
+    truncation_resume_text,
+    oversized_tool_args_text,
+    markup_invalid_text,
+    thinking_stall_text,
+    notify_generation_stopped,
+)
+from .turn_context import AgentTurnContext, RunOutcome, schema_of
 from .budget import TokenBudget
 
 logger = logging.getLogger("COOLEMS.Logic.ReactLoop")
@@ -71,7 +79,9 @@ async def run_react_loop(
     messages: List[Dict],
     tool_executor: Any,
     conversation_history: List[Dict],
-) -> str:
+    context: Optional[Any] = None,
+    return_result: bool = False,
+) -> Any:
     """
         Run the ReAct loop for agentic mode.
 
@@ -80,9 +90,13 @@ async def run_react_loop(
             messages: Initial messages list (system + history + user).
             tool_executor: ToolExecutor instance for tool execution.
             conversation_history: Original full conversation history.
+            context: Optional AgentTurnContext created by the caller (agentic_mode or a
+                sub-agent). When omitted, a fresh context is built from *config*.
+            return_result: When True return the structured RunOutcome; default False keeps
+                the historical str return (the outcome is still stored on context.outcome).
 
         Returns:
-            Final AI response string (includes all accumulated thinking steps).
+            Final AI response string (or RunOutcome when return_result=True).
 
         HISTORY TRIMMING CONTRACT (atomic units):
             - messages[0] (system prompt) is NEVER removed.
@@ -106,8 +120,15 @@ async def run_react_loop(
     """
     func_start = time.time()
 
+    # M7: ONE context owns this run's mutable state. The caller may pass its turn context
+    # (agentic_mode / nested sub-agent); otherwise derive a fresh one from the config seed.
+    if not isinstance(context, AgentTurnContext):
+        context = AgentTurnContext.from_config(config)
+    ctx = context
+    ctx.bind_config(config)
+
     # Shared mutable figures for the token-budget chain + provider/recovery phases.
-    state = LoopState()
+    state = ctx.state
     budget = TokenBudget(logger, _hooks().max_history_tokens, _hooks().get_context_window)
 
     # The turn's recorder, when the chat bus attached one. Every recorder call goes
@@ -126,6 +147,7 @@ async def run_react_loop(
     final_response = ""
     ai_response = ""
     tool_iteration = 0
+    stop_reason = "iteration_cap"
 
 
     # TEMP THINKING ARRAY - accumulates AI reasoning responses between tool calls
@@ -175,16 +197,15 @@ async def run_react_loop(
     MAX_MARKUP_RECOVERIES = 3
     markup_injected_names: set = set()
 
-    # SERVER-TRUTH TOKEN ANCHOR (OVERHEAD form): after each provider call we remember the
-    # REAL prompt_tokens llama.cpp reported for exactly the list we sent, and store it as
-    # an OFFSET against our own estimate:
+    # SERVER-TRUTH TOKEN ANCHOR (OVERHEAD form): the ONE source of truth for prompt cost.
+    # After each provider call we remember the REAL prompt_tokens of exactly the list we
+    # sent and store it as an OFFSET against the local chars/4 estimate:
     #     state.anchor_overhead = server prompt_tokens - local estimate of that same list
     #     state.current_tokens  = state.anchor_overhead + local estimate of the CURRENT list
-    # The chat-template markup the server counts but the local estimate does not is the
-    # overhead, so the server number stays authoritative while the local estimate still
-    # tracks every change - including a TRIM, which an index-slice anchor cannot represent
-    # (it would keep the anchor high forever and re-count messages the server already
-    # counted).
+    # The overhead carries template markup AND the chars/4 calibration error, so the server
+    # number stays authoritative while the local estimate still tracks every change -
+    # including a TRIM, which an index-slice anchor cannot represent. At the start of a
+    # turn (no anchor yet) budget.apply seeds the same overhead with ONE tokenize call.
 
     # PREVIOUS ITERATION'S COST. A percentage alone cannot say what grew or what could not
     # be trimmed, so every budget stage logs the full report (see logic/context_report.py)
@@ -208,11 +229,11 @@ async def run_react_loop(
     # Tool schema is sent to the model EVERY request but get_token_count() does not
     # count it. Count it EXACTLY once (server tokenizer) and cache it in
     # state.est_tools_tokens; it is re-counted only when the schema changes mid-turn.
-    state.tools_for_est = getattr(config, "ollama_tools", None) or []
-    state.est_tools_tokens = await _schema_token_cost(config, state.tools_for_est)
+    state.tools_for_est = ctx.tool_schema
+    state.est_tools_tokens = await _schema_token_cost(config, ctx.tool_schema)
 
 
-    reads = ReadTasks()
+    jobs = BackgroundJobs()
 
     # REPEAT-TOOL-CALL GUARD (per turn): blocks the endless "same call -> same result ->
     # same call" loop. When the last N executed calls all match an incoming one exactly,
@@ -222,12 +243,23 @@ async def run_react_loop(
         same_tool_limit=AGENTIC_MAX_CONSECUTIVE_SAME_TOOL,
     )
 
-    async def run_read(name, arguments):
-        result = await tool_executor.execute(tool_name=name, tool_args=arguments,
-                    conversation_history=[], live_messages=[], websocket=config.websocket,
-                    conversation_id=getattr(config, "conversation_id", None))
+    # Transient corrective notices: one message per kind, replaced on re-fire and
+    # expired by iteration so old "you are stalled"/"use smaller payloads" instructions
+    # do not stay in the live context for the rest of the run.
+    notices = LoopNotices()
+
+    async def run_job(name, arguments, cancel_event=None):
+        result = await tool_executor.execute(
+            tool_name=name, tool_args=arguments, conversation_history=[],
+            live_messages=[], websocket=ctx.sink,
+            conversation_id=getattr(config, "conversation_id", None),
+            cancel_event=cancel_event)
         return str(result)
 
+    # Publish the turn's working root / attachments / context-window override for the whole
+    # run. Tokens are restored in the finally block below, so nested sub-agents restore the
+    # parent context instead of clearing global state.
+    _ctx_tokens = ctx.activate()
     try:
         while tool_iteration < AGENTIC_MAX_TOOL_ITERATIONS:
             iteration_start = time.time()
@@ -249,12 +281,9 @@ async def run_react_loop(
             stopped = check_stop_event(config)
             if stopped:
                 logger.warning("[AGENTIC.DEBUG] react_loop - STOP EVENT DETECTED, breaking loop")
+                stop_reason = "stopped"
                 final_response = stopped
-                if config.websocket:
-                    await config.websocket.send_text(json.dumps({
-                        "type": "system",
-                        "content": "Generation stopped. Type new message to continue."
-                    }))
+                await notify_generation_stopped(config)
                 break
 
 
@@ -282,8 +311,12 @@ async def run_react_loop(
                 state.tools_for_est = _refreshed
                 state.est_tools_tokens = await _schema_token_cost(config, state.tools_for_est)
 
+            # Expire stale corrective notices BEFORE the budget pass and provider call,
+            # so a notice from an earlier condition is no longer paid for.
+            notices.expire(messages, tool_iteration)
+
             # TOKEN BUDGET CHAIN (STAGE 1-4): warning / trim / guardian / post-guardian trim.
-            messages = await budget.apply(state, messages, config, tool_iteration)
+            messages = await budget.apply(state, messages, config, tool_iteration, notices=notices)
 
             updated_messages = messages
 
@@ -318,6 +351,7 @@ async def run_react_loop(
                         f"({_image_count} image(s) could not be delivered): ending the turn "
                         f"with an honest 'cannot see' answer. {_prov_err}"
                     )
+                    stop_reason = "vision_unavailable"
                     final_response = vision_unavailable_reply(
                         getattr(config, "model", ""),
                         image_count=_image_count,
@@ -384,12 +418,10 @@ async def run_react_loop(
                     state.current_tokens = get_token_count(messages) + state.est_tools_tokens + state.anchor_overhead
                     if state.current_tokens < state.guardian_limit:
                         state.guardian_armed = True
-                    recovery_notice = {"role": "user", "content": (
-                        "[SYSTEM NOTICE] The context window ran out. Continue the task with SMALLER "
-                        "payloads: split large code into multiple small calls (one file per call, "
-                        "< ~200 lines each) and avoid re-sending content you already have.")
-                    }
-                    messages.append(recovery_notice)
+                    notices.emit(
+                        messages, "context_recovery", context_recovery_text(),
+                        iteration=tool_iteration,
+                    )
                     continue
                 raise
             except Exception as _cancel_err:
@@ -401,26 +433,22 @@ async def run_react_loop(
                 # cancel must never surface as a provider failure.
                 if type(_cancel_err).__name__ == "UserCancelled":
                     logger.warning("[AGENTIC.DEBUG] react_loop - UserCancelled raised by provider mid-stream; stopping cleanly without executing further tools")
+                    stop_reason = "cancelled"
                     final_response = "Generation stopped by user."
-                    if config.websocket:
-                        try:
-                            await config.websocket.send_text(json.dumps({
-                                "type": "system",
-                                "content": "Generation stopped. Type new message to continue."
-                            }))
-                        except Exception:
-                            pass  # UI socket may already be closed after a stop click
+                    await notify_generation_stopped(config)
                     break
                 # Not a user cancel - this was a real error: re-raise so the normal
                 # handlers below (truncated-tool-call recovery / generic error path) apply.
                 raise _cancel_err
 
 
+            ctx.record_provider_stats(stats)
+
             # Push token stats to UI
             logger.debug("[AGENTIC.DEBUG] react_loop - Sending token stats to UI")
             if stats and getattr(stats, "generated_tokens", 0):
                 session_generated_tokens += int(stats.generated_tokens or 0)
-            await push_token_stats(config.websocket, stats, {
+            await push_token_stats(ctx.sink, stats, {
                 # Session-stats UI field: cumulative generated tokens for the whole turn.
                 "session_generated_tokens": session_generated_tokens,
             })
@@ -448,8 +476,13 @@ async def run_react_loop(
                 # per run so the provider-side cause stays diagnosable.
                 prompt_tokens = int(getattr(stats, "prompt_tokens", 0) or 0)
                 if prompt_tokens > 0:
-                    state.anchor_overhead = prompt_tokens - (get_token_count(updated_messages) + state.est_tools_tokens)
+                    _local_sent = get_token_count(updated_messages) + state.est_tools_tokens
+                    state.anchor_overhead = prompt_tokens - _local_sent
                     state.anchor_set = True
+                    logger.debug(
+                        f"[CONTEXT-BUDGET] server anchor refreshed: prompt_tokens={prompt_tokens}, "
+                        f"local estimate={_local_sent}, overhead={state.anchor_overhead}"
+                    )
                 elif not state.stats_without_prompt_logged:
                     state.stats_without_prompt_logged = True
                     logger.warning(
@@ -467,6 +500,7 @@ async def run_react_loop(
             if getattr(stats, "truncated", False):
                 stopped = check_stop_event(config)
                 if stopped:
+                    stop_reason = "stopped"
                     final_response = stopped
                     break
                 discarded = getattr(stats, "discarded_tool_calls", False)
@@ -489,6 +523,7 @@ async def run_react_loop(
                     notice = "The model response was cut off and could not be completed."
                     if discarded:
                         notice += " The incomplete tool-call batch did not run."
+                    stop_reason = "truncation_cap"
                     final_response = "\n\n".join([*temp_thinking, notice])
                     await _rec(cycle.announce_final(step_no) if cycle else None)
                     break
@@ -513,19 +548,19 @@ async def run_react_loop(
                                    "Answer directly and briefly, or make one small tool call if needed.")
                 logger.warning("[AGENTIC] Recovering incomplete generation (attempt %s, discarded_tools=%s)",
                                truncation_resumes, discarded)
-                if config.websocket:
+                if ctx.sink:
                     try:
-                        await config.websocket.send_text(json.dumps({
+                        await ctx.sink.send_text(json.dumps({
                             "type": "system",
                             "content": ("The model response was cut off. "
                                         f"Recovering (attempt {truncation_resumes})…"),
                         }))
                     except Exception:
                         pass  # UI socket may already be closed
-                messages.append({"role": "user", "content": (
-                    "[SYSTEM NOTICE] " + instruction
-                    + " Begin with 'Agentic AI: TASK DONE' only when the task is finished."
-                )})
+                notices.emit(
+                    messages, "truncation_resume", truncation_resume_text(instruction),
+                    iteration=tool_iteration,
+                )
                 tool_iteration += 1
                 continue
 
@@ -536,7 +571,7 @@ async def run_react_loop(
             if not raw_tool_calls and _looks_like_tool_markup(provider_result):
                 markup_calls = _parse_markup_tool_calls(provider_result)
                 declared = {(d.get("function") or {}).get("name")
-                            for d in (getattr(config, "ollama_tools", None) or [])}
+                            for d in schema_of(config)}
                 if all(tc["function"]["name"] in declared for tc in markup_calls):
                     tool_calls = markup_calls
 
@@ -554,16 +589,12 @@ async def run_react_loop(
                 stopped = check_stop_event(config)
                 if stopped:
                     logger.warning("[AGENTIC.DEBUG] react_loop - STOP EVENT set during provider call; discarding %d pending tool call(s), not executing", len(tool_calls))
+                    stop_reason = "stopped"
                     final_response = stopped
-                    if config.websocket:
-                        try:
-                            await config.websocket.send_text(json.dumps({
-                                "type": "system",
-                                "content": "Generation stopped. Type new message to continue."
-                            }))
-                        except Exception:
-                            pass  # UI socket may already be closed after a stop click
+                    await notify_generation_stopped(config)
                     break
+
+                ctx.record_tool_calls(len(tool_calls))
 
                 # TOOL EXECUTION - clear temp thinking array (new action phase starts)
                 logger.debug(f"[AGENTIC.DEBUG] react_loop - Tool execution detected, clearing {len(temp_thinking)} accumulated thinking step(s)")
@@ -572,6 +603,14 @@ async def run_react_loop(
 
                 # Reset consecutive thinking counter on tool use
                 consecutive_thinking_count = 0
+
+                # The model recovered and produced a real tool call, so the corrective
+                # notices that asked it to do exactly that are stale now.
+                for _stale_kind in (
+                    "thinking_stall", "truncation_resume", "markup_invalid",
+                    "markup_recovered", "oversized_tool_args",
+                ):
+                    notices.remove(messages, _stale_kind)
 
 
                 logger.debug(f"[AGENTIC.DEBUG] react_loop - Processing {len(tool_calls)} native tool call(s) (filtered from {len(raw_tool_calls)})")
@@ -599,19 +638,20 @@ async def run_react_loop(
                 # is kept valid with explicit "NOT EXECUTED" results for every skipped id.
                 _oversized = _oversized_tool_calls(tool_calls, AGENTIC_MAX_TOOL_ARGS_CHARS)
                 if _oversized:
-                    _oversized_names = ", ".join(dict.fromkeys(
+                    _oversized_list = list(dict.fromkeys(
                         (tc.get("function") or {}).get("name", "?") for tc in _oversized))
+                    _oversized_names = ", ".join(_oversized_list)
                     _skip_reason = ("NOT EXECUTED: this tool call's arguments are too large for "
                                     "one generation. Split the payload into smaller calls - e.g. "
                                     "write_file mode='a' repeatedly, or python_exec in chunks.")
                     for tc in tool_calls:
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                                          "content": _skip_reason})
-                    messages.append({"role": "user", "content": (
-                        f"[SYSTEM NOTICE] Tool call(s) {_oversized_names} were rejected: their "
-                        f"arguments exceed the per-call budget ({AGENTIC_MAX_TOOL_ARGS_CHARS} chars). "
-                        "Split the payload into smaller calls and retry."
-                    )})
+                    notices.emit(
+                        messages, "oversized_tool_args",
+                        oversized_tool_args_text(_oversized_list, AGENTIC_MAX_TOOL_ARGS_CHARS),
+                        iteration=tool_iteration,
+                    )
                     logger.warning(
                         "[AGENTIC] Rejected oversized tool call(s) %s (args > %s chars)",
                         _oversized_names, AGENTIC_MAX_TOOL_ARGS_CHARS,
@@ -623,8 +663,17 @@ async def run_react_loop(
                 # Execute each tool call of this batch. Re-check the stop event between
                 # individual tools of a multi-tool batch so a cancel mid-batch stops the
                 # remaining ones too.
+                #
+                # INDEPENDENT READS RUN CONCURRENTLY: a consecutive run of parallel-safe
+                # calls (can_run_parallel: read-only, no consent card, no screen/browser)
+                # is dispatched as ONE asyncio.gather batch and its results still land in
+                # call order. Every other call - writes, python_exec, desktop/browser,
+                # request_tools, background reads, CLIENT-local tools - is a barrier and
+                # runs strictly in order.
                 schema = _schema_by_name(config)
-                for tc_idx, tc in enumerate(tool_calls):
+                tc_idx = 0
+                while tc_idx < len(tool_calls):
+                    tc = tool_calls[tc_idx]
                     if check_stop_event(config) is not None:
                         logger.warning("[AGENTIC.DEBUG] react_loop - STOP EVENT set mid-batch; skipping %d remaining tool call(s)", len(tool_calls) - tc_idx)
                         break
@@ -655,24 +704,19 @@ async def run_react_loop(
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""),
                                          "content": (f"Not executed: '{_fn}' is not in this turn's schema. "
                                                      "Call request_tools with its exact name (or its category "
-                                                     "name from request_tools_categories) to load its full "
-                                                     "schema, then re-issue the call.")})
+                                                     "name from the category index in your prompt) to load "
+                                                     "it, then re-issue the call.")})
+                        tc_idx += 1
                         continue
-                    if _fn in ("start_background_read", "collect_background_read"):
+                    if _fn in JOB_TOOL_NAMES:
                         args = tc["function"].get("arguments", {})
                         try:
                             args = json.loads(args) if isinstance(args, str) else args
-                            content = await reads.handle(_fn, args, schema, run_read)
+                            content = await jobs.handle(_fn, args, schema, run_job)
                         except Exception as exc:
-                            content = f"Background read failed: {str(exc)[:500]}"
+                            content = f"Background job failed: {str(exc)[:500]}"
                         messages.append({"role": "tool", "tool_call_id": tc.get("id", ""), "content": content})
-                        continue
-                    if _fn == "request_tools_categories":
-                        _new_schema = await _handle_request_tools_categories_call(tc, config, messages)
-                        if _new_schema is not None:
-                            state.tools_for_est = _new_schema
-                            state.est_tools_tokens = await _schema_token_cost(config, _new_schema)
-                            schema = _schema_by_name(config)
+                        tc_idx += 1
                         continue
                     if _fn == "request_tools":
                         _new_schema = await _handle_request_tools_call(tc, config, messages)
@@ -682,13 +726,32 @@ async def run_react_loop(
                             # The schema grew mid-batch; refresh the gate map so a later
                             # tool call in THIS batch sees the newly-added names.
                             schema = _schema_by_name(config)
+                        tc_idx += 1
                         continue
 
-                    await _execute_single_tool_call(
-                        tc, tool_executor, config, messages,
-                        conversation_history, repeat_guard
-                    )
-
+                    # Longest consecutive run of parallel-safe calls, all in schema.
+                    group_end = tc_idx + 1
+                    if can_run_parallel(_fn):
+                        while group_end < len(tool_calls):
+                            _next = tool_calls[group_end]
+                            _next_fn = (_next.get("function") or {}).get("name", "") if isinstance(_next, dict) else ""
+                            if not can_run_parallel(_next_fn) or _next_fn not in schema:
+                                break
+                            group_end += 1
+                    if group_end - tc_idx > 1:
+                        logger.debug("[AGENTIC.DEBUG] react_loop - running %d independent tool call(s) concurrently", group_end - tc_idx)
+                        await _execute_tool_batch(
+                            tool_calls[tc_idx:group_end], tool_executor, config, messages,
+                            conversation_history, repeat_guard,
+                            notices=notices, iteration=tool_iteration,
+                        )
+                    else:
+                        await _execute_single_tool_call(
+                            tc, tool_executor, config, messages,
+                            conversation_history, repeat_guard,
+                            notices=notices, iteration=tool_iteration,
+                        )
+                    tc_idx = group_end
 
                 # CONSECUTIVE SAME-TOOL GUARD (nudge, never a stop): a reasoning model can
                 # spin through the SAME tool with DIFFERENT arguments (grep pattern A, B, C,
@@ -700,7 +763,10 @@ async def run_react_loop(
                                 if isinstance(_tc, dict) else "")
                     _notice = repeat_guard.track_same_tool(_tc_name)
                     if _notice:
-                        messages.append({"role": "user", "content": _notice})
+                        notices.emit(
+                            messages, "same_tool_spin", _notice,
+                            iteration=tool_iteration,
+                        )
                         logger.warning(
                             "[AGENTIC.DEBUG] react_loop - SAME-TOOL SPIN: '%s' called repeatedly; "
                             "injected convergence notice", _tc_name,
@@ -719,37 +785,46 @@ async def run_react_loop(
                 if not ai_response.strip() and not raw_tool_calls:
                     stopped = check_stop_event(config)
                     if stopped:
+                        stop_reason = "stopped"
                         final_response = stopped
                         break
-                    raise ConnectionError("Model returned no answer or tool calls. Check backend logs.")
+                    # Not a ConnectionError on purpose: the backend answered (empty), so
+                    # classifying it as "cannot connect" misleads the user and any caller
+                    # that retries connection errors would re-run the whole turn.
+                    raise RuntimeError("Model returned no answer or tool calls. Check backend logs.")
 
                 if raw_tool_calls or _looks_like_tool_markup(ai_response):
                     stopped = check_stop_event(config)
                     if stopped:
+                        stop_reason = "stopped"
                         final_response = stopped
                         break
                     if _has_pending_steers(config) and await _apply_pending_steers(config, messages):
                         tool_iteration += 1
                         continue
                     if markup_recoveries >= MAX_MARKUP_RECOVERIES or tool_iteration + 1 >= AGENTIC_MAX_TOOL_ITERATIONS:
+                        stop_reason = "markup_invalid"
                         final_response = ("I couldn't complete the turn because the model repeatedly "
                                           "returned an invalid tool call. The rejected call did not run.")
                         await _rec(cycle.announce_final(step_no) if cycle else None)
                         break
                     markup_recoveries += 1
                     names = list(dict.fromkeys(tc["function"]["name"] for tc in markup_calls))
-                    recovered = await _recover_markup_tools(config, messages, names, markup_injected_names)
+                    recovered = await _recover_markup_tools(
+                        config, messages, names, markup_injected_names,
+                        notices=notices, iteration=tool_iteration,
+                    )
                     if recovered is not None:
                         state.tools_for_est = recovered
                         state.est_tools_tokens = await _schema_token_cost(config, recovered)
                     else:
                         logger.info("Rejected unresolved tool reply; requesting a native call (%d/%d)",
                                     markup_recoveries, MAX_MARKUP_RECOVERIES)
-                        messages.append({"role": "user", "content": (
-                            "[SYSTEM NOTICE] Your previous tool call was invalid and did not run. "
-                            "Send a native tool call with a declared name and valid arguments, not markup. "
-                            "If a tool is missing, use request_tools with its exact catalog name."
-                        )})
+                        notices.remove(messages, "markup_recovered")
+                        notices.emit(
+                            messages, "markup_invalid", markup_invalid_text(),
+                            iteration=tool_iteration,
+                        )
                     tool_iteration += 1
                     continue
 
@@ -781,6 +856,7 @@ async def run_react_loop(
                         continue
 
                 if "Agentic AI: TASK DONE" in ai_response:
+                    stop_reason = "done"
                     # TASK COMPLETE - build final response from ALL accumulated thinking + this last message
                     temp_thinking.append(ai_response)
 
@@ -845,22 +921,16 @@ async def run_react_loop(
                         )
 
                         pct_now = round(100.0 * state.current_tokens / state.window_tokens) if state.window_tokens else 0
-                        # Send a message forcing the AI to complete with TASK DONE marker
-                        force_completion_msg = {
-                            "role": "user",
-                            "content": (
-                                f"[SYSTEM NOTICE] You sent {consecutive_thinking_count} replies in a row with no tool "
-                                f"call and no completion marker, so this run is treated as stalled. This is NOT a "
-                                f"context limit - the window is at {pct_now}% ({state.current_tokens} of {state.window_tokens} tokens, "
-                                f"{max(0, state.window_tokens - state.current_tokens)} still free). "
-                                "If the task is finished: provide your final answer and begin with "
-                                "'Agentic AI: TASK DONE'. If it is NOT finished: do NOT claim completion - write a "
-                                "plan file (plan_<YYYYMMDD_HHMM>_continue.md - write_file with path='' puts it in .temp/plans/) naming what is "
-                                "done and the exact remaining steps, then begin with 'Agentic AI: TASK DONE' so the "
-                                "next run can resume from that plan."
-                            )
-                        }
-                        messages.append(force_completion_msg)
+                        # One transient message per stall; a re-fire replaces the old one.
+                        notices.emit(
+                            messages, "thinking_stall",
+                            thinking_stall_text(
+                                consecutive_thinking_count, pct_now,
+                                state.current_tokens, state.window_tokens,
+                                max(0, state.window_tokens - state.current_tokens),
+                            ),
+                            iteration=tool_iteration,
+                        )
 
 
                         # Reset counter so we do not keep injecting on next iteration
@@ -906,7 +976,14 @@ async def run_react_loop(
         logger.info("=" * 60)
 
 
-        return final_response
+        ctx.outcome = RunOutcome(
+            final_response=final_response,
+            stop_reason=stop_reason,
+            iterations=tool_iteration,
+            messages=len(messages),
+            usage=ctx.usage,
+        )
+        return ctx.outcome if return_result else final_response
 
 
     except Exception as e:
@@ -933,7 +1010,16 @@ async def run_react_loop(
         if temp_thinking:
             logger.warning(f"[AGENTIC.DEBUG] react_loop - Error occurred with {len(temp_thinking)} thinking step(s) in buffer")
 
-
+        ctx.outcome = RunOutcome(
+            final_response=str(e),
+            stop_reason="error",
+            iterations=tool_iteration,
+            messages=len(messages),
+            usage=ctx.usage,
+        )
         raise
     finally:
-        await reads.close()
+        try:
+            await jobs.close()
+        finally:
+            ctx.deactivate(_ctx_tokens)

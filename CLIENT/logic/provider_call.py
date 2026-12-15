@@ -10,7 +10,7 @@ import logging
 import time
 from typing import List, Dict, Any, Tuple
 
-from app.providers.coolems_client.errors import BackendUnavailableError
+from app.providers.coolems_client.errors import BackendUnavailableError, StreamStalledError
 
 from .vision_notice import is_vision_unavailable_error
 
@@ -42,6 +42,8 @@ async def call_provider_with_retry(
         try:
             provider_call_start = time.time()
 
+            _turn_ctx = getattr(config, "turn_context", None)
+            _tools = _turn_ctx.tool_schema if _turn_ctx is not None else config.ollama_tools
             result, stats = await config.provider.chat_stream(
                 config.model,
                 messages,
@@ -49,7 +51,7 @@ async def call_provider_with_retry(
                 temperature=config.temperature,
                 enable_thinking=effective_thinking,
                 conv_id=config.conversation_id,
-                tools=config.ollama_tools,
+                tools=_tools,
                 stop_event=config.stop_event,
             )
 
@@ -81,6 +83,27 @@ async def call_provider_with_retry(
                     f"(recoverable): {err}. Preserving in-loop context and resuming."
                 )
                 return await resume_after_backend_outage(config, messages, err)
+
+            # ---- STREAM STALL (idle watchdog fired) ----
+            # The socket was open and the SERVER went silent. One immediate retry of the
+            # SAME request on a fresh connection (the failed transport has already dropped
+            # its socket, which aborts the server-side generation); a second stall raises.
+            if isinstance(err, StreamStalledError):
+                if attempt == 0:
+                    logger.warning(
+                        f"[AGENTIC.DEBUG] Provider stream stalled ({err}) - "
+                        f"retrying the same request once on a fresh connection"
+                    )
+                    try:
+                        if config.websocket:
+                            await config.websocket.send_text(json.dumps({
+                                "type": "system",
+                                "content": "SERVER stopped answering mid-stream. Reconnecting and retrying...",
+                            }))
+                    except Exception:
+                        pass
+                    continue
+                raise err
 
             # ---- CONNECTION ERROR RESTART (original behavior) -----------------
             if not isinstance(err, ConnectionError):

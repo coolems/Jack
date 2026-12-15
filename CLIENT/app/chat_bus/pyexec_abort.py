@@ -31,6 +31,17 @@ def register(conv_id: str, call_id: str) -> threading.Event:
     return ev
 
 
+def register_event(conv_id: str, call_id: str, event: threading.Event) -> threading.Event:
+    """Register a caller-owned Event for one live python_exec call.
+
+    Background jobs own their Event so the job registry can signal cancel/timeout;
+    registering it here as well keeps the UI Abort button and chat-stop abort_all
+    working for the same live call."""
+    with _lock:
+        _events[(conv_id, call_id)] = event
+    return event
+
+
 def unregister(conv_id: str, call_id: str) -> None:
     """Drop the entry once the call returned (idempotent)."""
     with _lock:

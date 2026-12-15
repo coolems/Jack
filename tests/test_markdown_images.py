@@ -20,21 +20,11 @@ import sys
 import unittest
 from pathlib import Path
 
+from _client_imports import client_import_root
+
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "CLIENT"
 UI = CLIENT / "static" / "ui"
-
-# The repo root ALSO ships an `app` package; whichever resolves first wins, so pin the
-# CLIENT one explicitly before importing app.prompts.
-if str(CLIENT) in sys.path:
-    sys.path.remove(str(CLIENT))
-sys.path.insert(0, str(CLIENT))
-import app  # noqa: E402
-if not str(Path(app.__file__).resolve()).startswith(str(CLIENT)):
-    sys.modules.pop("app", None)
-    sys.path.remove(str(CLIENT))
-    sys.path.insert(0, str(CLIENT))
-    import app  # noqa: F811
 
 
 def _extract_functions(source: str, names) -> str:
@@ -131,15 +121,16 @@ class ShowImageRuleTests(unittest.TestCase):
     """The prompt must tell the model the markdown-image lane exists."""
 
     def test_rule_exists_and_is_appended_idempotently(self):
-        import sys
-        sys.path.insert(0, str(CLIENT))
-        from app.prompts import SHOW_IMAGES_RULE, with_show_images_rule
-        self.assertIn("## SHOWING IMAGES TO THE USER", SHOW_IMAGES_RULE)
-        self.assertIn("![short caption](.temp/images/car.jpg)", SHOW_IMAGES_RULE)
-        once = with_show_images_rule("base prompt")
-        self.assertIn(SHOW_IMAGES_RULE, once)
-        twice = with_show_images_rule(once)
-        self.assertEqual(once, twice)
+        # The repo root ALSO ships an `app` package: switch the import root to CLIENT for
+        # this block only (tests/conftest.py restores the import state afterwards).
+        with client_import_root():
+            from app.prompts import SHOW_IMAGES_RULE, with_show_images_rule
+            self.assertIn("## SHOWING IMAGES TO THE USER", SHOW_IMAGES_RULE)
+            self.assertIn("![short caption](.temp/images/car.jpg)", SHOW_IMAGES_RULE)
+            once = with_show_images_rule("base prompt")
+            self.assertIn(SHOW_IMAGES_RULE, once)
+            twice = with_show_images_rule(once)
+            self.assertEqual(once, twice)
 
     def test_handler_appends_the_rule(self):
         src = (CLIENT / "app" / "websocket" / "handler.py").read_text(encoding="utf-8")

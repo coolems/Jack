@@ -27,6 +27,7 @@ from app.turn_log import (
     tool_target as _fmt_target,
     tool_file as _fmt_file,
 )
+from .tool_result_cap import cap_tool_result
 
 
 logger = logging.getLogger("COOLEMS.Logic.ToolExecutor")
@@ -283,11 +284,21 @@ class ToolExecutor:
                  api_key: str = None,
                  session_timer=None,  # (2026-08-23) active-time timer; paused while user menus are open
                  cycle=None,  # app.cycle_recorder.CycleRecorder for THIS turn
-                 channel=None):  # this chat's ChatChannel - CLIENT-LOCAL tools need it
+                 channel=None,  # this chat's ChatChannel - CLIENT-LOCAL tools need it
+                 turn_context=None):  # AgentTurnContext for THIS turn/sub-agent (M7)
         self.orchestrator = orchestrator
         self.provider = provider
         self.current_model = current_model
         self.api_key = api_key
+        # A context supplies the turn's I/O defaults; explicit constructor args win.
+        self.turn_context = turn_context
+        if turn_context is not None:
+            if session_timer is None:
+                session_timer = getattr(turn_context, "session_timer", None)
+            if cycle is None:
+                cycle = getattr(turn_context, "cycle", None)
+            if channel is None:
+                channel = getattr(turn_context, "steer_source", None)
         self.session_timer = session_timer  # may be None (non-bus / legacy callers)
         # The turn's live history recorder (None for legacy callers). Every recorder call
         # goes through _rec(), which swallows errors: history is best-effort and must never
@@ -351,20 +362,31 @@ class ToolExecutor:
         tool_name: str,
         tool_args: Dict,
         conversation_history: list,
-        websocket: Any,
+        websocket: Any = None,
         silent: bool = False,
         live_messages: list = None,
-        conversation_id: str = None
+        conversation_id: str = None,
+        cancel_event: Any = None
     ) -> str:
         """Execute a tool with permission checking.
 
         live_messages: the ReAct loop's live list - image pixels from a result are attached to
         the protected current-user prompt so the NEXT provider call sees them (falls back to
         conversation_history). conversation_id: this chat's channel, so python_exec can be
-        gated on the user's approval.
+        gated on the user's approval. cancel_event: optional threading.Event owned by a
+        background job; for python_exec it is registered as the call's abort Event so job
+        cancel/timeout and the UI Abort button share one kill switch.
 
         Returns:
             The tool result text (already sanitized for history)."""
+        # M7: a context-bound executor can derive the turn's I/O identity when the caller
+        # omits it (useful for nested sub-agents); explicit arguments always win.
+        _ctx = self.turn_context
+        if _ctx is not None:
+            if conversation_id is None:
+                conversation_id = getattr(_ctx, "conversation_id", None)
+            if websocket is None:
+                websocket = getattr(_ctx, "sink", None)
         exec_start = time.time()
         # (2026-11-08 loop history) One id per execution. `tool_start`, `tool_end` and the
         # recorded cycle row all carry it, so the UI's LIVE per-tool timer (started on
@@ -510,7 +532,11 @@ class ToolExecutor:
             # anything.
             if self._is_async_orchestrator and conversation_id:
                 from app.chat_bus import pyexec_abort as _pyexec_abort_reg
-                _pyexec_abort = _pyexec_abort_reg.register(conversation_id, call_id)
+                if cancel_event is not None:
+                    _pyexec_abort = _pyexec_abort_reg.register_event(
+                        conversation_id, call_id, cancel_event)
+                else:
+                    _pyexec_abort = _pyexec_abort_reg.register(conversation_id, call_id)
             from client_config import FILE_EXEC_TIMEOUT as _PYEXEC_DEFAULT_TIMEOUT
             _tmo = (tool_args or {}).get("timeout") if isinstance(tool_args, dict) else None
             try:
@@ -654,6 +680,13 @@ class ToolExecutor:
         original_len = len(result_str)
         result_str = _sanitize_image_result(result_str)
         sanitized_savings = original_len - len(result_str)
+
+        # (2026-12-15) PER-RESULT HISTORY BOUND: one tool result may put at most
+        # AGENTIC_TOOL_RESULT_MAX_CHARS into the loop history (head + tail, full text
+        # spilled to .temp/spill/). Applied here - the single choke point every executor
+        # result passes through, background reads included - so the role="tool" message,
+        # the recorded row and the tool_end preview all see the same bounded text.
+        result_str = cap_tool_result(tool_name, result_str)
 
         if sanitized_savings > 0:
             saved_tokens = max(1, round(sanitized_savings / 4.0))

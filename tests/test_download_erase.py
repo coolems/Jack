@@ -169,5 +169,58 @@ class EraseFileGuardTests(unittest.TestCase):
         self.assertFalse(os.path.exists(part))
 
 
+class WorkerSpawnWindowTests(unittest.TestCase):
+    """The router's spawn must be windowless too - it is the one the Downloads panel
+    polls, so a console window here would pop up on every refresh."""
+
+    def setUp(self):
+        self._saved_modules = {name: sys.modules.get(name) for name in
+                               ('app', 'app.database', 'app.db_manager',
+                                'app.routers.download_jobs')}
+        self.addCleanup(self._restore_modules)
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db_path = os.path.join(self._tmp.name, 'chat_history.db')
+        conn = sqlite3.connect(self.db_path)
+        conn.executescript(SCHEMA)
+        conn.commit()
+        conn.close()
+        self.mod = _load_router_module(self.db_path)
+
+    def _restore_modules(self):
+        for name, module in self._saved_modules.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+    def test_spawn_worker_asks_for_no_window_on_windows(self):
+        captured = {}
+        real_popen = self.mod.subprocess.Popen
+        real_platform = self.mod.sys.platform
+
+        def fake_popen(cmd, **kwargs):
+            captured.update(kwargs)
+            return None
+
+        self.mod.subprocess.Popen = fake_popen
+        self.mod.sys.platform = 'win32'
+        self.addCleanup(setattr, self.mod.subprocess, 'Popen', real_popen)
+        self.addCleanup(setattr, self.mod.sys, 'platform', real_platform)
+
+        conn = sqlite3.connect(self.db_path)
+        try:
+            self.mod._spawn_worker(conn)
+        finally:
+            conn.close()
+
+        flags = captured.get('creationflags', 0)
+        self.assertTrue(flags & 0x08000000,
+                        'CREATE_NO_WINDOW must be set - the worker must never open a '
+                        'console window or take focus')
+        self.assertTrue(flags & 0x00000008, 'DETACHED_PROCESS must stay set')
+
+
 if __name__ == '__main__':
     unittest.main()

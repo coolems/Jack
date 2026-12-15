@@ -23,7 +23,9 @@ class LoopState:
     # server-truth token anchor (overhead form)
     anchor_overhead: int = 0
     anchor_set: bool = False
-    est_drift_logged: bool = False
+    # True once the start-of-turn calibration was attempted (its answer - exact count or
+    # None - is final for this run: an unavailable tokenizer is not re-asked every iteration)
+    seed_attempted: bool = False
     stats_without_prompt_logged: bool = False
     prev_tokens: Optional[int] = None
 

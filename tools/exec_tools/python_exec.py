@@ -23,7 +23,7 @@ __tool_description__ = {
                 },
                 "timeout": {
                     "type": "number",
-                    "description": "Seconds; optional (config default).",
+                    "description": "Seconds before the run is killed; optional (default 300, maximum 3600). On expiry the partial output is returned.",
                     "default": None
                 }
             },
@@ -487,6 +487,8 @@ def _cfg(name, default):
 FILE_EXEC_OUTPUT_TRUNCATE_CHARS = _cfg("FILE_EXEC_OUTPUT_TRUNCATE_CHARS", 10000)
 FILE_EXEC_ERROR_TRUNCATE_CHARS = _cfg("FILE_EXEC_ERROR_TRUNCATE_CHARS", 2000)
 FILE_EXEC_TIMEOUT = _cfg("FILE_EXEC_TIMEOUT", 300)
+# Upper bound for the tool's own `timeout` argument (config SoT: config/config.py).
+FILE_EXEC_MAX_TIMEOUT = _cfg("FILE_EXEC_MAX_TIMEOUT", 3600)
 # User-abort result marker. _format_aborted() STARTS the aborted result with this
 # prefix; CLIENT/logic/tool_executor.py detects the abort with the SAME constant
 # (mirrored in CLIENT/client_config/config.py). Tweak it in config/config.py only --
@@ -758,8 +760,9 @@ def _coerce_timeout(timeout):
                       "(for example 30). Got: %r" % (timeout,))
     if not math.isfinite(value) or value <= 0:
         return None, "Error: timeout must be a positive number of seconds."
-    if value > 86400:
-        return None, "Error: timeout is too large (maximum 86400 seconds = 24 hours)."
+    if value > FILE_EXEC_MAX_TIMEOUT:
+        return None, ("Error: timeout is too large (maximum %s seconds)."
+                      % int(FILE_EXEC_MAX_TIMEOUT))
     return value, None
 
 
@@ -1270,8 +1273,9 @@ def python_exec(code, timeout=None):
                 sys/json/math/re etc., subject to the active guardrails. Output is truncated at
                 ~10 KB; errors at ~2 KB.
             timeout: Optional timeout in seconds. Defaults to the configured value
-                (FILE_EXEC_TIMEOUT, typically 300). On expiry the process is killed and a
-                TIMEOUT message with any partial output is returned.
+                (FILE_EXEC_TIMEOUT, typically 300) and is capped at FILE_EXEC_MAX_TIMEOUT
+                (3600). On expiry the process is killed and a TIMEOUT message with any
+                partial output is returned.
 
         PARALLELISM IN SANDBOX:
             concurrent.futures.ThreadPoolExecutor is ALLOWED and works inside the sandbox.

@@ -1,46 +1,40 @@
-"""Exact token counting for the agentic context budget.
+"""Prompt token calibration for the agentic context budget.
 
-The CLIENT has no local tokenizer, but the SERVER exposes the loaded model's real one
-through ``provider.tokenize()`` (llama.cpp ``/tokenize``, relayed over the persistent
-control channel). This module turns that into per-message cached exact counts so the
-budget chain never has to guess with the ``chars/4`` prose heuristic - which under-counts
-dense tool output (logs, code, grep/diff results) by ~2x and is what let a single
-477K-char ``read_file`` result pass the trim/guardian gate and reach llama.cpp as a
-321K-token prompt (HTTP 400).
+ONE source of truth for prompt cost:
 
-Cache contract:
-  - ``msg["_exact_tokens"]`` = exact count from the server tokenizer (authoritative).
-  - ``utils.history_manager.estimate_message_tokens`` prefers it; ``chars/4`` is only the
-    fallback for messages that are too small to matter or when the tokenizer is down.
-  - ``invalidate_message_tokens`` drops BOTH caches on in-place content mutation.
+  - The SERVER reports ``prompt_tokens`` for every answered request. The loop stores it as
+    an anchor overhead: ``anchor_overhead = prompt_tokens - local_est(messages) - schema``.
+    From then on ``current_tokens = local_est(messages) + schema + anchor_overhead`` is
+    server-accurate and still follows every local change (new messages, a trim).
+  - Before the first request of a turn there is no anchor yet. ``calibrate_prompt_tokens``
+    makes ONE ``provider.tokenize()`` round-trip for the whole prompt text and seeds the
+    same overhead, so the very first budget decision is server-exact too.
 
-Only messages at or above ``EXACT_COUNT_MIN_CHARS`` are exact-counted: a smaller message's
-``chars/4`` absolute error is a few hundred tokens at most against a ~235K budget, while
-every exact count costs a control-channel round-trip (no handshake once the channel is up).
+The local estimator is ``utils.history_manager.estimate_message_tokens`` (chars/4 + role
+framing) everywhere: there is no per-message exact cache and no second estimator mixed
+into the sum. The server counts message text only (role/chat-template framing and images
+are a near-constant overhead the anchor carries), so the calibrated text excludes them.
 """
 
 import json
 import logging
+from typing import Optional
 
-from utils.history_manager import estimate_message_tokens, _sanitize_base64_in_string
+from utils.history_manager import _sanitize_base64_in_string
 
 logger = logging.getLogger("COOLEMS.TokenCounter")
 
-# Messages shorter than this keep the chars/4 estimate. Below this size the worst-case
-# dense-text error (len/4 tokens) is <= 500 tokens, which is noise against the history
-# budget; skipping them keeps the initial-history tokenize pass to a handful of round-trips.
-EXACT_COUNT_MIN_CHARS: int = 2000
 
+def _message_text(msg) -> str:
+    """The prompt text of one message: content + tool_calls.
 
-def _message_text(msg: dict) -> str:
-    """The text whose token count represents this message's prompt content cost.
-
-    Content + tool_calls only. Role/chat-template framing and image tokenisation are NOT
-    included: the server counts those as a near-constant overhead that the anchor
-    (``react_loop.anchor_overhead``) already captures, so mixing them in here would
-    double-count. ``image_url`` list parts are skipped for the same reason (the estimate
-    counts them as a fixed per-image cost, not text).
+    Role framing and images are excluded: the server counts those as a near-constant
+    overhead that the anchor already captures, so mixing them in here would double-count.
+    ``image_url`` list parts are skipped for the same reason (the estimate charges them a
+    fixed per-image cost instead of text).
     """
+    if not isinstance(msg, dict):
+        return str(msg)
     parts = []
     content = msg.get("content")
     if isinstance(content, str):
@@ -64,35 +58,15 @@ def _message_text(msg: dict) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def _approx_chars(msg: dict) -> int:
-    """Cheap upper-bound size of a message's countable text (no full sanitize pass)."""
-    n = 0
-    content = msg.get("content")
-    if isinstance(content, str):
-        n += len(content)
-    elif isinstance(content, list):
-        for part in content:
-            n += len(part.get("text", "")) if isinstance(part, dict) else len(str(part))
-    tcs = msg.get("tool_calls")
-    if tcs:
-        n += len(tcs) if isinstance(tcs, str) else len(str(tcs))
-    return n
-
-
-def _needs_exact_count(msg: dict) -> bool:
-    """True when a message is large enough for chars/4's ~2x error to matter."""
-    if not isinstance(msg, dict):
-        return False
-    cached = msg.get("_exact_tokens")
-    if isinstance(cached, int) and cached >= 0:
-        return False
-    return _approx_chars(msg) >= EXACT_COUNT_MIN_CHARS
+def _prompt_text(messages) -> str:
+    """All message texts of one prompt, joined for a single tokenize call."""
+    return "\n".join(t for t in (_message_text(m) for m in messages) if t)
 
 
 async def _tokenize_or_none(provider, text: str, model: str | None = None):
     """Exact token count of *text* via the server, or None when it is unavailable.
 
-    Never raises: a dead tokenizer must degrade to the chars/4 fallback, not break the
+    Never raises: a dead tokenizer must degrade to the chars/4 estimate, not break the
     budget chain. Returns None for a non-int/negative result (server sent something odd).
     """
     tok = getattr(provider, "tokenize", None) if provider is not None else None
@@ -118,42 +92,13 @@ async def _tokenize_or_none(provider, text: str, model: str | None = None):
     return n if isinstance(n, int) and n >= 0 else None
 
 
-async def exact_message_tokens(provider, msg: dict, model: str | None = None):
-    """Exact token count of one message (cached on ``msg["_exact_tokens"]``), or None.
+async def calibrate_prompt_tokens(provider, messages, model: str | None = None) -> Optional[int]:
+    """Exact token count of the message text of *messages* - ONE server tokenize call.
 
-    Returns None when the tokenizer is unavailable so the caller can short-circuit the
-    rest of a pass instead of paying a per-message timeout. Does NOT write the fallback
-    estimate into the cache - estimate_message_tokens already falls back to chars/4.
+    Returns None when the tokenizer is unavailable (hosted backend / llama down), so the
+    caller keeps the chars/4 estimate. An empty prompt is 0 tokens without a round-trip.
     """
-    if isinstance(msg, dict):
-        cached = msg.get("_exact_tokens")
-        if isinstance(cached, int) and cached >= 0:
-            return cached
-
-    text = _message_text(msg) if isinstance(msg, dict) else str(msg)
-    n = await _tokenize_or_none(provider, text, model=model)
-    if n is None:
-        return None
-
-    if isinstance(msg, dict):
-        try:
-            msg["_exact_tokens"] = n
-        except Exception:
-            pass  # immutable dict - counting still works, just uncached
-    return n
-
-
-async def refresh_exact_token_cache(provider, messages, model: str | None = None) -> int:
-    """Exact-count messages lacking ``_exact_tokens``; return the (now exact) total.
-
-    Sequential with early-out: the first unavailable tokenizer aborts the pass so a down
-    server cannot turn N messages into N x 15s timeouts. Already-counted messages are a
-    dict read, so per-iteration cost is only the 1-3 messages appended since the last pass.
-    """
-    pending = [m for m in messages if _needs_exact_count(m)]
-    for m in pending:
-        if await exact_message_tokens(provider, m, model=model) is None:
-            break
-
-    # estimate_message_tokens now prefers _exact_tokens, so this sum is exact where set.
-    return sum(estimate_message_tokens(m) for m in messages)
+    text = _prompt_text(messages)
+    if not text:
+        return 0
+    return await _tokenize_or_none(provider, text, model=model)

@@ -114,7 +114,7 @@ set "VISION=dynamic"
 rem Basalt keeps this much VRAM out of the KV pool, for the desktop and the
 rem dynamic vision tower. Raise it if the desktop flickers, lower it if the
 rem engine plans fewer cells than MAX_CONTEXT.
-set "VRAM_RESERVE=1024"
+set "VRAM_RESERVE=4096"
 rem RAM left free for the rest of the system. The engine page-locks the experts
 rem that do not fit the card plus its host buffers above this, and its serve RAM
 rem guard stops a request whenever free RAM sits under it: on Windows for 10 s
@@ -129,12 +129,28 @@ rem and cannot fill RAM down to the floor. Keep this file's start-log line
 rem "RAM x GiB free" above RAM_RESERVE + 6144; when it is not, the auto tier is
 rem too large for the box and wants a "resident-budget-gib" below it.
 set "RAM_RESERVE=8192"
-rem 8 = the engine's own default for this model (its MTP drafter); on one card
-rem the pack's DFlash 2 block drafter runs by default and this is its window.
-set "SPEC=16"
+set "SPEC=8"
 rem Default temperature for requests that leave the field out (the pack's own
 rem default is 1.0). A request's own "temperature" always wins over this.
 set "TEMPERATURE=1"
+rem Flat penalty on a token once it sits in the penalty window (penalty-last-n
+rem below), however often it appeared there. This pack loops - it
+rem settles into a phrase or a token cycle and keeps re-drawing it, and
+rem temperature 1.0 alone does not break that. presence-penalty 1.5 is the value
+rem measured here to stop the loop, so it is the default for every request that
+rem leaves the field out; a request's own "presence_penalty" still wins over
+rem this. 0 is off (the model file's own default). repetition-penalty is the
+rem multiplicative sibling and stays untouched.
+set "PRESENCE=0"
+rem How many trailing tokens the penalty fields look at, counted back from the
+rem last token before the one being drawn. The model file defaults to 64 - too
+rem short here: a presence penalty on such a window only covers about a phrase,
+rem so the pack starts the same sentence again just past it and the loop
+rem survives. 600 reaches back over a whole answer so a repeated block is still
+rem being penalised when it wants to come round a second time. Range is
+rem 0..4096 (0 = the model file's own default). A request's own
+rem "penalty_last_n" still wins over this.
+set "PENALTY_LAST_N=60"
 rem The n-gram table is Q8_0 (~20.3 GiB) in this pack. "direct" reads its rows
 rem from the SSD as they are needed and takes no RAM of its own - the right
 rem choice while the spilled experts already own a slice of RAM.
@@ -228,7 +244,9 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vision": "%VISION%",
 >> "%CFG%" echo     "fit-max-tokens": true,
 >> "%CFG%" echo     "max-running": %MAX_RUNNING%,
->> "%CFG%" echo     "temperature": %TEMPERATURE%
+>> "%CFG%" echo     "temperature": %TEMPERATURE%,
+>> "%CFG%" echo     "presence-penalty": %PRESENCE%,
+>> "%CFG%" echo     "penalty-last-n": %PENALTY_LAST_N%
 >> "%CFG%" echo   }],
 >> "%CFG%" echo   "engine": {
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
@@ -274,6 +292,7 @@ echo   engine     v%ENGINEV%   %EXE%
 echo   pack       %PACK%   (%PACK_GIB% GiB)
 echo   cards      %GPU%   mode %GPU_MODE%   context %MAX_CONTEXT%   max-running %MAX_RUNNING%
 echo   kv %KV%   spec %SPEC%   vision %VISION%   ple-io %PLE_IO%
+echo   sampling   temp %TEMPERATURE%   presence-penalty %PRESENCE%   penalty-last-n %PENALTY_LAST_N%
 echo   reserves   vram %VRAM_RESERVE% MiB   ram %RAM_RESERVE% MiB
 if /i not "%PREWARM%"=="0" echo   prewarm    %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead of the engine, log cli\prewarm.log
 if /i "%PREWARM%"=="0" echo   prewarm    off

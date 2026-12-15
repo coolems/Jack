@@ -1,6 +1,11 @@
 """
 Retry logic for provider errors.
 
+SCOPE: this retries ONE provider call (normal chat mode, a single call per turn). It must
+never wrap the agentic ReAct loop: that loop retries its own provider call in place
+(call_provider_with_retry / resume_after_backend_outage) and re-running the whole turn
+would throw away every tool result it already produced.
+
 Provides automatic retry with exponential backoff for transient errors
 when the AI provider (llama.cpp, Ollama) is down or not responding.
 

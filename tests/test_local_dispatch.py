@@ -13,18 +13,10 @@ import types
 import unittest
 from pathlib import Path
 
+from _client_imports import client_import_root
+
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = ROOT / "CLIENT"
-
-if str(CLIENT) not in sys.path:
-    sys.path.insert(0, str(CLIENT))
-
-import app  # noqa: E402
-if not str(Path(app.__file__).resolve()).startswith(str(CLIENT)):
-    sys.modules.pop("app", None)
-    sys.path.remove(str(CLIENT))
-    sys.path.insert(0, str(CLIENT))
-    import app  # noqa: F811
 
 
 class _FakeRecorder:
@@ -60,6 +52,10 @@ class ExecutorLocalDispatchTests(unittest.TestCase):
         stubs["client_config"].MODEL_NAME = "test-model"
         stubs["client_config"].AGENTIC_TOOL_OUTPUT_MAX_CHARS = 8000
         stubs["client_config"].PYEXEC_ABORT_RESULT_PREFIX = "ABORTED"
+        # logic/tool_result_cap.py reads the per-result history bound at import time
+        stubs["client_config"].AGENTIC_TOOL_RESULT_MAX_CHARS = 24000
+        stubs["client_config"].AGENTIC_TOOL_RESULT_TAIL_CHARS = 6000
+        stubs["client_config"].AGENTIC_TOOL_RESULT_SPILL_KEEP = 40
         stubs["app.providers"].BaseProvider = object
         saved = {k: sys.modules.get(k) for k in stubs}
         sys.modules.update(stubs)
@@ -102,31 +98,35 @@ class ExecutorLocalDispatchTests(unittest.TestCase):
             pass
 
     def test_local_channel_fallback_uses_recorder(self):
-        mod = self._load_executor()
-        recorder = _FakeRecorder()
-        captured = self._patch_registry()
+        # tool_executor imports `app.turn_log` (CLIENT tree) at module level: the CLIENT
+        # import root is active for this block only (tests/conftest.py restores afterwards).
+        with client_import_root():
+            mod = self._load_executor()
+            recorder = _FakeRecorder()
+            captured = self._patch_registry()
 
-        executor = mod.ToolExecutor(self._Orch(), cycle=recorder, channel=None)
-        result = asyncio.run(executor.execute(
-            "ask_user_question", {"question": "hi?"},
-            conversation_history=[], websocket=self._Ws(), conversation_id="conv-test"))
-        self.assertEqual(result, "OK")
-        # The fallback channel must carry the executor's recorder.
-        self.assertIsNotNone(captured.get("channel"))
-        self.assertIs(captured["channel"].cycle, recorder)
+            executor = mod.ToolExecutor(self._Orch(), cycle=recorder, channel=None)
+            result = asyncio.run(executor.execute(
+                "ask_user_question", {"question": "hi?"},
+                conversation_history=[], websocket=self._Ws(), conversation_id="conv-test"))
+            self.assertEqual(result, "OK")
+            # The fallback channel must carry the executor's recorder.
+            self.assertIsNotNone(captured.get("channel"))
+            self.assertIs(captured["channel"].cycle, recorder)
 
     def test_channel_passed_through_when_present(self):
-        mod = self._load_executor()
-        recorder = _FakeRecorder()
-        channel = _FakeChannel(recorder)
-        captured = self._patch_registry()
+        with client_import_root():
+            mod = self._load_executor()
+            recorder = _FakeRecorder()
+            channel = _FakeChannel(recorder)
+            captured = self._patch_registry()
 
-        executor = mod.ToolExecutor(self._Orch(), cycle=recorder, channel=channel)
-        result = asyncio.run(executor.execute(
-            "ask_user_question", {"question": "hi?"},
-            conversation_history=[], websocket=self._Ws(), conversation_id="conv-test"))
-        self.assertEqual(result, "OK")
-        self.assertIs(captured["channel"], channel)
+            executor = mod.ToolExecutor(self._Orch(), cycle=recorder, channel=channel)
+            result = asyncio.run(executor.execute(
+                "ask_user_question", {"question": "hi?"},
+                conversation_history=[], websocket=self._Ws(), conversation_id="conv-test"))
+            self.assertEqual(result, "OK")
+            self.assertIs(captured["channel"], channel)
 
 
 if __name__ == "__main__":

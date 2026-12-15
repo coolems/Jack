@@ -39,7 +39,7 @@ def build_category_index(definitions, categories):
 
     lines = [
         "Tool categories (call request_tools with a category name to load that "
-        "category's tools with their descriptions):"
+        "category's tools):"
     ]
     for folder in ordered_folders:
         entries = sorted(grouped.get(folder, []), key=lambda e: e[0])

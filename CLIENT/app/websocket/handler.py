@@ -287,7 +287,7 @@ def create_websocket_handler(
         # Agentic mode is enabled ONLY when the user presses the agent button at the
         # prompt input window (payload.agent_mode). The model discovers tools itself:
         # it reads the category index in the prompt and pulls categories/tools on demand
-        # with request_tools / request_tools_categories.
+        # with request_tools.
         # --- Save user message ---
         changed_titles = []
         await asyncio.to_thread(
@@ -322,10 +322,9 @@ def create_websocket_handler(
         ollama_tools = None
         if agent_mode and tool_orchestrator:
             # Category-based discovery (2026-12-05): the per-turn schema carries ONLY the
-            # two control-flow tools (request_tools_categories + request_tools). The model
-            # reads the category index in the prompt, lists the categories, then pulls the
-            # category it needs with its tools' descriptions. base_tools is async — the lazy
-            # SERVER fetch runs directly on this loop.
+            # request_tools control-flow tool. The model reads the category index in the
+            # prompt, then pulls the category it needs into the schema. base_tools is
+            # async — the lazy SERVER fetch runs directly on this loop.
             ollama_tools = await tool_orchestrator.base_tools(api_key=ws_key)
 
             # Log the discovery-only schema actually sent to this role.

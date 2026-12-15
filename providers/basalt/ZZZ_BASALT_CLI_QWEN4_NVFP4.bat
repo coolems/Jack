@@ -9,7 +9,7 @@ rem  jesdga Qwen4-35B-A3B-Basalt NVFP4 pack, nothing else.
 rem
 rem  This file lives in the providers\basalt root (the folder holding bin\,
 rem  serve\, cli\, .venv). Paths under this folder are built from "%~dp0";
-rem  the pack itself is on D: and is named absolutely at PACK / PACKJSON below.
+rem  the pack itself is on C: and is named absolutely at PACK / PACKJSON below.
 rem
 rem  - port 8088 bound to 0.0.0.0  -> broadcast on the local network
 rem    (8081 Strata, 8082 the 27B CLI, 8083 the looped node, 8084 Flash-Next
@@ -27,7 +27,7 @@ rem                                            print the GPU plan, exit
 rem
 rem  Pack (jesdga/Qwen4-35B-A3B-Basalt on Hugging Face, .basalt format v2):
 rem  NVFP4 experts, downloaded to
-rem      D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\Qwen4-35B-A3B-NVFP4.basalt
+rem      C:\Transfer\Models\Basalt070_qwen4_nvfp4\Qwen4-35B-A3B-NVFP4.basalt
 rem  PACK_BYTES below is the FINAL byte count of the released pack. The size
 rem  check in the preflight is advisory only: a mismatch prints a warning and
 rem  the endpoint starts anyway, so a finished download is never blocked by a
@@ -47,10 +47,10 @@ if defined BASALT_ROOT (
 set "MODE=%~1"
 
 rem ---- the one pack this file starts ----------------------------------------
-rem Absolute, on D:. PACKJSON is the same path with forward slashes for the
+rem Absolute, on C:. PACKJSON is the same path with forward slashes for the
 rem config JSON (no escaping); PACK is the Windows form for the exists checks.
-set "PACKJSON=D:/AI/ZZ_models/Basalt070_qwen4_nvfp4/Qwen4-35B-A3B-NVFP4.basalt"
-set "PACK=D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\Qwen4-35B-A3B-NVFP4.basalt"
+set "PACKJSON=C:/Transfer/Models/Basalt070_qwen4_nvfp4/Qwen4-35B-A3B-NVFP4.basalt"
+set "PACK=C:\Transfer\Models\Basalt070_qwen4_nvfp4\Qwen4-35B-A3B-NVFP4.basalt"
 rem Byte count of the released pack (jesdga HF repo: Qwen4-35B-A3B-NVFP4.basalt).
 set "PACK_BYTES=34384266479"
 set "PACK_GIB=32.02"
@@ -90,7 +90,7 @@ rem default is 1.0). A request's own "temperature" always wins over this.
 set "TEMPERATURE=1"
 rem The IQ4_NL n-gram (PLE) table is most of the pack and is read from the SSD
 rem by default (--ple-io direct). "ram" locks it in page-locked RAM instead:
-rem no more per-prompt reads from D:, faster row reads, ~12 GiB more RAM used.
+rem no more per-prompt reads from C:, faster row reads, ~12 GiB more RAM used.
 set "PLE_IO=ram"
 set "ALIAS=qwen4-35b-a3b-basalt-nvfp4"
 rem Refuse to start when the machine cannot hold the pack's RAM side plus
@@ -111,7 +111,7 @@ if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% & pause & exit /b 2 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
     echo      The download is not finished yet ^(or the file has another name^).
-    echo      Folder: D:\AI\ZZ_models\Basalt070_qwen4_nvfp4\
+    echo      Folder: C:\Transfer\Models\Basalt070_qwen4_nvfp4\
     echo      Source: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/tree/main
     pause
     exit /b 2

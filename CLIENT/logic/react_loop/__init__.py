@@ -11,6 +11,7 @@ from client_config import get_context_window
 from ..provider_call import call_provider_with_retry
 
 from .loop import run_react_loop
+from .turn_context import AgentTurnContext, RunOutcome, TurnUsage
 from .errors import _is_context_exhaustion, _loop_boundary, _get_tool_compilation_error
 from .parsing import (
     _tool_call_args_chars,
@@ -31,15 +32,24 @@ from .tools_control import (
     _schema_token_cost,
     _refresh_local_tools,
     _mcp_instructions_for_tools,
-    _handle_request_tools_categories_call,
     _handle_request_tools_call,
     _recover_markup_tools,
 )
-from .execution import _execute_single_tool_call
+from .execution import (
+    PARALLEL_SAFE_TOOLS,
+    _execute_single_tool_call,
+    _execute_tool_batch,
+    can_run_parallel,
+)
+from .notices import LoopNotices, notify_generation_stopped
 
 __all__ = [
     # entry point
     "run_react_loop",
+    # per-turn context (M7)
+    "AgentTurnContext",
+    "RunOutcome",
+    "TurnUsage",
     # provider hooks (monkeypatchable)
     "max_history_tokens",
     "get_context_window",
@@ -65,9 +75,14 @@ __all__ = [
     "_schema_token_cost",
     "_refresh_local_tools",
     "_mcp_instructions_for_tools",
-    "_handle_request_tools_categories_call",
     "_handle_request_tools_call",
     "_recover_markup_tools",
     # execution
+    "PARALLEL_SAFE_TOOLS",
     "_execute_single_tool_call",
+    "_execute_tool_batch",
+    "can_run_parallel",
+    # notices
+    "LoopNotices",
+    "notify_generation_stopped",
 ]

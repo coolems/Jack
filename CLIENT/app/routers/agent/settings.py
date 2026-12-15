@@ -95,6 +95,11 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
 
             # Load existing settings and merge with new values
             current = _load_settings()
+            # Connection target before this save - a change retires the persistent chat
+            # sockets below so the NEXT chat dials the new address / mode.
+            _conn_keys = ("connection_mode", "relay_host", "relay_port",
+                          "server_address", "server_addresses")
+            _conn_before = {k: current.get(k) for k in _conn_keys}
 
             def _validate_addr(addr):
                 """Return an error detail string for a bad address, or None when valid."""
@@ -249,6 +254,14 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                 current["server_addresses"] = cleaned
 
             _save_settings(current)
+
+            # Address changes apply from the NEXT connection onward: retire the persistent
+            # chat sockets so the next chat dials the new address / connection mode.
+            if any(current.get(k) != _conn_before[k] for k in _conn_keys):
+                try:
+                    await provider.retire_chat_channels()
+                except Exception as e:
+                    logger.debug(f"Chat channels retire after settings change: {e}")
 
             logger.info(f"Settings saved: {current}")
 

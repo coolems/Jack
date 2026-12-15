@@ -66,6 +66,23 @@ class ServerUnreachableError(BackendUnavailableError):
         super().__init__(message, model=model, server_down=True)
 
 
+class StreamStalledError(TimeoutError):
+    """The SERVER went silent on an open chat socket - the stream watchdog fired.
+
+    Raised by stream_core when no frame arrives within the phase budget
+    (PROVIDER_STREAM_WAIT_TIMEOUT_SEC before the answer starts, else
+    PROVIDER_STREAM_IDLE_TIMEOUT_SEC between frames). Subclasses TimeoutError so existing
+    'is this a timeout?' checks keep working; the transport wrappers re-raise it BEFORE
+    their connect-timeout mapping so a stalled stream is never reported as "Timeout
+    connecting to Direct WS". phase is "wait" or "idle".
+    """
+
+    def __init__(self, message: str, *, phase: str = "", seconds: float = 0.0):
+        super().__init__(message)
+        self.phase = phase
+        self.seconds = seconds
+
+
 class ContextWindowExceededError(RuntimeError):
     """The prompt exceeded the engine's context window (HTTP 400 'request exceeds ...').
 

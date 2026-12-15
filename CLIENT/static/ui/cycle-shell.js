@@ -236,6 +236,14 @@ const CycleShell = {
                 { no: block.toolNo }, d.tool || {}, { args: d.args || (d.tool || {}).args || '' }) });
             if (!fresh) return;
         }
+        // CONCURRENT TOOLS (2026-01): a batch of read-only calls runs in parallel, so a
+        // DIFFERENT call can finish while the strip shows the newest-started one. The strip
+        // is ONE slot: only the call it displays may settle it. The other call's row and
+        // count are already recorded by addTool() - skipping here keeps the strip from
+        // showing one tool's name with another tool's output/timer.
+        const _stripId = (block.lastEl_ && block.lastEl_.dataset && block.lastEl_.dataset.callId) || '';
+        const _doneId = (d.tool && d.tool.call_id) || d.call_id || '';
+        if (_stripId && _doneId && _stripId !== _doneId) return;
         CycleBlock.stopToolTimer(block);
         const t = Object.assign({}, block.lastTool_ || {}, d.tool || {});
         const ok = d.ok !== undefined ? !!d.ok : !!(t.ok);

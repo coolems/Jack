@@ -69,10 +69,16 @@ async def agentic_mode(
 
     from app.prompts import with_workspace_working_root
     from app.utils.common import resolve_working_root_for_conv
-    from tools.utils import set_current_working_root
+    from .react_loop import AgentTurnContext
 
     turn_root = resolve_working_root_for_conv(config.conversation_id)
     agent_system = with_workspace_working_root(config.system_prompt, turn_root)
+
+    # M7: ONE per-turn context owns mutable run state (working root, attachments, turn-private
+    # tool schema, loop state, usage/outcome). The loop activates its ContextVars with reset
+    # tokens, so a nested sub-agent restores the parent turn instead of clearing it.
+    turn_context = AgentTurnContext.from_config(config, working_root=turn_root)
+    turn_context.bind_config(config)
 
     # MCP server instructions are NOT appended here. An MCP server is an external process or
     # endpoint and its text may describe its tools but must never sit in the turn's system
@@ -82,9 +88,9 @@ async def agentic_mode(
 
     # Tool category index: the SERVER ships a compact category -> tools index. Appended as
     # DATA so the model can discover every tool category without paying for its full JSON
-    # schema — it pulls a category's tools on demand with request_tools (after listing the
-    # categories with request_tools_categories). A no-op when the SERVER shipped no index
-    # (legacy server / zero tools).
+    # schema — it pulls a category's tools on demand with request_tools. This is the ONLY
+    # copy of the index: there is no request_tools_categories tool repeating it.
+    # A no-op when the SERVER shipped no index (legacy server / zero tools).
     try:
         _orch = getattr(config, "tool_orchestrator", None)
         _catalog = _orch.get_tool_catalog() if _orch is not None else ""
@@ -119,22 +125,8 @@ RULES:
         agent_system += image_context
 
 
-    # (2026-08-26) Per-turn attached-image registry: hand the CURRENT turn's uploaded
-    # pixels to the delivered tools.utils module so transcribe_image() can use them
-    # DIRECTLY as base64 (same bytes that ride on this message for vision) without a
-    # disk round-trip. Cleared in the finally block below when the turn ends.
-    try:
-        from tools.utils import set_current_turn_attachments, get_current_turn_attachments
-        if config.image_data and config.image_paths:
-            set_current_turn_attachments(config.image_data, config.image_paths)
-            logger.info(
-                f"[AGENTIC.DEBUG] Registered {len(get_current_turn_attachments())} attached image(s) "
-                "for direct base64 transcription this turn"
-            )
-        else:
-            set_current_turn_attachments()  # clear any stale registration from a previous turn
-    except Exception as e:
-        logger.debug(f"[AGENTIC.DEBUG] Turn-attachment registry unavailable (non-fatal): {e}")
+    # Per-turn attached images are already owned by turn_context (from config.image_data /
+    # image_paths); run_react_loop activates them as a task-local ContextVar for this run.
 
     # Prepare messages for agent loop using shared helper
     messages = build_messages(
@@ -157,21 +149,18 @@ RULES:
             provider=config.provider,
             current_model=config.model,
             api_key=config.api_key,
-            session_timer=getattr(config, "session_timer", None),  # (2026-08-23) pause clock while user menus are open
-            cycle=getattr(config, "cycle", None),  # (2026-11-08) loop history: tools + consent cards land in this turn's block
-            # The CLIENT-LOCAL tool needs THIS turn's channel:
-            # the pending question card store, the turn's recorder and the timer pause.
-            channel=getattr(config, "steer_source", None),
+            # M7: the context supplies cycle/session_timer/channel defaults and the
+            # turn's I/O identity for nested calls.
+            turn_context=turn_context,
         )
 
-    # The provider and tools share the same DB snapshot from the start of this turn.
-    set_current_working_root(turn_root)
     logger.info("Working root for turn (conv=%s): %s", config.conversation_id, turn_root)
 
-    # Run the ReAct loop
+    # Run the ReAct loop (it activates turn_context for the whole run)
     try:
         return await run_react_loop(
             config, messages, tool_executor, conversation_history,
+            context=turn_context,
         )
     except Exception as e:
         # CRITICAL FIX: Check for ToolCompilationError BEFORE catching generic RuntimeError.
@@ -192,11 +181,6 @@ RULES:
         logger.error(f"[AGENTIC.DEBUG] agentic_mode() - UNEXPECTED ERROR: {type(e).__name__}: {e}")
         raise
     finally:
-        set_current_working_root(None)
-        # (2026-08-26) Clear the per-turn attachment registry so a stale image can
-        # never leak into the NEXT turn's transcription.
-        try:
-            from tools.utils import set_current_turn_attachments as _clear_turn_attachments
-            _clear_turn_attachments()  # empty args = clear the current-turn registry
-        except Exception:
-            pass
+        # No global state to clear: run_react_loop resets the context's ContextVar tokens
+        # on exit (nested-safe). Kept as the exception-logging wrapper above.
+        pass

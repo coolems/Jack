@@ -11,7 +11,9 @@ import inspect
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
-from app.read_task_schema import START, COLLECT, READ_TOOLS
+from app.background_job_schema import (
+    START, COLLECT, STATUS, CANCEL, BACKGROUND_TOOLS,
+)
 
 from .tool_cache import ToolCache
 from .tool_fetcher import ToolFetcher
@@ -27,50 +29,20 @@ def _def_name(d: Any) -> str:
     return d.get("definition", d).get("function", {}).get("name", "")
 
 
-def schemas_text(definitions: List[Dict]) -> str:
-    """Compact full-schema text for *definitions*: name, description, every parameter.
-
-    This is what the request_tools result carries, so the model sees the EXACT calling
-    contract of every tool it just loaded - no guessing from a one-line purpose. One
-    block per tool; parameters list type, required flag and description as shipped.
-    """
-    blocks: List[str] = []
-    for d in definitions:
-        func = d.get("function", d) if isinstance(d, dict) else {}
-        name = func.get("name", "")
-        if not name:
-            continue
-        lines = [f"### {name}", (func.get("description") or "").strip()]
-        params = (func.get("parameters") or {})
-        props = params.get("properties") or {}
-        required = set(params.get("required") or [])
-        if props:
-            lines.append("Parameters:")
-            for pname, pspec in props.items():
-                if not isinstance(pspec, dict):
-                    continue
-                ptype = pspec.get("type", "any")
-                req = " (required)" if pname in required else ""
-                pdesc = (pspec.get("description") or "").strip()
-                lines.append(f"- {pname} [{ptype}]{req}: {pdesc}" if pdesc
-                             else f"- {pname} [{ptype}] {req.strip()}")
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
-
-
 #: The escalation escape hatch. Always present in the per-turn schema so the model can
-#: pull any catalogued tool's full schema on demand (see inject_tools + the react_loop
+#: pull any catalogued tool into the schema on demand (see inject_tools + the react_loop
 #: request_tools intercept). A control-flow tool owned by the loop — never dispatched to
-#: ToolExecutor.
+#: ToolExecutor. The category index is already in the system prompt, so a category name
+#: from it is the only discovery lookup the model needs.
 REQUEST_TOOLS_DEFINITION = {
     "type": "function",
     "function": {
         "name": "request_tools",
         "description": (
             "Load tools into this turn's available schema. Pass CATEGORY names from the "
-            "category index (see request_tools_categories) to load a whole category with "
-            "its tools' descriptions, or exact tool names to load single tools. Each "
-            "requested category's tools become callable immediately."
+            "category index in your prompt to load a whole category, or exact tool names "
+            "to load single tools. Each requested tool becomes callable immediately - its "
+            "native schema is sent with the next request."
         ),
         "parameters": {
             "type": "object",
@@ -86,25 +58,6 @@ REQUEST_TOOLS_DEFINITION = {
     },
 }
 
-#: The discovery step. Always present: the model reads the category index, decides which
-#: category it needs, then calls request_tools with that category name.
-REQUEST_TOOLS_CATEGORIES_DEFINITION = {
-    "type": "function",
-    "function": {
-        "name": "request_tools_categories",
-        "description": (
-            "List the tool categories available for this turn, each with its tools and "
-            "one-line purposes. Call this first when you need a tool you do not have yet, "
-            "then request the category you need with request_tools."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {},
-            "required": [],
-        },
-    },
-}
-
 #: CLIENT-local tools are never in the SERVER catalog (the SERVER does not know them).
 #: Appended to the catalog so the model can still discover + request them. Dynamic
 #: mcp__<server>__<tool> names are discovered via list_mcp_servers and loaded on demand
@@ -116,12 +69,13 @@ _LOCAL_TOOL_HINTS = (
     "- list_mcp_servers / list_mcp_resources / list_mcp_resource_templates / "
     "read_mcp_resource — list_mcp_servers returns exact requestable names. Use those schemas, "
     "not raw network calls. Prefer native job IDs and collect outputs instead of resubmitting.\n"
-    "- For independent workspace reads, request grep/glob_files/read_file/list_files, then "
-    "use start_background_read and collect_background_read to overlap work.\n"
-    "- Flow: request_tools_categories lists the categories; a category name in request_tools "
+    "- For independent workspace reads or long python_exec/run_tests runs, load the tool "
+    "with request_tools, then use start_background_job, check_background_jobs, "
+    "collect_background_job and cancel_background_job to overlap work.\n"
+    "- Flow: the category index above lists every category; a category name in request_tools "
     "loads that whole category; an exact tool name loads that single tool. Either way the "
-    "result carries the FULL parameter schemas of the tools loaded, so call them exactly "
-    "as documented - never guess a parameter."
+    "loaded tools' native schemas are sent with your next request - call them exactly as "
+    "documented, never guess a parameter."
 )
 
 
@@ -445,13 +399,13 @@ class RemoteToolOrchestrator:
         return index + _LOCAL_TOOL_HINTS
 
     async def base_tools(self, api_key: str = None) -> List[Dict]:
-        """The per-turn schema: ONLY the two discovery/control-flow tools.
+        """The per-turn schema: ONLY the request_tools control-flow tool.
 
-        No tool schemas are sent up front. The model reads the category index in the
-        prompt, calls request_tools_categories to see the categories, then request_tools
-        with a category name to load that category's tools with their descriptions."""
+        No tool schemas are sent up front. The category index is already in the system
+        prompt, so the model calls request_tools with a category name (or exact tool name)
+        to pull those tools into the schema."""
         await self._ensure_initialized()
-        return [REQUEST_TOOLS_CATEGORIES_DEFINITION, REQUEST_TOOLS_DEFINITION]
+        return [REQUEST_TOOLS_DEFINITION]
 
     async def inject_tools(self, current_schema: List[Dict], names: List[str],
                            api_key: str = None) -> List[Dict]:
@@ -460,9 +414,9 @@ class RemoteToolOrchestrator:
         Resolves each requested name against the cached remote definitions: a CATEGORY name
         loads that whole folder (every tool of the category, with its description), an exact
         tool name loads that tool plus its folder family. CLIENT-local seams are resolved by
-        exact name. Returns the new complete schema (remote + local + the two control-flow
-        tools). Idempotent: tools already present and the control-flow tools are kept, never
-        duplicated.
+        exact name. Returns the new complete schema (remote + local + the request_tools
+        control-flow tool). Idempotent: tools already present and the control-flow tool are
+        kept, never duplicated.
         """
         await self._ensure_initialized()
 
@@ -508,12 +462,14 @@ class RemoteToolOrchestrator:
             if name in existing or name in requested:
                 _add(d)
 
-        # request_tools always stays.
-        if seen.intersection(READ_TOOLS):
+        # request_tools always stays; background-job control tools appear once the
+        # schema actually holds a tool that is allowed to run detached.
+        if seen.intersection(BACKGROUND_TOOLS):
             _add(START)
             _add(COLLECT)
+            _add(STATUS)
+            _add(CANCEL)
         _add(REQUEST_TOOLS_DEFINITION)
-        _add(REQUEST_TOOLS_CATEGORIES_DEFINITION)
 
         added = sorted(seen - existing)
         logger.info(

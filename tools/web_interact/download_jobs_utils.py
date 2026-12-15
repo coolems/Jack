@@ -21,10 +21,14 @@ import subprocess
 import sys
 import time
 import uuid
+import logging
 
 from .download_db import (connect, ensure_schema, resolve_db_path)
 
+logger = logging.getLogger("COOLEMS.Tools.WebInteract")
+
 WORKER_SCRIPT_NAME = "bg_download_worker.py"
+WORKER_MODULE_KEY = "web_interact.bg_download_worker"
 HB_STALE_S = 15.0        # a heartbeat older than this means the worker is gone
 SPAWN_TIMEOUT_S = 12.0   # how long to wait for a freshly spawned worker to prove itself
 
@@ -109,8 +113,50 @@ def _candidate_roots() -> list:
     return roots
 
 
+def _materialize_worker_from_delivered() -> str | None:
+    """Write the SERVER-delivered worker source to a real file; return its path or None.
+
+    The CLIENT ships no tools/ tree on disk, so the delivered copy of
+    bg_download_worker.py (installed in sys.modules with its source kept on
+    ``__remote_source__``) is the ONLY copy available when working_root is not the
+    SERVER repo. It is unfolded into <COOLEMS_CLIENT_ROOT>/tools/download_worker/ -
+    internal to the client, never into the user's working folder - and refreshed
+    whenever the delivered source changes (an upgrade must not run a stale worker).
+    """
+    import sys as _sys
+    mod = _sys.modules.get("tools." + WORKER_MODULE_KEY)
+    source = getattr(mod, "__remote_source__", None) if mod is not None else None
+    if not source:
+        return None
+    client_root = os.environ.get("COOLEMS_CLIENT_ROOT", "").strip()
+    if not client_root:
+        return None
+    dest_dir = os.path.normpath(os.path.join(client_root, "tools", "download_worker"))
+    dest = os.path.join(dest_dir, WORKER_SCRIPT_NAME)
+    try:
+        try:
+            with open(dest, "r", encoding="utf-8") as fh:
+                if fh.read() == source:
+                    return dest          # already up to date
+        except OSError:
+            pass
+        os.makedirs(dest_dir, exist_ok=True)
+        tmp = dest + ".new"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(source)
+        os.replace(tmp, dest)            # atomic: a spawn never sees a half-written file
+        return dest
+    except OSError:
+        return None
+
+
 def _worker_script_path() -> str:
-    """Absolute path of bg_download_worker.py on disk."""
+    """Absolute path of bg_download_worker.py on disk.
+
+    Disk candidates first (SERVER repo layout / dev), then the delivered-source
+    materialization so the tool works from ANY working root on a CLIENT that has no
+    tools/ folder on disk. Raises FileNotFoundError naming every place that was tried.
+    """
     here = os.path.dirname(os.path.abspath(__file__)) \
         if not str(__file__).startswith("<") else ""
     candidates = []
@@ -122,7 +168,16 @@ def _worker_script_path() -> str:
     for candidate in candidates:
         if os.path.isfile(candidate):
             return candidate
-    raise FileNotFoundError(f"{WORKER_SCRIPT_NAME} not found in {candidates}")
+    materialized = _materialize_worker_from_delivered()
+    if materialized:
+        return materialized
+    raise FileNotFoundError(f"{WORKER_SCRIPT_NAME} not found in {candidates} "
+                            f"and no delivered copy is available to materialize")
+
+
+def worker_script_path() -> str:
+    """Public resolver used by the CLIENT downloads router as its last-resort fallback."""
+    return _worker_script_path()
 
 
 def _worker_row(db_path: str):
@@ -156,12 +211,72 @@ def _live_worker_pid(db_path: str):
     return None
 
 
+def _terminate_pid(pid: int) -> None:
+    """Ask a leftover worker process to exit; never raises.
+
+    A worker frozen in a stalled socket read (the bad-connection case) stops beating but
+    stays alive, so the replacement must close it instead of piling up processes. On
+    Windows TerminateProcess is the only reliable stop for a detached process; on POSIX
+    SIGTERM lets the worker deregister cleanly first.
+    """
+    if not pid or pid <= 0:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=10.0, check=False)
+        else:
+            os.kill(pid, 15)
+    except Exception as e:
+        logger.debug(f"could not terminate leftover download worker pid {pid}: {e!r}")
+
+
+def _clear_worker_row(db_path: str, pid: int) -> None:
+    """Remove the registered worker row when it still names *pid* (never raises)."""
+    try:
+        conn = connect(db_path)
+    except Exception:
+        return
+    try:
+        conn.execute("DELETE FROM download_worker WHERE id=1 AND pid=?", (pid,))
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def _kill_registered_worker(db_path: str) -> None:
+    """Close the worker registered in the slot (alive or frozen) before spawning a new one.
+
+    Without this a stalled predecessor - one stuck in a hung read on a bad connection, so
+    its heartbeat went stale but the process is still there - is left in the air and every
+    retry adds ANOTHER python process. Killing it first keeps the single-worker contract
+    true in the OS, not only in the database.
+    """
+    pid, _beat = _worker_row(db_path)
+    if not pid:
+        return
+    _terminate_pid(pid)
+    _clear_worker_row(db_path, pid)
+
+
 def _spawn_detached(script: str, db_path: str) -> subprocess.Popen:
+    """Start the worker with NO console window and no focus stealing.
+
+    DETACHED_PROCESS keeps it out of the parent's console, CREATE_NO_WINDOW suppresses
+    the console window Windows would otherwise allocate for a python.exe child (the
+    window that used to pop up and grab focus on every retry), and
+    CREATE_NEW_PROCESS_GROUP keeps Ctrl+C/Break away from it.
+    """
     kwargs = {}
     if sys.platform == "win32":
         DETACHED_PROCESS = 0x00000008
         CREATE_NEW_PROCESS_GROUP = 0x00000200
-        kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        CREATE_NO_WINDOW = 0x08000000
+        kwargs["creationflags"] = (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                                   | CREATE_NO_WINDOW)
     else:
         kwargs["start_new_session"] = True
     return subprocess.Popen(
@@ -191,6 +306,28 @@ def _wait_for_worker(db_path: str, before_pid, before_beat) -> "int | None":
                     return pid
         time.sleep(0.2)
     return None
+
+
+def mark_job_error(job_id: str, message: str) -> None:
+    """Record a permanent failure on a queued job row (never raises).
+
+    Used when the job was enqueued but the worker could not be started: without this
+    the row would sit 'queued' forever and the Downloads panel would show a job that
+    can never run.
+    """
+    try:
+        db_path = resolve_db_path()
+        conn = connect(db_path)
+        try:
+            conn.execute(
+                "UPDATE download_jobs SET status='error', error=?, updated_at=?,"
+                " finished_at=? WHERE id=? AND status='queued'",
+                (str(message)[:500], time.time(), time.time(), job_id))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
 
 
 def job_row(job_id: str) -> "dict | None":
@@ -274,14 +411,20 @@ def job_start_state(job_id: str, settle_s: float = 3.0):
 def ensure_worker_running() -> "int | None":
     """Return the pid of a live worker, spawning a detached one when needed.
 
-    Reuse rule: a worker whose pid is alive AND whose heartbeat is fresh IS our worker
-    (single-worker contract) - never spawn a second one. On a failed spawn the exception
-    carries the real reason instead of pretending success.
+    Reuse rule: a worker whose heartbeat is fresh IS our worker (single-worker contract) -
+    never spawn a second one. A worker whose heartbeat went stale is treated as DEAD even
+    when its process is still there (frozen in a hung read on a bad connection), so it is
+    terminated and its row cleared BEFORE the replacement is spawned - otherwise every
+    retry leaves another python process in the air. On a failed spawn the exception carries
+    the real reason instead of pretending success.
     """
     db_path = resolve_db_path()
     pid = _live_worker_pid(db_path)
     if pid:
         return pid
+
+    # The slot is registered but not beating: close the leftover process first.
+    _kill_registered_worker(db_path)
 
     script = _worker_script_path()
     before_pid, before_beat = _worker_row(db_path)
@@ -301,6 +444,9 @@ def ensure_worker_running() -> "int | None":
         pid = _live_worker_pid(db_path)
         if pid:
             return pid
+        # This attempt produced nothing: close whatever it left registered so the next
+        # attempt starts from a clean slot instead of stacking processes.
+        _kill_registered_worker(db_path)
         time.sleep(0.5)
         before_pid, before_beat = _worker_row(db_path)
     raise RuntimeError(f"background download worker failed to start ({last_error})")

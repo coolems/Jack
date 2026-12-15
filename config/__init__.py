@@ -190,6 +190,7 @@ from .config import (
     FILE_EXEC_OUTPUT_TRUNCATE_CHARS,
     FILE_EXEC_ERROR_TRUNCATE_CHARS,
     FILE_EXEC_TIMEOUT,
+    FILE_EXEC_MAX_TIMEOUT,
 
     # Image Generation (shipped to CLIENT tools via config_constants).
     # IMAGE_GEN_TIER_OVERRIDE re-exported 2026-09-22: generate_image.py imports it

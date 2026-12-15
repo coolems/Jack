@@ -73,10 +73,14 @@ def get_all_shared_sources(tools_dir):
             sources['web_interact.shared_instance'] = _read_text(si_path)
 
         # Background download plumbing (2026-12-08): shipped so download_file() can queue
-        # jobs from a CLIENT-delivered copy. The WORKER script itself
-        # (bg_download_worker.py) is NOT shipped - it runs as a bare OS process from
-        # disk (<working_root or CLIENT_ROOT>/tools/web_interact/bg_download_worker.py)
-        # and talks straight to the CLIENT database.
+        # jobs from a CLIENT-delivered copy. The WORKER script (bg_download_worker.py) is
+        # shipped too (2026-12-13 fix): the CLIENT has no tools/ tree on disk, so
+        # download_jobs_utils materializes the delivered source into
+        # <CLIENT_ROOT>/tools/download_worker/bg_download_worker.py and spawns THAT as the
+        # detached OS process. Without the delivery the worker was only findable when
+        # working_root happened to be the SERVER repo root - downloads never started from
+        # any other working root. The script is stdlib-only and main-guarded, so exec'ing
+        # it during install is harmless (it only defines functions).
         # ORDER MATTERS: download_db is imported by download_jobs_utils at exec time, so
         # it MUST be installed first (same-depth keys install in send order).
         ds_path = os.path.join(wi_dir, "download_db.py")
@@ -86,6 +90,10 @@ def get_all_shared_sources(tools_dir):
         dj_path = os.path.join(wi_dir, "download_jobs_utils.py")
         if os.path.exists(dj_path):
             sources['web_interact.download_jobs_utils'] = _read_text(dj_path)
+
+        bw_path = os.path.join(wi_dir, "bg_download_worker.py")
+        if os.path.exists(bw_path):
+            sources['web_interact.bg_download_worker'] = _read_text(bw_path)
 
     # --- provider_manager: delivered so TOOL code doing 'from app.provider_manager
     # import ProviderManager' resolves to server-served source on the client. The

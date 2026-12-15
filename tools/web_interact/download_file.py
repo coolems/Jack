@@ -374,9 +374,16 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
     # client/server/UI crashes can never kill an in-flight download. The job row in the
     # CLIENT database holds everything about it; the UI Downloads panel reads that row.
     try:
-        from .download_jobs_utils import enqueue_job, ensure_worker_running, job_start_state
+        from .download_jobs_utils import enqueue_job, ensure_worker_running, job_start_state, mark_job_error
         job = enqueue_job(url=url, filename=filename, dest_dir=download_dir)
-        pid = ensure_worker_running()
+        try:
+            pid = ensure_worker_running()
+        except Exception as spawn_err:
+            # The row is already in the database: without this it would sit 'queued'
+            # forever (a zombie the panel shows but nothing can ever run). Record the
+            # real failure on the row so the UI can offer Retry.
+            mark_job_error(job["id"], f"background download worker failed to start: {spawn_err}")
+            raise
     except FileNotFoundError as e:
         logger.error(f"bg_download_worker.py missing, refusing to queue (no fallback): {e}")
         return _with_rule("Error: background download worker script is missing — request refused.")

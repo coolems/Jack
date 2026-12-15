@@ -17,32 +17,41 @@ def test_image_and_structured_results(tmp_path):
     assert "job_id" in client._reduce({"structuredContent": {"job_id": 1}}, "submit").text
 
 
-def test_background_reads():
-    from logic.read_tasks import ReadTasks
+def test_background_jobs_registry():
+    from logic.background_jobs import BackgroundJobs
+    from app.background_job_schema import (
+        START_NAME, COLLECT_NAME, STATUS_NAME, CANCEL_NAME,
+    )
 
     async def scenario():
-        reads = ReadTasks()
+        jobs = BackgroundJobs()
         release = asyncio.Event()
         entered = asyncio.Event()
 
-        async def execute(name, args):
+        async def execute(name, args, cancel_event=None):
             entered.set()
             await release.wait()
             return "contents"
 
         schema = {"read_file": {"parameters": {"required": ["filename"]}}}
         args = {"tool": "read_file", "arguments": {"filename": "README.md"}}
-        start = lambda: reads.handle("start_background_read", args, schema, execute)
-        assert "Error" in await reads.handle("start_background_read", args, {}, execute)
-        assert "read-1" in await start()
+        start = lambda: jobs.handle(START_NAME, args, schema, execute)
+        assert "Error" in await jobs.handle(START_NAME, args, {}, execute)
+        assert "job-1" in await start()
         await asyncio.wait_for(entered.wait(), 1)
         await start()
         await start()
         assert "limit 3" in await start()
+        assert "job-1: running" in await jobs.handle(STATUS_NAME, {}, schema, execute)
+        still = await jobs.handle(COLLECT_NAME, {"id": "job-1", "wait_seconds": 0},
+                                  schema, execute)
+        assert "still running" in still and "job-1" in jobs.jobs
+        assert "CANCELLED" in (await jobs.handle(
+            CANCEL_NAME, {"id": "job-3"}, schema, execute)).upper()
         release.set()
-        assert await reads.handle("collect_background_read", {"id": "read-1"}, schema, execute) == "contents"
-        await reads.close()
-        assert not reads.tasks
+        assert await jobs.handle(COLLECT_NAME, {"id": "job-1"}, schema, execute) == "contents"
+        await jobs.close()
+        assert not jobs.jobs
     asyncio.run(scenario())
 
 
@@ -63,7 +72,9 @@ def test_allowlist_and_uncategorized_lookup():
         definition = {"type": "function", "function": {"name": "read_file"}}
         orch._cache.set_definitions([{"definition": definition}], ["read_file"])
         grown = await orch.inject_tools([], ["read_file"])
-        assert {d["function"]["name"] for d in grown} >= {"read_file", "start_background_read", "collect_background_read"}
+        assert {d["function"]["name"] for d in grown} >= {
+            "read_file", "start_background_job", "collect_background_job",
+            "check_background_jobs", "cancel_background_job"}
         orch._cache.set_definitions([definition], [])
         assert not await orch.is_tool_allowed("read_file")
         assert not await orch.get_ollama_tools()
@@ -73,10 +84,9 @@ def test_allowlist_and_uncategorized_lookup():
 
 
 def test_category_discovery_flow():
-    """Category-based discovery: base schema carries only the two control-flow tools,
-    request_tools with a CATEGORY name loads that whole category, and the loaded tools
-    carry their FULL parameter schemas (schemas_text) so the model never guesses."""
-    from CLIENT.tools.remote_tools.orchestrator import RemoteToolOrchestrator, schemas_text
+    """Category-based discovery: base schema carries only request_tools, and a CATEGORY
+    name loads that whole category into the native schema (no pasted schema text)."""
+    from CLIENT.tools.remote_tools.orchestrator import RemoteToolOrchestrator
 
     async def scenario():
         orch = RemoteToolOrchestrator()
@@ -92,29 +102,12 @@ def test_category_discovery_flow():
                                     "write_file": "file_tools"})
 
         base = await orch.base_tools()
-        assert {d["function"]["name"] for d in base} == {"request_tools", "request_tools_categories"}
+        assert {d["function"]["name"] for d in base} == {"request_tools"}
 
         grown = await orch.inject_tools(base, ["file_tools"])
         names = {d["function"]["name"] for d in grown}
-        assert {"read_file", "write_file", "request_tools", "request_tools_categories"} <= names
+        assert {"read_file", "write_file", "request_tools"} <= names
         assert "grep" not in names
-
-        # The request_tools result must carry the full calling contract of the loaded
-        # tools: name, description and every parameter with type/required/description.
-        loaded = [d for d in grown if d["function"]["name"] in ("read_file", "write_file")]
-        text = schemas_text(loaded)
-        assert "### read_file" in text and "### write_file" in text
-        assert "grep" not in text  # only the LOADED tools are described
-
-        full = {"type": "function", "function": {
-            "name": "demo_tool", "description": "Does a thing.",
-            "parameters": {"type": "object", "properties": {
-                "alpha": {"type": "string", "description": "First thing."},
-                "beta": {"type": "integer"}}, "required": ["alpha"]}}}
-        t = schemas_text([full])
-        assert "### demo_tool" in t and "Does a thing." in t
-        assert "- alpha [string] (required): First thing." in t
-        assert "- beta [integer]" in t
     asyncio.run(scenario())
 
 

@@ -310,14 +310,27 @@ async def run_generation_turn(channel, channel_ws: ChannelWebSocket, *, db_path:
             return await normal_mode(normal_config, conversation_history, enhanced_message, media_files)
 
         try:
-            final_response, succeeded = await retry_with_backoff(
-                func=_dispatch_ai_request,
-                websocket=sink,
-                stop_event=stop_event,
-                provider_name=provider.name,
-                auto_restart_provider=provider,
-                recovery_callback=send_recovery_warning,
-            )
+            if agent_mode:
+                # The agentic loop owns its retries: call_provider_with_retry re-sends the
+                # SAME in-flight messages after a restart, and resume_after_backend_outage
+                # waits out a recoverable outage while keeping the in-loop context (tool
+                # results, partial thinking). Wrapping the whole turn in retry_with_backoff
+                # restarted the ENTIRE loop on any provider error - discarding every tool
+                # result already produced and re-running side effects, up to 60 times.
+                # Only normal mode (one provider call, no loop) is retried at turn level.
+                try:
+                    final_response, succeeded = await _dispatch_ai_request(), True
+                except Exception as agentic_error:
+                    final_response, succeeded = agentic_error, False
+            else:
+                final_response, succeeded = await retry_with_backoff(
+                    func=_dispatch_ai_request,
+                    websocket=sink,
+                    stop_event=stop_event,
+                    provider_name=provider.name,
+                    auto_restart_provider=provider,
+                    recovery_callback=send_recovery_warning,
+                )
 
             # --- user cancellation: graceful stop (same behaviour as the old handler) ---
             if _is_user_cancelled(final_response):

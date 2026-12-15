@@ -411,6 +411,10 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
                 await provider.close_control_channel()
             except Exception as e:
                 logger.debug(f"Control channel close on shutdown: {e}")
+            try:
+                await provider.close_chat_channels()
+            except Exception as e:
+                logger.debug(f"Chat channels close on shutdown: {e}")
 
     # ===== SHUTDOWN-ALL ENDPOINT (2026-09-10 stale-task fix) ======================
     # The UI calls this from beforeunload/pagehide: "anytime we close the UI, all tasks

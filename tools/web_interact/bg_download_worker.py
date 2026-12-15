@@ -72,18 +72,36 @@ def _connect(db_path: str) -> sqlite3.Connection:
     return conn
 
 
-def _beat(conn: sqlite3.Connection) -> None:
-    """Publish 'this worker is alive' in the single download_worker row."""
+def _beat(conn: sqlite3.Connection) -> bool:
+    """Publish 'this worker is alive' in the single download_worker row.
+
+    Returns False when ANOTHER worker with a fresh heartbeat owns the slot: a stale
+    heartbeat means the predecessor is gone and the row is taken over. This is what stops
+    the process spam on a bad connection - a frozen predecessor stops beating, so the fresh
+    replacement legitimately takes over, and the frozen one then loses its slot and exits
+    instead of fighting back with its own INSERT OR REPLACE.
+    """
     now = time.time()
     me = os.getpid()
-    rec = conn.execute("SELECT pid FROM download_worker WHERE id=1").fetchone()
-    if rec is None or int(rec[0] or 0) != me:
+    rec = conn.execute("SELECT pid, heartbeat_at FROM download_worker WHERE id=1").fetchone()
+    if rec is None:
         conn.execute("INSERT OR REPLACE INTO download_worker"
                      " (id, pid, started_at, heartbeat_at) VALUES (1, ?, ?, ?)",
                      (me, now, now))
-    else:
+        conn.commit()
+        return True
+    owner, beat = int(rec[0] or 0), float(rec[1] or 0)
+    if owner == me:
         conn.execute("UPDATE download_worker SET heartbeat_at=? WHERE id=1", (now,))
+        conn.commit()
+        return True
+    if (now - beat) <= WORKER_SLOT_STALE_S:
+        return False        # another live worker owns the slot - never steal it
+    conn.execute("INSERT OR REPLACE INTO download_worker"
+                 " (id, pid, started_at, heartbeat_at) VALUES (1, ?, ?, ?)",
+                 (me, now, now))
     conn.commit()
+    return True
 
 
 def _claim_worker_slot(conn: sqlite3.Connection) -> bool:
@@ -224,6 +242,14 @@ class _RowGone(Exception):
     """The job row was erased (or parked/cancelled) - stop, do not record a failure."""
 
 
+class _SlotLost(Exception):
+    """Another worker owns the download_worker slot - this process must exit quietly.
+
+    Two workers on one slot means two transfers writing the same .part file, so the loser
+    always steps aside; the replacement (spawned after this one stopped beating) wins.
+    """
+
+
 def _is_transient(error: Exception) -> bool:
     """True when the same request may succeed on a later attempt, resuming the .part file.
 
@@ -244,13 +270,19 @@ def _is_transient(error: Exception) -> bool:
 
 
 def _wait_before_retry(conn: sqlite3.Connection, row: dict, delay: float) -> None:
-    """Sleep *delay* seconds while keeping the worker alive and watching the control row."""
+    """Sleep *delay* seconds while keeping the worker alive and watching the control row.
+
+    Raises _SlotLost when the worker slot passes to another process: on a bad connection a
+    retry wait is the longest stretch without a transfer, so it must not hold a slot that a
+    replacement already took over.
+    """
     deadline = time.monotonic() + max(0.0, delay)
     while time.monotonic() < deadline:
         status = _status_of(conn, row["id"])
         if status is None or status in ("cancelled", "paused"):
             raise _RowGone()
-        _beat(conn)
+        if not _beat(conn):
+            raise _SlotLost()
         time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
 
@@ -338,7 +370,8 @@ def _stream_once(conn: sqlite3.Connection, row: dict) -> str:
                               eta_s=_eta_s(total, downloaded, speed))
                 if now - last_beat >= BEAT_INTERVAL_S:
                     last_beat = now
-                    _beat(conn)
+                    if not _beat(conn):
+                        raise _SlotLost()
 
     if aborted == "gone":
         _discard(part_path)
@@ -380,7 +413,7 @@ def _run_job(conn: sqlite3.Connection, row: dict) -> None:
         attempt += 1
         try:
             outcome = _stream_once(conn, row)
-        except _RowGone:
+        except (_RowGone, _SlotLost):
             return
         except Exception as e:
             if not _is_transient(e) or attempt >= MAX_TRANSFER_RETRIES:
@@ -391,7 +424,7 @@ def _run_job(conn: sqlite3.Connection, row: dict) -> None:
             try:
                 _progress(conn, row["id"], error=f"retrying after: {str(e)[:200]}")
                 _wait_before_retry(conn, row, delay)
-            except _RowGone:
+            except (_RowGone, _SlotLost):
                 return
             continue
 
@@ -449,7 +482,11 @@ def main() -> int:
     db_errors = 0
     while True:
         try:
-            _beat(conn)
+            if not _beat(conn):
+                # Another worker took the slot while we were stalled (bad connection):
+                # exit quietly instead of fighting over the same .part file.
+                logger.debug("lost the download worker slot - exiting")
+                return 0
             row = _claim_next(conn)
             db_errors = 0
         except sqlite3.Error as e:
@@ -475,6 +512,9 @@ def main() -> int:
             if host and _host_is_private(host):
                 raise RuntimeError("blocked by SSRF floor: target resolves to a private range")
             _run_job(conn, row)
+        except _SlotLost:
+            logger.debug("lost the download worker slot mid-job - exiting")
+            return 0
         except Exception as e:
             logger.debug(f"job {row['id']} failed: {e}\n{traceback.format_exc()}")
             try:

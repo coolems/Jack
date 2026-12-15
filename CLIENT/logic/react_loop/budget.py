@@ -20,10 +20,11 @@ from client_config import (
 )
 
 from utils.history_trimmer import safe_trim_history, get_token_count
-from utils.token_counter import refresh_exact_token_cache
+from utils.token_counter import calibrate_prompt_tokens
 
 from ..context_report import build_budget_report, log_budget
 from .errors import _loop_boundary
+from .notices import context_guardian_text
 from .state import LoopState
 
 
@@ -35,47 +36,71 @@ class TokenBudget:
         self._max_history_tokens = max_history_tokens
         self._get_context_window = get_context_window
 
-    async def apply(self, state: LoopState, messages: List[Dict], config: Any, tool_iteration: int) -> List[Dict]:
+    async def apply(
+        self,
+        state: LoopState,
+        messages: List[Dict],
+        config: Any,
+        tool_iteration: int,
+        notices: Any = None,
+    ) -> List[Dict]:
         """Refresh the budget figures and run STAGE 1-4, mutating *state*.
 
         Returns the (possibly rebuilt) message list - ``safe_trim_history`` reassigns it.
+        When *notices* is supplied, the context-guardian message goes through the loop's
+        notice registry so it can replace a stale guardian notice and be state-cleared
+        when a trim re-arms the guard.
         """
-        # EXACT COUNTS: budget decisions use the server's real tokenizer
-        # (provider.tokenize -> llama.cpp /tokenize), cached per message.
-        await refresh_exact_token_cache(
-            getattr(config, "provider", None), messages,
-            model=getattr(config, "model", None),
-        )
-
         # WINDOW REFRESH (every iteration): a window learned mid-run applies to THIS run.
         state.token_limit = self._max_history_tokens()
         state.window_tokens = self._get_context_window() or state.token_limit
 
+        # ONE TOKEN SOURCE: the server anchor. After every provider call the loop stores
+        # `prompt_tokens - local estimate` as an overhead, so `current_tokens` below is
+        # server-accurate and still follows every local change (new messages, trims).
+        local_messages_est = get_token_count(messages)
+        if not state.anchor_set and not state.seed_attempted:
+            # No anchor yet (first iteration of a turn): ONE tokenize round-trip for the
+            # whole prompt text seeds it. No per-message counting, no second estimator.
+            # A None answer (tokenizer unavailable) is final for this run.
+            state.seed_attempted = True
+            exact_prompt = await calibrate_prompt_tokens(
+                getattr(config, "provider", None), messages,
+                model=getattr(config, "model", None),
+            )
+            if exact_prompt is not None:
+                state.anchor_overhead = exact_prompt - local_messages_est
+                state.anchor_set = True
+                self.logger.info(
+                    f"[CONTEXT-BUDGET] server anchor seeded: exact message tokens={exact_prompt}, "
+                    f"chars/4 estimate={local_messages_est}, overhead={state.anchor_overhead}"
+                )
+
         # BUDGET EXPRESSION - defined ONCE per iteration and used by every stage below.
         message_budget = max(1024, state.token_limit - state.est_tools_tokens)
-        local_est_now = get_token_count(messages) + state.est_tools_tokens
+        local_est_now = local_messages_est + state.est_tools_tokens
         state.current_tokens = local_est_now + state.anchor_overhead
         trim_budget = max(1024, min(state.token_limit, message_budget - state.anchor_overhead))
         state.guardian_limit = int(state.window_tokens * AGENTIC_CONTEXT_GUARDIAN_WINDOW_FRACTION)
 
+        # A guardian notice from an earlier iteration is stale once the re-armed guard
+        # sees the context back below its threshold. (A notice emitted later in THIS
+        # apply is untouched: the model must receive it before it can become stale.)
+        if (notices is not None and state.guardian_armed
+                and state.current_tokens < state.guardian_limit):
+            if notices.remove(messages, "context_guardian"):
+                local_messages_est = get_token_count(messages)
+                local_est_now = local_messages_est + state.est_tools_tokens
+                state.current_tokens = local_est_now + state.anchor_overhead
+
         # ROUTINE TRACE: one line per iteration so the growth curve is visible in the log.
         self.logger.info(
             f"[CONTEXT-BUDGET] iter={tool_iteration} msgs={len(messages)} "
-            f"cost={state.current_tokens} (local {local_est_now} + overhead {state.anchor_overhead} + schema {state.est_tools_tokens}) "
+            f"cost={state.current_tokens} (messages {local_messages_est} + schema {state.est_tools_tokens} + overhead {state.anchor_overhead}) "
             f"| history_budget={state.token_limit} guardian_limit={state.guardian_limit} trim_budget={trim_budget} "
             f"| window={state.window_tokens} left={max(0, state.window_tokens - state.current_tokens)} "
             f"delta={state.current_tokens - (state.prev_tokens or 0)}"
         )
-
-        if state.anchor_set:
-            if not state.est_drift_logged and abs(state.current_tokens - local_est_now) > 20000:
-                state.est_drift_logged = True
-                self.logger.warning(
-                    f"[AGENTIC.DEBUG] react_loop - TOKEN ESTIMATE DRIFT: server-truth "
-                    f"{state.current_tokens} vs local chars/4 estimate {local_est_now} tokens "
-                    f"(overhead {state.anchor_overhead}). Budget decisions use the server number "
-                    f"(authoritative); the overhead is chat-template markup, not message text."
-                )
 
         # ---- STAGE 1: safe-margin console/UI warning ----
         warn_limit = int(state.token_limit * AGENTIC_TOKEN_WARNING_THRESHOLD)
@@ -132,6 +157,8 @@ class TokenBudget:
             trim_removed = before_trim_tokens - state.current_tokens
             if state.current_tokens < state.guardian_limit:
                 state.guardian_armed = True
+                if notices is not None:
+                    notices.remove(messages, "context_guardian")
             self.logger.warning(
                 f"[AGENTIC.DEBUG] react_loop - After trim: {len(messages)} messages, "
                 f"{before_trim_tokens} -> {state.current_tokens} tokens "
@@ -168,6 +195,7 @@ class TokenBudget:
         # ---- STAGE 3: context guardian ----
         # Fires when trimming CANNOT help this run: stuck_at_limit means the trim removed
         # nothing. The only correct response is a continuation plan.
+        guardian_emitted = False
         if state.guardian_armed and stuck_at_limit:
             pct = round(100.0 * state.current_tokens / state.window_tokens) if state.window_tokens else 0
             left = max(0, state.window_tokens - state.current_tokens)
@@ -196,19 +224,21 @@ class TokenBudget:
                     guardian_injections=state.context_guardian_injections,
                     guardian_max=AGENTIC_MAX_CONTEXT_GUARDIAN_INJECTIONS,
                     guardian_armed=False, token_warning_sent=state.token_warning_sent))
-                context_guardian_msg = {
-                    "role": "user",
-                    "content": (
-                        f"[SYSTEM NOTICE] The context window is at {pct}% ({state.current_tokens} tokens sent, "
-                        f"{left} left of {state.window_tokens}) and {reason}. "
-                        "You MUST now finish the current work step and STOP calling tools. "
-                        "Write a plan file (plan_<YYYYMMDD_HHMM>_continue.md - write_file with path='' puts it in .temp/plans/) that captures: "
-                        "(1) what is already DONE, (2) the exact remaining steps to finish the task, and "
-                        "(3) any context/decisions needed to continue in the next work loop. "
-                        "Then begin your response with 'Agentic AI: TASK DONE' so we can resume from that plan later."
+                content = context_guardian_text(
+                    pct, state.current_tokens, left, state.window_tokens, reason,
+                )
+                if notices is not None:
+                    # State-managed (ttl=None): this instruction stays while the window
+                    # is still stuck at the limit and is removed when a trim re-arms the
+                    # guardian. A second firing replaces the first message instead of
+                    # stacking a duplicate.
+                    notices.emit(
+                        messages, "context_guardian", content,
+                        iteration=tool_iteration, ttl=None,
                     )
-                }
-                messages.append(context_guardian_msg)
+                    guardian_emitted = True
+                else:
+                    messages.append({"role": "user", "content": content})
 
         # ---- STAGE 4: post-guardian last-resort trim (loop may shrink ONLY now) ----
         if state.context_guardian_injections > 0 and state.current_tokens > state.window_tokens:
@@ -230,6 +260,10 @@ class TokenBudget:
             state.current_tokens = get_token_count(messages) + state.est_tools_tokens + state.anchor_overhead
             if state.current_tokens < state.guardian_limit:
                 state.guardian_armed = True
+                # Only a PREVIOUS iteration's notice is stale here. If the guardian just
+                # fired in this same apply(), its instruction must reach the model first.
+                if notices is not None and not guardian_emitted:
+                    notices.remove(messages, "context_guardian")
             self.logger.warning(
                 f"[AGENTIC.DEBUG] react_loop - After post-guardian trim: {len(messages)} messages, "
                 f"{state.current_tokens} tokens (window {state.window_tokens}), loop messages now "

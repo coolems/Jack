@@ -1,6 +1,9 @@
 """Direct WebSocket mode methods for CoolemsClientProvider.
 
 All methods that connect directly to the server via wss:// (no relay).
+chat_stream_direct_websocket is the ONE-SHOT transport (fallback + relay-less mode); the
+per-conversation persistent socket lives in chat_channel.py. The request frame loop is
+stream_core.stream_chat_request(), shared with relay_mode and chat_channel.
 """
 
 import asyncio
@@ -11,14 +14,10 @@ from typing import List, Dict, Any, Tuple, Optional
 from client_config import MODEL_SWITCH_PHASE1_TIMEOUT, PROTOCOL_VERSION
 from . import _check_protocol, apply_auth_info, connect_with_failover, NoServerReachable
 from .client_provider import is_model_switching
-from .errors import BackendUnavailableError, ServerUnreachableError
+from .errors import BackendUnavailableError, ServerUnreachableError, StreamStalledError
+from .stream_core import UserCancelled, stream_chat_request
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsClient")
-
-
-class UserCancelled(Exception):
-    """Raised when the user clicks stop — NOT an error, just a clean cancellation."""
-    pass
 
 
 async def chat_stream_direct_websocket(
@@ -29,11 +28,11 @@ async def chat_stream_direct_websocket(
     conv_id: str = None, tools: list = None,
     stop_event: Optional[asyncio.Event] = None
 ) -> Tuple[str, Any]:
-    """Connect directly to server via encrypted WebSocket and stream chat response."""
-    import websockets
-    # (2026-08-20 dedup) lazy: resolves the SERVER-delivered module via PEP 562 shell
-    from app.providers import TokenStats
+    """One-shot direct WS chat: connect + auth, stream ONE request, close.
 
+    Fallback transport behind chat_channel.chat_stream_direct_persistent(). The frame loop
+    (incl. stop -> close socket, typed error frames) is stream_core.stream_chat_request().
+    """
     candidates = provider._get_ws_candidates()
     # No "connecting..." line here on purpose (2026-09-01): open_with_failover() logs the
     # single "[CLIENT] Connected to Direct WS at <url>" line once a real endpoint answers.
@@ -55,112 +54,11 @@ async def chat_stream_direct_websocket(
             _check_protocol(auth_response, "direct WS chat")
             apply_auth_info(auth_response, "direct WS chat")
 
-            request_payload = {
-                "type": "request", "model": model, "messages": messages,
-                "temperature": temperature, "enable_thinking": enable_thinking,
-                "conv_id": conv_id or "", "tools": tools if tools else []
-            }
-            await ws.send(json.dumps(request_payload))
-
-            response_text = ""
-            final_response = None
-            token_stats = TokenStats()
-
-            stop_task = None
-            if stop_event:
-                async def _stop_watcher():
-                    await stop_event.wait()
-                    logger.info(f"[CLIENT] Stop event set — closing Direct WS for conv={conv_id}")
-                    try:
-                        await ws.send(json.dumps({"type": "stop", "conv_id": conv_id or ""}))
-                    except Exception:
-                        pass  # Connection may already be half-closed, ignore
-                    # CANCEL FIX (2026-09-07): the watcher MUST close the socket itself.
-                    # The old code only sent the "stop" frame and left this WS open - the
-                    # main recv loop below stayed blocked in ws.recv(), so from the SERVER's
-                    # point of view the client was still connected and llama.cpp generation
-                    # ran to completion (the response was then just discarded). Closing here
-                    # makes cancel immediate: the server sees the disconnect, sets its own
-                    # stop event and aborts the in-flight generation. The recv loop wakes up
-                    # with ConnectionClosed; since stop_event is set it raises UserCancelled
-                    # (clean cancellation) instead of a connection error.
-                    try:
-                        await ws.close()
-                    except Exception:
-                        pass  # already closed - fine
-
-                stop_task = asyncio.create_task(_stop_watcher())
-
-            msg_count = 0
-            try:
-                while True:
-                    raw_msg = await asyncio.wait_for(ws.recv(), timeout=provider._timeout)
-                    msg = json.loads(raw_msg)
-                    t = msg.get("type", "")
-                    msg_count += 1
-                    logger.debug(f"[CLIENT] Direct WS frame #{msg_count}: type={t}")
-
-                    if t == "content":
-                        chunk = msg.get("content", "")
-                        response_text += chunk
-                        await websocket.send_text(json.dumps({"type": "content", "content": chunk}))
-                    elif t == "thinking":
-                        chunk = msg.get("content", "")
-                        if chunk:
-                            response_text += chunk
-                            await websocket.send_text(json.dumps({"type": "thinking", "content": chunk}))
-                    elif t == "response":
-                        final_response = msg.get("content", "")
-                        logger.info(f"[CLIENT] Received final response via Direct WS")
-                    elif t == "token_stats":
-                        # Refresh the in-memory license cache from the SERVER payload
-                        # carried on every stats frame.
-                        try:
-                            import app.license_cache as _lic
-                            if msg.get("license") is not None:
-                                _lic.update_from_frame(msg["license"])
-                        except Exception:  # pragma: no cover - display-only, never break streaming
-                            pass
-                        token_stats = TokenStats(
-                            prompt_tokens=msg.get("prompt_tokens", 0),
-                            generated_tokens=msg.get("generated_tokens", 0),
-                            generation_speed=msg.get("generation_speed"),
-                            total_duration=msg.get("total_duration", 0.0),
-                            provider_name="coolems_server", model=model,
-                            context_window=msg.get("context_window", 131072),
-                            truncated=bool(msg.get("truncated", False)),
-                            discarded_tool_calls=bool(msg.get("discarded_tool_calls", False)),
-                        )
-                    elif t == "done":
-                        logger.info(f"[CLIENT] Received done after {msg_count} frames")
-                        break
-                    elif t == "tool_calls":
-                        final_response = json.dumps(msg)
-                        logger.info(f"[CLIENT] Received tool_calls via Direct WS")
-                    elif t == "error":
-                        # Recoverable outage (engine down/restarting) -> typed error; anything
-                        # else stays RuntimeError. Shared helper keeps both transports identical.
-                        from .errors import raise_for_error_frame
-                        raise_for_error_frame(msg)
-            except websockets.exceptions.ConnectionClosed as e:
-                # Check if this was caused by user clicking stop — NOT an error then
-                if stop_event and stop_event.is_set():
-                    logger.info(f"[CLIENT] Direct WS closed due to user stop (conv={conv_id})")
-                    raise UserCancelled("User cancelled generation.") from None
-                else:
-                    # Server disconnected without us requesting stop — this IS an issue.
-                    # (2026-11 outage) the SERVER died or restarted: recoverable, so the resume
-                    # loop can wait for it and re-send the in-flight messages.
-                    logger.warning(f"[CLIENT] Direct WS closed unexpectedly: {e}")
-                    raise ServerUnreachableError(f"SERVER connection lost: {e}") from None
-            finally:
-                if stop_task and not stop_task.done():
-                    stop_task.cancel()
-                    try: await stop_task
-                    except (asyncio.CancelledError, Exception): pass
-
-            result = final_response if final_response is not None else ""
-            return result, token_stats
+            return await stream_chat_request(
+                provider, ws, model=model, messages=messages, ui_websocket=websocket,
+                temperature=temperature, enable_thinking=enable_thinking, conv_id=conv_id,
+                tools=tools, stop_event=stop_event, close_on_stop=True, label="Direct WS",
+            )
 
     except UserCancelled:
         # Re-raise so caller knows it was a user-initiated cancellation
@@ -173,6 +71,10 @@ async def chat_stream_direct_websocket(
         # subclasses ConnectionError -> OSError, so the clause below would flatten it into
         # "SERVER is not reachable" and the resume/switch dialog would never trigger.
         # Re-raise so call_provider_with_retry sees the typed, recoverable error.
+        raise
+    except StreamStalledError:
+        # The socket was open and the SERVER went silent mid-request (stream watchdog):
+        # NOT a connect timeout - keep the typed stall error and its honest message.
         raise
     except asyncio.TimeoutError:
         # No SERVER accepted within the connect window - recoverable (SERVER down/slow).

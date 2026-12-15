@@ -15,6 +15,8 @@ from typing import List, Dict, Any, Tuple, Optional
 # Module-level config imports
 from client_config import (
     PROVIDER_DEFAULT_TIMEOUT,
+    PROVIDER_STREAM_WAIT_TIMEOUT_SEC,
+    PROVIDER_STREAM_IDLE_TIMEOUT_SEC,
     COOLEMS_CLIENT_SERVER_ADDRESS,
     get_web_relay_address,
     WEB_RELAY_MAX_MESSAGE_SIZE,
@@ -73,7 +75,11 @@ class CoolemsClientProvider(BaseProvider):
 
     def __init__(self, api_url: str = "", timeout: int = PROVIDER_DEFAULT_TIMEOUT):
 
-        self._timeout = timeout  # overall provider call budget (config.PROVIDER_DEFAULT_TIMEOUT)
+        self._timeout = timeout  # overall ceiling for one provider call (PROVIDER_DEFAULT_TIMEOUT)
+        # Chat-stream watchdog budgets read by stream_core: max silence while WAITING for
+        # the SERVER to start answering, and between frames once it did (M3).
+        self.stream_wait_timeout = PROVIDER_STREAM_WAIT_TIMEOUT_SEC
+        self.stream_idle_timeout = PROVIDER_STREAM_IDLE_TIMEOUT_SEC
 
 
 
@@ -344,9 +350,11 @@ class CoolemsClientProvider(BaseProvider):
 
             )
 
-        from ..direct_mode import chat_stream_direct_websocket
+        # Direct mode: reuse this conversation's persistent chat socket (chat_channel);
+        # the one-shot connection stays the fallback inside chat_stream_direct_persistent.
+        from ..chat_channel import chat_stream_direct_persistent
 
-        return await chat_stream_direct_websocket(
+        return await chat_stream_direct_persistent(
 
             self, model, messages, websocket, temperature, enable_thinking, conv_id, tools, stop_event
 
@@ -546,6 +554,22 @@ class CoolemsClientProvider(BaseProvider):
         from ..control_channel import get_control_channel
 
         await get_control_channel(self).close()
+
+    async def retire_chat_channels(self):
+
+        """Retire the persistent chat sockets (connection settings changed): the next chat reconnects."""
+
+        from ..chat_channel import retire_chat_channels
+
+        await retire_chat_channels(self)
+
+    async def close_chat_channels(self):
+
+        """Tear down every persistent chat socket (app shutdown). Idempotent."""
+
+        from ..chat_channel import close_chat_channels
+
+        await close_chat_channels(self)
 
 
 
