@@ -23,8 +23,8 @@ target-version = "py312"
 # and is checked like the rest of the tree. Heavy/generated trees are listed below.
 respect-gitignore = false
 # force-exclude: the excludes below also apply when a path is passed explicitly
-# (`ruff check tools/exec_tools/_sandbox_parts`), so the fragments below cannot be
-# linted - and therefore cannot be "fixed" - by accident.
+# (`ruff check <excluded path>`), so an excluded tree cannot be linted - and therefore
+# cannot be "fixed" - by accident.
 force-exclude = true
 
 exclude = [
@@ -36,12 +36,6 @@ exclude = [
     "__pycache__",
     "providers",
     "CLIENT/tools/runtimes",
-    # Provenance fragments: each _part_NN is a slice of _sandbox_bootstrap.py kept
-    # for audit/attribution and is NOT valid standalone Python (module-level code
-    # with indentation from inside a function). tools/test_tools/
-    # test_sandbox_bootstrap_embed.py pins them byte-for-byte, so they must never
-    # be "fixed" - excluding them is the only correct handling.
-    "tools/exec_tools/_sandbox_parts",
 ]
 
 [lint]

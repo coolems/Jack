@@ -201,10 +201,11 @@ class DynamicModuleLoader:
                     f"Shared dependency install failed for tool '{tool_name}': "
                     + "; ".join(missing_required)
                     + " -- the tool source imports this module, so it cannot run without it. "
-                      "(The delivered dep source raised during exec; since 2026-09-23 "
-                       "_sandbox_bootstrap carries SANDBOX_BOOTSTRAP as an in-file literal and "
-                       "does no disk reads at import -- a failure here means the SERVER shipped "
-                       "a stale/broken copy of that module, so restart the SERVER from current code.)"
+                      "(The delivered dep was rejected by the AST guard or raised during exec; "
+                       "since 2026-09-23 _sandbox_bootstrap carries SANDBOX_BOOTSTRAP as an "
+                       "in-file literal and does no disk reads at import -- a failure here means "
+                       "the SERVER shipped a stale/broken copy of that module, so restart the "
+                       "SERVER from current code.)"
                 )
 
         # 8. Execute the transformed source to define the tool function.

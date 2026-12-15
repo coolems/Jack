@@ -37,7 +37,25 @@ ALLOWED_TOOL_IMPORTS: dict[str, set[str]] = {
     # _rg_runtime.py, which uses urllib/tarfile/hashlib - none of them blocklisted).
     "grep": {"subprocess"},
     "glob_files": {"subprocess"},
+    # download_file (2026-12-15): its same-package dep download_jobs_utils manages the
+    # detached background download worker -- Popen spawns [sys.executable, script, --db]
+    # (fixed argv, no shell) and run() taskkills a stale worker by PID on Windows.
+    "download_file": {"subprocess"},
 }
+
+# computer_use (2026-12-15): each cua_* tool is a thin wrapper over the shared Windows
+# desktop layer, delivered as same-package deps (_desktop_win, _desktop_input,
+# _desktop_uia, _desktop_gdi). Those deps drive Win32 through ctypes (SendInput, UI
+# Automation, GDI screen capture); deps are validated with the TOOL's own policy, so
+# every cua_* tool allows ctypes. Calls need no row: the call guard only covers os/
+# subprocess process spawns.
+_CUA_TOOLS = (
+    "cua_capabilities", "cua_click", "cua_drag", "cua_get_app", "cua_get_state", "cua_hover",
+    "cua_list_apps", "cua_list_windows", "cua_paste", "cua_perform_action", "cua_press_key",
+    "cua_screenshot", "cua_scroll", "cua_select_text", "cua_show_window", "cua_type_text",
+)
+for _cua_tool in _CUA_TOOLS:
+    ALLOWED_TOOL_IMPORTS.setdefault(_cua_tool, set()).add("ctypes")
 
 # Tool-specific allowlist for dangerous function calls.
 # Maps tool name -> set of 'module.function' call targets the tool may invoke.
@@ -62,6 +80,10 @@ ALLOWED_TOOL_CALLS: dict[str, set[str]] = {
     # (see the import rows above). NO Popen, NO shell, NO process inspection/kill.
     "grep": {"subprocess.run"},
     "glob_files": {"subprocess.run"},
+    # download_file: run() taskkills a stale worker by PID (taskkill /PID <pid> /F);
+    # Popen spawns the detached download worker (fixed [sys.executable, -u, script, --db]
+    # argv, no shell). Both live in the same-package dep download_jobs_utils.
+    "download_file": {"subprocess.run", "subprocess.Popen"},
 }
 
 

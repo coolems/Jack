@@ -17,6 +17,8 @@ import sys
 import types
 from typing import Any, Callable, Dict, List, Optional
 
+from .ast_guard import validate_source_code
+
 logger = logging.getLogger(__name__)
 
 
@@ -187,27 +189,31 @@ def install_shared_deps(tool_name: str, shared_deps: Optional[Dict[str, str]],
                         config_constants: Optional[Dict[str, Any]] = None):
     """Compile same-package dependencies and merge their symbols into the tool's globals.
 
-        Each dep source is transformed with the SAME pipeline as the tool itself (so its own
-        internal imports are rewritten identically), executed in a dedicated context, then
-        registered as a real module under tools.<dep> in sys.modules -- which also makes it
-        visible to any LATER-compiled sibling that imports it.
+        Each dep is the SAME tool's code in a sibling file, so it is validated with the
+        SAME AST guard call the tool source gets -- validate_source_code(dep_source,
+        tool_name): a dep with a blocked import/call is reported in *failed* and is NEVER
+        transformed or exec'd. Valid deps are transformed with the SAME pipeline as the
+        tool itself, executed in a dedicated context, then registered as a real module
+        under tools.<dep> in sys.modules -- which also makes it visible to any
+        LATER-compiled sibling.
 
         Must run BEFORE the tool source is exec'd: the symbols are what its rewritten
-        same-package assignments resolve against.
+        same-package assignments resolve against. After all deps are installed, every dep
+        also receives the PUBLIC symbols of its sibling deps (_share_sibling_symbols), so
+        a multi-module tool's deps can call each other.
 
         Args:
-            tool_name: Tool being compiled (for logging only -- deps register under their own names).
-            shared_deps: Optional {
-            dep_name: source_code} from 'tool_code_response.shared_deps'.
+            tool_name: Tool being compiled; supplies the AST policy the deps are checked against.
+            shared_deps: Optional {dep_name: source_code} from 'tool_code_response.shared_deps'.
             exec_globals: The tool's globals dict; every public dep symbol is merged into it.
             config_constants: SERVER constants, injected into the deps' contexts too.
 
         Returns:
             (installed, failed) -- installed: number of deps successfully installed;
-            failed: list of '
-            dep_name: <error>' strings for deps that could not be exec'd.
-            A dep failure is NOT fatal by itself (the tool may genuinely not use it), but the
-            CALLER must check compile_tool's required-dep gate -- see _same_package_dep_names.
+            failed: list of 'dep_name: <error>' strings for deps that were rejected or
+            could not be exec'd. A dep failure is NOT fatal by itself (the tool may
+            genuinely not use it), but the CALLER must check compile_tool's required-dep
+            gate -- see _same_package_dep_names.
     """
     from .source_transform import transform_tool_source
 
@@ -216,7 +222,14 @@ def install_shared_deps(tool_name: str, shared_deps: Optional[Dict[str, str]],
 
     installed = 0
     failed: List[str] = []
+    installed_deps: List[tuple] = []  # (dep_name, dep_globals, dep_mod) for the sibling pass
     for dep_name, dep_source in shared_deps.items():
+        errors = validate_source_code(dep_source, tool_name)
+        if errors:
+            logger.error("Loader: shared_dep '%s' for tool '%s' rejected by AST guard: %s",
+                         dep_name, tool_name, "; ".join(errors))
+            failed.append("%s: source validation failed: %s" % (dep_name, "; ".join(errors)))
+            continue
         try:
             transformed_dep = transform_tool_source(dep_source, dep_name)
             dep_globals = build_dep_exec_globals(dep_name, config_constants)
@@ -228,6 +241,7 @@ def install_shared_deps(tool_name: str, shared_deps: Optional[Dict[str, str]],
             dep_mod = types.ModuleType(dep_full_name)
             dep_mod.__dict__.update(dep_globals)
             sys.modules[dep_full_name] = dep_mod
+            installed_deps.append((dep_name, dep_globals, dep_mod))
 
             # Merge ALL public symbols into the tool's globals -- this is what makes
             # 'from .shared_instance import get_web_interact' work at runtime.
@@ -246,7 +260,36 @@ def install_shared_deps(tool_name: str, shared_deps: Optional[Dict[str, str]],
                          dep_name, tool_name, e)
             failed.append("%s: %s" % (dep_name, e))
 
+    # PHASE 2 (2026-12-15): sibling visibility -- a dep may call a public helper defined in
+    # another dep of the SAME tool (see _share_sibling_symbols).
+    _share_sibling_symbols(installed_deps)
+
     return installed, failed
+
+
+def _share_sibling_symbols(installed_deps: List[tuple]) -> None:
+    """Let every same-package dep of one tool see its siblings' PUBLIC symbols.
+
+    A tool split over several sibling modules is compiled with every 'from .other import
+    name' neutralized to 'pass' (source_transform), so a dep that calls a helper defined
+    in another dep of the same tool needs that name in ITS OWN globals dict. Each dep is
+    exec'd in a separate globals dict (build_dep_exec_globals), so after ALL deps of the
+    tool are installed each dep's globals receive the other deps' public names.
+
+    Rules: a name the dep already defines is never overwritten (own definitions win);
+    private names (leading underscore) are never shared; on a public-name collision
+    between two siblings the one installed first wins. The tool's own exec_globals are
+    untouched here -- install_shared_deps already merged every dep's public names there.
+    """
+    for _dep_name, dep_globals, dep_mod in installed_deps:
+        for other_name, other_globals, _other_mod in installed_deps:
+            if other_name == _dep_name:
+                continue
+            for attr, value in list(other_globals.items()):
+                if attr.startswith('_') or attr in dep_globals:
+                    continue
+                dep_globals[attr] = value
+                dep_mod.__dict__.setdefault(attr, value)
 
 
 def extract_tool_function(tool_name: str, exec_globals: Dict[str, Any]) -> Callable[..., Any]:

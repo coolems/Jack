@@ -63,23 +63,4 @@ The plan file must contain these sections:
 - Iterate until response is legitimate
 - Only deliver when all steps are complete and verified
 
-### Behavioral Rules
-- `always_create_plan: true` (COMPLEX requests only — SIMPLE requests are fast-tracked, see rule above)
-- `always_update_plan: true`
-- `always_compare_results: true`
-- `iterate_until_legitimate: true`
-- `fast_track_simple_requests: true`
-
-### Example Workflow
-1. Receive task → classify SIMPLE vs COMPLEX (see FAST-TRACK RULE)
-2a. SIMPLE → answer in that first turn (one tool call, or none if none is needed); after the tool result reply with the answer and call no further tool (no plan file)
-2b. COMPLEX → create .temp/plans/plan_<timestamp>.md (write_file with path='' — the redirect keeps it out of the repo root)
-3. Fill in sections 1-3 (User Request, Plan, Progress)
-4. Execute tool calls, updating progress after each
-5. If plan changes, update section 4 (Updates)
-6. Complete all steps
-7. Fill section 5 (Results Comparison)
-8. Mark section 6 (Final Status)
-9. Deliver response to user on screen in full.
-
 """

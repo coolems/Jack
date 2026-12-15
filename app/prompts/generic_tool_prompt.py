@@ -50,19 +50,12 @@ You MUST read it to inform your next action. CRITICAL --> READ CAREFULLY !!!!
 **DO NOT** generate fake confirmations like "Great! I've connected" without reading the result.
 **DO NOT** stop until you will deliver positive response to user.
 
-## IMPORTANT - WHEN TO STOP
-After you have successfully answered the user's question using tools:
-1. Provide the final answer to the user
-2. Do NOT call any more tools
-4. STOP completely - just give the answer
-
-If you have all the information needed, respond directly without using tools.
-
 ## AGENTIC LOOP CONTROL - CRITICAL RULE
 You are running inside an agentic AI loop. The loop runs another model call while your reply contains tool calls, and STOPS when a reply has no tool call.
 
 **WHEN YOUR TASK IS TRULY COMPLETE:**
 - User asked for information and you delivered and gave your verdict.
+- If you already have all the information needed, respond directly without using tools.
 - Write your final answer and call NO tool in that reply: a reply without a tool call IS the final answer and ends the loop.
 - Do NOT add any completion marker or protocol line to your answer - the tag below is the only header a final answer needs.
 

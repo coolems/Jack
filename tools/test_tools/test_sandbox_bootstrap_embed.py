@@ -4,8 +4,9 @@ The CLIENT loader execs this file in-memory as a shared dep: no __file__, cwd = 
 or user working folder, with no repo folders anywhere up the tree. Any import-time disk
 read of tools/exec_tools/_sandbox_parts/ therefore kills python_exec on the CLIENT.
 
-The module must carry its source as an embedded literal; _sandbox_parts/ is only a
-provenance view, pinned byte-for-byte here.
+The module must carry its source as an embedded literal and nothing else: the literal is
+the single source of truth (the old _sandbox_parts/ provenance copy and its regeneration
+script were removed so there is no second copy to keep in sync).
 
 Run:  python -m pytest tools/test_tools/test_sandbox_bootstrap_embed.py -v
 """
@@ -17,23 +18,12 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.dirname(os.path.dirname(_HERE))
 _SB_PATH = os.path.join(_REPO_ROOT, "tools", "exec_tools", "_sandbox_bootstrap.py")
-_PARTS_DIR = os.path.join(_REPO_ROOT, "tools", "exec_tools", "_sandbox_parts")
-
-MARKER = "# === FRAGMENT START (verbatim) ==="
+_EXEC_DIR = os.path.join(_REPO_ROOT, "tools", "exec_tools")
 
 
 def _load_module_source():
     with open(_SB_PATH, "r", encoding="utf-8") as fh:
         return fh.read()
-
-
-def _read_part_fragment(fname):
-    """Read one part file's verbatim fragment (everything below the marker)."""
-    path = os.path.join(_PARTS_DIR, fname)
-    with open(path, "r", encoding="utf-8", newline="") as fh:
-        c = fh.read().replace("\r\n", "\n")  # line-ending agnostic, like the module's own build
-    assert MARKER + "\n" in c, ("marker missing in part file", fname)
-    return c.split(MARKER + "\n", 1)[1]
 
 
 def _exec_module_like_client():
@@ -80,24 +70,6 @@ def test_module_does_no_disk_reads_at_import():
     # No module-level os usage before the literal (the literal itself may mention _jps_os -- that is CHILD code).
     pre_literal = src.split("SANDBOX_BOOTSTRAP = r'''")[0]
     assert "\nimport os" not in pre_literal, "module imports os at top level again"
-
-
-def test_parts_are_byte_identical_to_embedded_literal():
-    """_sandbox_parts/ must be an exact provenance view of the literal (no silent drift)."""
-    ns = _exec_module_like_client()
-    fragments = dict(ns["split_into_fragments"]())
-    expected_files = [
-        "_part_00_header.py", "_part_01_core.py", "_part_02_exec_policy_data.py",
-        "_part_03_audit_hook.py", "_part_04_os_patches.py", "_part_05_subprocess_policy.py",
-        "_part_06_shutil.py", "_part_07_archives.py", "_part_08_win32_misc.py", "_part_09_footer.py",
-    ]
-    assert sorted(fragments.keys()) == sorted(expected_files), "part file set mismatch"
-    for fname in expected_files:
-        on_disk = _read_part_fragment(fname)
-        assert on_disk == fragments[fname], (
-            "provenance fragment out of sync with the embedded literal: %s -- "
-            "run python tools/exec_tools/_regen_sandbox_parts.py" % fname
-        )
 
 
 _TERMINALS = (ast.Raise, ast.Return, ast.Continue, ast.Break)
@@ -193,3 +165,17 @@ def test_synthetic_file_context_also_works():
     finally:
         os.chdir(cwd_before)
     assert isinstance(ns["SANDBOX_BOOTSTRAP"], str) and len(ns["SANDBOX_BOOTSTRAP"]) > 10000
+
+def test_no_provenance_copies_or_generator_remain():
+    """L3 (2026-12-15): the literal is the ONLY copy of the sandbox source.
+
+    The _sandbox_parts/ provenance fragments + _regen_sandbox_parts.py were a second copy of
+    the same 100 KB that had to be kept byte-identical by a regeneration script. They are
+    gone; the literal inside _sandbox_bootstrap.py is the single source of truth."""
+    src = _load_module_source()
+    assert "split_into_fragments" not in src, "fragment splitter still present in the module"
+    assert "_SANDBOX_PART_FILES" not in src and "_PART_BANNER_LINES" not in src
+    assert not os.path.exists(os.path.join(_EXEC_DIR, "_sandbox_parts")), "_sandbox_parts/ folder is back"
+    assert not os.path.exists(os.path.join(_EXEC_DIR, "_regen_sandbox_parts.py")), "regen script is back"
+    leftovers = [f for f in os.listdir(_EXEC_DIR) if "sandbox_part" in f or f.startswith("_part_")]
+    assert leftovers == [], leftovers

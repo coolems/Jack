@@ -123,7 +123,7 @@ class WebInteract:
                     # so no instance binding is needed. Wrap them as plain coroutines:
                     # they are awaited on the caller's running loop (main loop).
                     def make_bound_wrapper(func, name):
-                        if 'self' in list(__import__('inspect').signature(func).parameters.keys()):
+                        if 'self' in list(inspect.signature(func).parameters.keys()):
                             # Old-style function with self - pass instance
                             async def wrapper(*args, **kwargs):
                                 return await func(self, *args, **kwargs)

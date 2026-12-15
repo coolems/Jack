@@ -250,7 +250,11 @@ def test_live_drag_folder_into_its_own_subtree_is_refused(browser_page):
 
 def test_live_click_on_a_draggable_folder_row_still_opens_it(browser_page):
     browser_page.evaluate("window.__toggled = null; window.toggleFolder = p => { window.__toggled = p; };")
-    browser_page.click('[data-path="folderB"] > .tree-item-main')
+    # Click the NAME. Since 2026-12-10 the action strip (buttons + checkbox) sits after
+    # the name inside the row; this harness is unstyled, so the row's geometric centre
+    # is the checkbox (its onchange is selection, not opening). In the real panel the
+    # name area is what a click on the row opens.
+    browser_page.click('[data-path="folderB"] > .tree-item-main .tree-name')
     browser_page.wait_for_timeout(100)
     assert browser_page.evaluate("window.__toggled") == "folderB"
 

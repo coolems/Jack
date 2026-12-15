@@ -229,11 +229,15 @@ def init_db(db_path: str):
         )
         # (2026-12-15) the history loader walks the newest messages first
         # (ORDER BY timestamp DESC, rowid DESC LIMIT n); this composite index serves
-        # that order directly instead of sorting the whole conversation.
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_messages_conversation_ts "
-            "ON messages(conversation_id, timestamp)"
-        )
+        # that order directly instead of sorting the whole conversation. A legacy
+        # messages table without a timestamp column has nothing to order by - skip it.
+        cursor.execute("PRAGMA table_info(messages)")
+        message_columns = [column[1] for column in cursor.fetchall()]
+        if "timestamp" in message_columns:
+            cursor.execute(
+                "CREATE INDEX IF NOT EXISTS idx_messages_conversation_ts "
+                "ON messages(conversation_id, timestamp)"
+            )
         migrate_workspace_ids(cursor)
         conn.commit()
         logger.info("Database initialized successfully")

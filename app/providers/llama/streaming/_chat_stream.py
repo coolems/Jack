@@ -725,7 +725,12 @@ async def chat_stream(
                     gen_speed = round(completion_tokens / total_duration, 1)
                     logger.info(f"Fallback speed estimate: {gen_speed} tok/s (using total duration)")
 
-                if (not was_stopped and not finish_reason and not full_response.strip()
+                # A stream cut by the SSE output limit (stream_completion.damaged) is an
+                # INCOMPLETE answer, not an outage: it exits below with truncated=True.
+                # Reporting it as BackendUnavailableError sent the CLIENT into outage
+                # resume/retry for a condition retrying cannot fix.
+                if (not was_stopped and not stream_completion.damaged and not finish_reason
+                        and not full_response.strip()
                         and not accumulated_tool_calls and not completion_tokens):
                     raise BackendUnavailableError(
                         f"Backend {api_url} ended the stream without output or finish reason",
