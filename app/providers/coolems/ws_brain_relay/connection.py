@@ -36,7 +36,6 @@ from .request_handler import _handle_relay_request  # per-relayed-client request
 from .relay_handlers import (  # noqa: E402
     _handle_relay_model_switch,
     _handle_relay_tokenize_request,
-    _handle_relay_tool_code_request,
     _handle_relay_tools_request,
     _relay_send,
     _resolve_relay_client_user_info,
@@ -189,6 +188,8 @@ async def connect_to_web_relay(server_provider):
         # The role name the relay advertises is kept only for logs (advisory).
         _relay_client_keys: dict[str, str] = {}
         _relay_client_roles_advisory: dict[str, str] = {}  # log-only profile names from the relay
+        # CLIENT update streams behind this relay link: relayed client_id -> UpdateSession.
+        _relay_update_sessions: dict = {}
         # OCR provisioning holds the shared brain socket for minutes (file streams); frames
         # from OTHER relayed clients that arrive meanwhile are parked here and replayed.
         _ocr_requeue: list = []
@@ -609,6 +610,7 @@ async def connect_to_web_relay(server_provider):
                             close_uploads(training_uploads, _gone_client)
                             _relay_client_keys.pop(_gone_client, None)          # (2026-09-23 v4) drop key registry entry
                             _relay_client_roles_advisory.pop(_gone_client, None)  # advisory log-only names too
+                            _relay_update_sessions.pop(_gone_client, None)      # drop any open update stream
 
                         elif msg_type == "tools_request":
                             logger.info(f"[SERVER<-RELAY] Tools request via relay (client={msg.get('_relay_from', '?')})")
@@ -617,9 +619,28 @@ async def connect_to_web_relay(server_provider):
                             # client behind the relay the brain's (admin) tool privileges.
                             await _handle_relay_tools_request(ws, msg, server_provider)
 
-                        elif msg_type == "tool_code_request":
-                            logger.info(f"[SERVER<-RELAY] Tool code request via relay: name={msg.get('name', '?')} (client={msg.get('_relay_from', '?')})")
-                            await _handle_relay_tool_code_request(ws, msg, server_provider)
+                        elif msg_type == "client_version_check":
+                            # Relayed CLIENT presents its version stamp (relay auth_ok is the
+                            # relay's own, so the verdict is asked for here). No profile needed.
+                            from app.client_dist.version import version_response
+                            await _relay_send(
+                                ws,
+                                version_response(msg.get("client_hash"), msg.get("req_id")),
+                                msg.get("_relay_from") or "",
+                            )
+
+                        elif msg_type in ("client_update_begin", "client_update_next"):
+                            # CLIENT update stream over the relay: one UpdateSession per
+                            # relayed client id on this link (the relay forwards the frames).
+                            from app.client_dist.update_session import update_frame
+                            _upd_client = msg.get("_relay_from") or ""
+                            _upd_session, _upd_frame = update_frame(
+                                _relay_update_sessions.get(_upd_client), msg)
+                            if _upd_session is None:
+                                _relay_update_sessions.pop(_upd_client, None)
+                            else:
+                                _relay_update_sessions[_upd_client] = _upd_session
+                            await _relay_send(ws, _upd_frame, _upd_client)
 
                         elif msg_type == "tokenize_request":
                             await _handle_relay_tokenize_request(ws, msg, server_provider)

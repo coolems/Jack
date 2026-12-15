@@ -1,9 +1,11 @@
-"""RemoteToolOrchestrator - drop-in replacement for ToolOrchestrator.
+"""RemoteToolOrchestrator - tool catalog, schema growth and dispatch for the CLIENT.
 
-Tool source is fetched from the SERVER on demand over WebSocket; the CLIENT starts with
-lazy fetch on the first get_ollama_tools(), source per tool, compiled with working_root
-injected. Shared modules become a 'tools' namespace package in sys.modules so sibling
-imports resolve, and the SERVER's shared_deps / config_constants reach compile_tool().
+All tool code lives on the CLIENT (``CLIENT/tools/builtin``). The SERVER ships policy only
+in ``tools_response``: the explicit ``allowed_tools`` list, ``python_exec_blocked_libs`` and
+the profile ``role``. The catalog (definitions, categories, prompt indexes) is scanned from
+local disk and filtered to exactly the allowed names; a tool is compiled from its local
+source file on first use (AST-guarded). Shared modules become a 'tools' namespace package
+in sys.modules so sibling imports resolve.
 """
 
 import asyncio
@@ -80,10 +82,10 @@ _LOCAL_TOOL_HINTS = (
 
 
 class RemoteToolOrchestrator:
-    """Remote tool orchestrator - fetches tools from SERVER on-demand.
+    """Tool catalog, schema growth and dispatch for the CLIENT's builtin tools.
 
-    LAZY: tools are fetched only when first needed, which avoids event-loop conflicts at
-    startup and keeps tools available."""
+    Policy (allowed_tools) comes from the SERVER on first use; every tool's definition
+    and code is read from ``CLIENT/tools/builtin`` on this machine."""
 
     def __init__(self, provider=None, ollama_url: str = None):
         self.provider = provider
@@ -97,12 +99,8 @@ class RemoteToolOrchestrator:
         # Runtime tool registry (name -> callable)
         self.tools: Dict[str, Callable] = {}
 
-        # Config constants from SERVER (shared across ALL tools)
+        # Config constants injected into every tool's exec globals
         self._config_constants: Dict[str, Any] = {}
-
-        # Prompts from SERVER — stored in memory only, never saved to disk
-        self._system_prompt: str = ""
-        self._chat_prompt: str = ""
 
         # Initialization tracking (2026-08-29 threadless refactor): no
         # threading.Lock and no executor. Everything runs on the single event
@@ -111,7 +109,7 @@ class RemoteToolOrchestrator:
         self._initialized = False
         self._init_task: Optional[asyncio.Task] = None
 
-        logger.info("RemoteToolOrchestrator initialized (zero tools — will fetch from SERVER on demand)")
+        logger.info("RemoteToolOrchestrator initialized (zero tools — policy fetched from SERVER on first use)")
 
     # NOTE: no set_working_root() here on purpose - each workspace's folder lives in its own
     # conversations.working_root DB row; agentic_mode() resolves the active turn's value and
@@ -120,7 +118,7 @@ class RemoteToolOrchestrator:
     # --- Lazy initialization (called automatically when first needed) ---
 
     async def _ensure_initialized(self) -> bool:
-        """Fetch tools from the SERVER if not already done - single loop, no threads.
+        """Fetch the SERVER tool policy if not already done - single loop, no threads.
 
         One shared in-flight task dedupes overlapping callers; nothing needs a lock because
         only the event-loop thread touches this state."""
@@ -164,17 +162,17 @@ class RemoteToolOrchestrator:
 
         if count > 0 or self._initialized:
             self._initialized = True
-            logger.info(f"[INIT] Lazy init SUCCESS — {count} tools loaded from SERVER")
+            logger.info(f"[INIT] Lazy init SUCCESS — {count} allowed tool(s), local catalog built")
             return True
         else:
-            logger.error("[INIT] Lazy init FAILED — SERVER returned 0 tools")
+            logger.error("[INIT] Lazy init FAILED — no tools available for this profile")
             return False
 
     async def initialize_from_server(self) -> int:
-        """Fetch allowed tool definitions + shared modules from the SERVER.
+        """Fetch the SERVER tool policy (allowed_tools, role, blocked-libs).
 
-        Returns the number of tools. Awaited on the running loop; install_from_response() does
-        the bookkeeping (definitions, shared modules, DNA data, config constants, prompt)."""
+        Returns the number of tools. Awaiting on the running loop; install_from_response()
+        builds the local catalog from the policy payload."""
         if not self._fetcher or not self.provider:
             logger.error("Cannot initialize — no provider connected")
             return 0
@@ -182,7 +180,7 @@ class RemoteToolOrchestrator:
         try:
             result = await self._fetcher.fetch_tools()
         except Exception as e:
-            logger.error(f"Failed to fetch tool definitions from SERVER: {e}", exc_info=True)
+            logger.error(f"Failed to fetch tool policy from SERVER: {e}", exc_info=True)
             return 0
 
         if result is None:
@@ -192,126 +190,69 @@ class RemoteToolOrchestrator:
         try:
             return self.install_from_response(result)
         except Exception as e:
-            logger.error(f"Failed to process tools_response from SERVER: {e}", exc_info=True)
+            logger.error(f"Failed to process tools_response policy: {e}", exc_info=True)
             return 0
 
     def install_from_response(self, result: Dict[str, Any]) -> int:
-        """Install a SERVER tools_response payload (NO network I/O).
+        """Install the SERVER policy payload and build the local tool catalog (NO network I/O).
 
-        Separate so the boot bootstrap can reuse it: app/providers/bootstrap.py fetches this
-        response before CoolemsClientProvider exists. Returns the number of tools;
-        install_shared_modules() is idempotent."""
+        *result* carries policy only: ``allowed_tools`` (explicit list of tool names this
+        profile may use), ``python_exec_blocked_libs`` and ``role``. Every allowed tool is
+        looked up in ``CLIENT/tools/builtin``; tools not listed are never offered.
+        Returns the number of allowed tools."""
         try:
-            if not isinstance(result.get("definitions"), list):
-                logger.error("Invalid tools response: missing definitions list")
-                return 0
-            definitions = result["definitions"]
-            allowed_tools = result.get("allowed_tools")
+            from . import local_sources
+            from .scanner import (
+                build_category_index, build_tool_catalog, builtin_tools_dir, scan_tool_definitions,
+            )
 
-            # Handle shared modules from SERVER
-            # NEW: 'shared_sources' dict with all module sources (utils, path_guard, etc.)
-            shared_sources = result.get("shared_sources", {})
+            allowed = result.get("allowed_tools")
+            if not isinstance(allowed, list):
+                logger.error("tools_response carried no explicit allowed_tools list - no tools available")
+                allowed = []
+            allowed_set = {n for n in allowed if isinstance(n, str)}
 
-            # LEGACY fallback: if server only sent single-string shared_utils_source
-            legacy_shared = result.get("shared_utils_source")
-            if not shared_sources and legacy_shared:
-                shared_sources = {'utils': legacy_shared}
+            all_defs, _names, all_categories = scan_tool_definitions(builtin_tools_dir())
+            definitions = sorted(
+                (d for d in all_defs if _def_name(d) in allowed_set),
+                key=_def_name,
+            )
+            categories = {n: c for n, c in all_categories.items() if n in allowed_set}
+            tool_catalog = build_tool_catalog(definitions, categories)
+            category_index = build_category_index(definitions, categories)
 
-            # FIX (2026-01-31): Store config constants from SERVER for use during compilation
-            self._config_constants = result.get("config_constants", {})
-            if self._config_constants:
-                logger.info(f"[INIT] Received {len(self._config_constants)} config constants from SERVER")
+            missing = sorted(allowed_set - {_def_name(d) for d in definitions})
+            if missing:
+                logger.warning(f"[INIT] allowed_tools names with no local tool file: {missing}")
 
-            # FIX (2026-08-20): per-profile python_exec blocked-libs set shipped by the
-            # SERVER in tools_response. Stored into _config_constants so compile_tool()
-            # injects it as a global named PYTHON_EXEC_BLOCKED_LIBS -- python_exec reads it
-            # first and enforces exactly this profile's import constraints on the CLIENT.
-            # isinstance check is MANDATORY: an EMPTY list (admin clean set) is meaningful
-            # data ("allow everything"), not a missing value.
-            if "python_exec_blocked_libs" in result and result["python_exec_blocked_libs"] is not None:
-                self._config_constants["PYTHON_EXEC_BLOCKED_LIBS"] = result["python_exec_blocked_libs"]
-                _bl_count = len(self._config_constants["PYTHON_EXEC_BLOCKED_LIBS"])
-                logger.info(f"[INIT] python_exec blocked-libs set from SERVER: {_bl_count} module(s)"
-                            + (" (EMPTY = allow everything)" if _bl_count == 0 else ""))
+            # Config constants: local client values + the profile's role / blocked-libs policy.
+            self._config_constants = local_sources.get_config_constants()
+            self._config_constants["CURRENT_USER_ROLE"] = result.get("role", "user")
+            blocked = result.get("python_exec_blocked_libs")
+            if blocked is not None:
+                self._config_constants["PYTHON_EXEC_BLOCKED_LIBS"] = blocked
+                logger.info(f"[INIT] python_exec blocked-libs set from SERVER: {len(blocked)} module(s)"
+                            + (" (EMPTY = allow everything)" if len(blocked) == 0 else ""))
 
-            # Store in cache
-            self._cache.set_definitions(definitions, allowed_tools)
+            self._cache.set_definitions(definitions, sorted(allowed_set))
+            self._cache.set_categories(categories)
+            self._cache.set_catalog(tool_catalog)
+            self._cache.set_category_index(category_index)
 
-            # Tool taxonomy + discovery indexes: the SERVER ships the per-tool folder and
-            # the category -> tools index. The folder map drives inject_tools(); the index
-            # is appended to the prompt so the model can discover categories without
-            # paying for their full JSON schema.
-            self._cache.set_categories(result.get("tool_categories", {}))
-            self._cache.set_catalog(result.get("tool_catalog", ""))
-            self._cache.set_category_index(result.get("tool_category_index", ""))
-
-            # FIX (2026-08-17): DNA data files from SERVER -- synced into the CLIENT's own
-            # app/dna directory (NEVER working_root) so delivered app.dna.* modules read them there.
-            dna_data = result.get("dna_data", {})
-            if dna_data:
-                self._loader.set_pending_dna_data(dna_data)
-
-            # FIX (2026-07-18): give the loader the SERVER config constants BEFORE installing
-            # shared modules so delivered code with module-level 'from config import X' lines
-            # (e.g. a delivered tool's MODEL_NAME) can be rewritten to real assignments.
+            # Shared modules are read from the local builtin tree and installed into sys.modules.
             self._loader.set_config_constants(self._config_constants)
-
-            # (2026-08-20 fail-closed integrity): SERVER ships SHA-256 prefixes for every
-            # shared/framework module. The loader refuses to exec any delivered source whose
-            # hash does not match -- unverified code is never run when a hash was promised.
-            shared_hashes = result.get("shared_hashes", {})
-            if shared_hashes:
-                self._loader.set_expected_shared_hashes(shared_hashes)
-                logger.info(f"[INIT] Received {len(shared_hashes)} integrity hashes from SERVER (fail-closed)")
-
-            # Install ALL shared modules into the loader (not just utils)
+            shared_sources = local_sources.get_shared_sources()
             if shared_sources:
-                success = self._loader.install_shared_modules(shared_sources, expected_hashes=shared_hashes or None)
-                if not success:
-                    logger.warning("Failed to install some shared modules from SERVER")
-                else:
-                    module_names = [k for k, v in shared_sources.items() if v]
-                    logger.info(f"[INIT] Shared modules installed: {module_names}")
+                if not self._loader.install_shared_modules(shared_sources):
+                    logger.warning("Failed to install some shared modules from local disk")
 
-            # (2026-08-20 dedup) FRAMEWORK modules: app.providers.base + token_stats are now
-            # delivered from SERVER and installed IN MEMORY only -- the CLIENT no longer ships
-            # disk copies of its provider contract. On a fresh boot the bootstrap path has
-            # already installed them (idempotent skip here); on re-init this is what installs them.
-            framework_sources = result.get("framework_sources", {})
-            if framework_sources:
-                fw_success = self._loader.install_shared_modules(framework_sources, expected_hashes=shared_hashes or None)
-                if not fw_success:
-                    logger.warning("Failed to install some framework modules from SERVER")
-                else:
-                    fw_names = [k for k, v in framework_sources.items() if v]
-                    logger.info(f"[INIT] Framework modules installed: {fw_names}")
-
-            # SYSTEM PROMPT: the SERVER ships the finished prompts (tool turn + plain
-            # chat). Stored in memory only; the CLIENT composes nothing.
-            system_prompt = result.get("system_prompt", "")
-            chat_prompt = result.get("chat_prompt", "")
-            if system_prompt or chat_prompt:
-                self._system_prompt = system_prompt
-                self._chat_prompt = chat_prompt
-                try:
-                    from app.prompts import set_system_prompt_from_server
-                    set_system_prompt_from_server(system_prompt, chat_prompt)
-                except Exception as e:
-                    logger.warning(f"[INIT] Failed to store delivered system prompt: {e}")
-                logger.info(
-                    f"[INIT] Prompts from SERVER: system={len(system_prompt)} chars, "
-                    f"chat={len(chat_prompt)} chars"
-                )
-
-            # (2026-08-29 threadless refactor): boot path calls this directly, so it
-            # must mark the orchestrator initialized itself — otherwise the first
-            # get_ollama_tools() would re-fetch everything from the SERVER.
             self._initialized = True
-            logger.info(f"Remote tools initialized: {len(definitions)} tools available")
+            logger.info(f"Remote tools initialized: {len(definitions)} tool(s) allowed "
+                        f"(local catalog {len(all_defs)}, allowed list {len(allowed_set)})")
             return len(definitions)
 
         except Exception as e:
-            logger.error(f"Failed to process tools_response from SERVER: {e}", exc_info=True)
+            logger.error(f"Failed to install tools_response policy: {e}", exc_info=True)
             return 0
 
     # --- Public interface (matches ToolOrchestrator) ---
@@ -319,9 +260,9 @@ class RemoteToolOrchestrator:
     async def local_definitions(self, api_key: str = None) -> List[Dict]:
         """CLIENT-LOCAL definitions only (ask_user_question + MCP tools), role-filtered.
 
-        No network I/O: the SERVER schema is already cached, so the ReAct loop can re-merge
-        these mid-turn when an MCP server connects after the turn started. Remote names are
-        excluded - a SERVER-delivered tool would shadow the local handler."""
+        No network I/O: the builtin definitions are already cached, so the ReAct loop can
+        re-merge these mid-turn when an MCP server connects after the turn started. Builtin
+        names are excluded - a builtin tool would shadow the local handler."""
         try:
             from tools.local_ask_registry import definitions as _local_definitions
             from tools.local_registry import definitions as _mcp_definitions
@@ -335,9 +276,9 @@ class RemoteToolOrchestrator:
     def local_tool_names(self) -> set:
         """Every name owned by a CLIENT-LOCAL seam, regardless of role or connectivity.
 
-        The ReAct loop needs this to tell a local tool apart from a SERVER-delivered one when
-        it re-merges the schema mid-turn: a local name that is no longer offered (server
-        disconnected, role changed) must be REMOVED, not kept as if it were remote."""
+        The ReAct loop needs this to tell a local tool apart from a builtin one when it
+        re-merges the schema mid-turn: a local name that is no longer offered must be
+        REMOVED, not kept as if it were a builtin."""
         names: set = set()
         try:
             from tools.local_ask_registry import local_tool_names as _ask_names
@@ -359,13 +300,13 @@ class RemoteToolOrchestrator:
         Triggers lazy initialization on first call. CLIENT-LOCAL tools (ask_user_question) are
         merged in HERE - their handler owns a card and a Future on this machine - and are role
         filtered on the CLIENT because the SERVER never sees those names."""
-        # Lazy init — fetch from SERVER on demand
+        # Lazy init — fetch the policy from the SERVER on first use
         await self._ensure_initialized()
 
         defs = self._cache.get_definitions()
 
         if not defs:
-            logger.warning("get_ollama_tools called but no definitions cached — SERVER may be unavailable")
+            logger.warning("get_ollama_tools called but no definitions cached — policy may be unavailable")
 
         # Extract ONLY the definition field of each cached entry
         allowed = self._cache.get_allowed_tools()
@@ -373,7 +314,7 @@ class RemoteToolOrchestrator:
 
         local = await self.local_definitions(api_key)
         if local:
-            # A SERVER-delivered tool with the same name would shadow the local handler,
+            # A builtin tool with the same name would shadow the local handler,
             # so local names win: the registry is the dispatcher, the schema is the promise.
             remote_names = {t.get("function", {}).get("name") for t in tool_defs}
             local = [d for d in local if d.get("function", {}).get("name") not in remote_names]
@@ -385,16 +326,16 @@ class RemoteToolOrchestrator:
         return tool_defs
 
     def get_tool_catalog(self) -> str:
-        """Category discovery index for the agent prompt (SERVER index + CLIENT-local hints).
+        """Category discovery index for the agent prompt (builtin index + local hints).
 
         Sync: the index was cached by install_from_response during lazy init, which the
-        handler's base_tools() call has already awaited before the turn runs. Returns ''
-        when the SERVER shipped no index (empty tool list / legacy server)."""
+        handler's base_tools() call has already awaited before the turn runs. Returns the
+        local hints alone when the profile allows no builtin tools."""
         index = self._cache.get_category_index()
         if not index.strip():
             logger.warning(
-                "[TOOLS] SERVER shipped no category index - model will only see "
-                "CLIENT-local hints (legacy server or zero tools)"
+                "[TOOLS] no builtin tools allowed for this profile - model will only see "
+                "CLIENT-local hints"
             )
         return index + _LOCAL_TOOL_HINTS
 
@@ -542,100 +483,34 @@ class RemoteToolOrchestrator:
     # --- Tool loading & execution ---
 
     async def ensure_tool_loaded(self, tool_name: str) -> bool:
-        """Ensure a tool is compiled and ready. Fetches from SERVER if needed."""
-        # Already loaded?
+        """Compile a CLIENT-owned builtin tool from local disk (no network I/O).
+
+        Reads the tool source, its same-folder dependency sources and its manifest from
+        ``CLIENT/tools/builtin`` and compiles it through the AST-guarded loader. A compile
+        failure raises ToolCompilationError (non-retryable)."""
         if self._cache.has_compiled(tool_name):
-            func = self._cache.get_compiled(tool_name)
-            self.tools[tool_name] = func
+            self.tools[tool_name] = self._cache.get_compiled(tool_name)
             return True
 
-        # Source cached but not compiled? Pass shared_deps + config_constants.
-        if self._cache.has_source(tool_name):
-            source = self._cache.get_source_code(tool_name)
-            shared_deps = self._cache.get_shared_deps(tool_name)  # FIX: retrieve deps from cache
-            try:
-                func = self._loader.compile_tool(
-                    tool_name, source,
-                    shared_deps=shared_deps,
-                    config_constants=self._config_constants if self._config_constants else None,
-                    source_hash=self._cache.get_source_hash(tool_name),
-                    tool_manifest=self._cache.get_manifest(tool_name),
-                )
-                # FIX: Cache in BOTH loader internal dict AND ToolCache for consistency
-                self._cache.set_compiled(tool_name, func)
-                self.tools[tool_name] = func
-                return True
-            except ToolCompilationError as e:
-                logger.error(f"Failed to compile cached tool {tool_name}: {e}")
+        from . import local_sources
 
-                # FIX (2026-09-11, audit): the CACHED source can be STALE -- it was
-                # delivered by an older SERVER build before this tool file was fixed on
-                # disk (e.g. the 2026-09-10 connect.py that used `import socket` +
-                # subprocess.run and failed the AST guard, so EVERY browser tool died).
-                # The old behavior re-raised immediately: one bad delivery stuck for the
-                # whole session even after the on-disk fix. Self-heal instead -- drop the
-                # stale cache entries and fall through to a fresh fetch below (one-shot:
-                # if the freshly fetched source also fails, that compile raises in the
-                # fetch branch and propagates as before, so genuinely broken tools stay
-                # NON-RETRYABLE exactly like today).
-                self._cache.invalidate_source(tool_name)
-                logger.warning(
-                    f"Cached source for '{tool_name}' failed to compile -- "
-                    "refetching fresh source from SERVER (stale-cache self-heal)"
-                )
-
-        # Need to fetch from SERVER
-        if not self._fetcher or not self.provider:
-            logger.error(f"Cannot load tool {tool_name} — no provider connected")
+        bundle = local_sources.get_tool_bundle(tool_name)
+        source = bundle.get("source_code")
+        if not source:
+            logger.error(f"Tool '{tool_name}' source not found in the builtin tools tree")
             return False
 
-        try:
-            result = await self._fetcher.fetch_tool_code(tool_name)
-
-            if result is None or result.get("error"):
-                err = result.get("error", "unknown error") if result else "no response"
-                logger.error(f"SERVER denied/missing tool {tool_name}: {err}")
-                return False
-
-            source = result["source_code"]
-            self._cache.set_source_code(tool_name, source)
-            # (2026-08-20 fail-closed integrity): SERVER ships the SHA-256 prefix of this
-            # exact source; compile_tool() refuses to run it if the bytes do not match.
-            tool_source_hash = result.get("source_hash")
-            if tool_source_hash:
-                self._cache.set_source_hash(tool_name, tool_source_hash)
-
-            # FIX (2026-01): Cache shared_deps from SERVER and pass them to compile_tool()
-            server_shared_deps = result.get("shared_deps")
-            if server_shared_deps:
-                self._cache.set_shared_deps(tool_name, server_shared_deps)
-                logger.info(f"[INIT] Cached {len(server_shared_deps)} shared deps for tool '{tool_name}'")
-
-            # Self-unpacking tools (2026-09-11): cache the SERVER-shipped manifest so both
-            # compile paths (fresh + cached-source) inject it as TOOL_MANIFEST.
-            tool_manifest = result.get("manifest")
-            if tool_manifest:
-                self._cache.set_manifest(tool_name, tool_manifest)
-
-            func = self._loader.compile_tool(
-                tool_name, source,
-                shared_deps=server_shared_deps,
-                config_constants=self._config_constants if self._config_constants else None,
-                source_hash=tool_source_hash,
-                tool_manifest=tool_manifest,
-            )
-            # FIX: Cache in BOTH loader internal dict AND ToolCache for consistency
-            self._cache.set_compiled(tool_name, func)
-            self.tools[tool_name] = func
-            logger.info(f"Tool {tool_name} loaded and compiled successfully")
-            return True
-
-        except ToolCompilationError:
-            # Re-raise compilation errors so they're NOT retried by retry logic
-            raise
-        except Exception as e:
-            logger.error(f"Failed to load tool {tool_name} from SERVER: {e}", exc_info=True)
-            return False
+        func = self._loader.compile_tool(
+            tool_name,
+            source,
+            shared_deps=bundle.get("shared_deps"),
+            config_constants=self._config_constants if self._config_constants else None,
+            tool_manifest=bundle.get("manifest"),
+        )
+        self._cache.set_compiled(tool_name, func)
+        self.tools[tool_name] = func
+        logger.info(f"Tool {tool_name} loaded and compiled from local disk")
+        return True
 
     # ------------------------------------------------------------------
     # OUT-OF-SANDBOX NETWORK CONSENT context bridge (2026-11-24)
@@ -807,25 +682,26 @@ class RemoteToolOrchestrator:
         return {
             "initialized": self._initialized,
             "cached_definitions": len(self._cache.get_definitions()),
-            "cached_sources": sum(1 for _ in self._cache._source_code),
             "compiled_tools": len(self.tools),
             "allowed_tools": self._cache.get_allowed_tools(),
             "config_constants_count": len(self._config_constants),
         }
 
     def get_system_prompt(self) -> str:
-        """Tool-turn system prompt received from SERVER ('' when not delivered)."""
-        return self._system_prompt
+        """Tool-turn system prompt (built locally from the DNA + prompt contract)."""
+        from app.prompts import get_system_prompt
+        return get_system_prompt()
 
     def get_chat_prompt(self) -> str:
-        """Plain-chat prompt received from SERVER ('' when not delivered)."""
-        return self._chat_prompt
+        """Plain-chat prompt (built locally; identity only)."""
+        from app.prompts import get_chat_prompt
+        return get_chat_prompt()
 
     def clear_tools(self):
         """Clear all cached tools (manual reset / tests only — no longer auto-called).
 
         The warm tool cache is kept across prompts for speed; call this explicitly to force a
-        fresh tools_response fetch (e.g. after a role change or a SERVER redeploy).
+        fresh policy fetch (e.g. after a role change or a SERVER redeploy).
 
         The working root needs no clearing - it is never stored here; each turn's value comes
         from the conversation's DB row via agentic_mode()."""
@@ -838,7 +714,5 @@ class RemoteToolOrchestrator:
         self._cache.clear_all()
         self.tools.clear()
         self._config_constants.clear()
-        self._system_prompt = ""  # Clear prompts from SERVER too
-        self._chat_prompt = ""
 
         logger.info("RemoteToolOrchestrator: all tools cleared")

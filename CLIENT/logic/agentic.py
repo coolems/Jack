@@ -86,7 +86,7 @@ async def agentic_mode(
     # tools enter the schema via request_tools (see react_loop._mcp_instructions_for_tools),
     # so a turn that never touches MCP pays no tokens for it.
 
-    # Tool category index: the SERVER ships a compact category -> tools index. Appended as
+    # Tool category index: a compact category -> tools index scanned from the builtin tree. Appended as
     # DATA so the model can discover every tool category without paying for its full JSON
     # schema — it pulls a category's tools on demand with request_tools. This is the ONLY
     # copy of the index: there is no request_tools_categories tool repeating it.

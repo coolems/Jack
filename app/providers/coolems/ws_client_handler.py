@@ -8,7 +8,6 @@ Modules behind it:
     ws_loop.py                _run_authenticated_loop (per-frame router)
     model_switch_handler.py   _handle_model_switch_direct
     tools_request_handler.py  _load_profile_blocked_libs + _handle_tools_request
-    tool_code_handler.py      _handle_tool_code_request
     ocr_handler.py            _handle_ocr_request
     ws_entry.py               handle_direct_ws_client (public entry point)
 
@@ -35,6 +34,5 @@ from .direct_ws import (  # noqa: F401
     _handle_model_switch_direct,
     _load_profile_blocked_libs,
     _handle_tools_request,
-    _handle_tool_code_request,
     _handle_ocr_request,
 )

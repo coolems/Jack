@@ -1,25 +1,27 @@
 """L5 (2026-12-15): the tool-turn system prompt states each rule ONCE.
 
-Before: 11 068 chars (~2 770 tokens at chars/4) sent on every provider call of a tool
-turn, with the loop-stop rule restated in three sections, the plan protocol restated
-in five (structure / update / results / behavioural-rules yaml / example workflow),
-and the workspace-root rule shipped twice (SERVER 'YOUR ROOT FOLDER' section + the
-CLIENT per-turn 'WORKSPACE FOR THIS TURN' block).
+The prompt (identity + tool contract + planning protocol) is CLIENT-owned
+(CLIENT/app/prompts + CLIENT/app/dna). Before the dedupe: 11 068 chars (~2 770 tokens at
+chars/4) sent on every provider call of a tool turn, with the loop-stop rule restated in
+three sections, the plan protocol restated in five (structure / update / results /
+behavioural-rules yaml / example workflow), and the workspace-root rule shipped twice
+(SERVER 'YOUR ROOT FOLDER' section + the CLIENT per-turn 'WORKSPACE FOR THIS TURN' block).
 
-After: the duplicate sections are gone; every unique rule is still present, worded
-the same. The prompt is now 9 664 chars (-1 404, -12.7%).
+After: the duplicate sections are gone; every unique rule is still present, worded the
+same. The prompt is 9 664 chars (-1 404, -12.7%).
 """
 
 import os
 
-from _client_imports import REPO
+from _client_imports import REPO, client_import_root
 
 
 def _full_prompt():
-    from app.dna import get_agent
-    from app.prompts import build_system_prompt
+    with client_import_root():
+        from app.dna import get_agent
+        from app.prompts import build_system_prompt
 
-    return build_system_prompt(get_agent().get_identity())
+        return build_system_prompt(get_agent().get_identity(include_working_root=False))
 
 
 def test_loop_stop_rule_is_stated_in_one_section():
@@ -41,13 +43,14 @@ def test_planning_protocol_has_no_restatement_sections():
         assert heading in full, heading
 
 
-def test_root_folder_rule_is_not_shipped_by_the_server():
+def test_root_folder_rule_is_not_duplicated_in_the_prompt():
     full = _full_prompt()
     assert "## IMPORTANT - YOUR ROOT FOLDER" not in full
-    assert not os.path.exists(os.path.join(REPO, "app", "prompts", "persistent_plan_prompt.py"))
-    import app.prompts as prompts
+    assert not os.path.exists(os.path.join(REPO, "CLIENT", "app", "prompts", "persistent_plan_prompt.py"))
+    with client_import_root():
+        import app.prompts as prompts
 
-    assert not hasattr(prompts, "PERSISTENT_PLAN_PROMPT")
+        assert not hasattr(prompts, "PERSISTENT_PLAN_PROMPT")
 
 
 def test_every_unique_rule_is_still_present():

@@ -138,7 +138,7 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
 
     @router.get("/api/agent/dna")
     async def get_agent_dna():
-        """Agent identity summary (SERVER-delivered DNA, read-only)."""
+        """Agent identity summary (agent DNA, read-only)."""
         return {
             "dna_content": agent.get_identity(),
             "name": agent.get_name(),

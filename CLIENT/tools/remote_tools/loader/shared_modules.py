@@ -1,24 +1,21 @@
-"""Shared/framework module installation -- builds a real importable tree in sys.modules.
+"""Shared-module installation -- builds a real importable tree in sys.modules.
 
-The SERVER ships shared sources ('utils', 'path_guard', 'ssrf_guard', 'ssrf_defense',
-the 'web_interact' subpackage, 'app.provider_manager', 'app.dna.*') as plain text. This
-turns that dict into LIVE modules registered in sys.modules -- nothing is written to disk:
+The CLIENT reads its shared sources ('utils', 'path_guard', 'ssrf_guard', 'ssrf_defense',
+the 'web_interact' subpackage) from the local builtin tools tree. This turns that dict into
+LIVE modules registered in sys.modules -- nothing is written to disk:
   * non-'app.' keys live under the synthetic 'tools' namespace package
     ('utils' -> tools.utils, 'web_interact.shared_instance' -> tools.web_interact.shared_instance);
   * 'app.*' keys are registered under their LITERAL name so normal client imports resolve
-    to SERVER-delivered code (from app.dna import get_agent).
+    against the real module (from app.dna import get_agent).
 
 Guarantees:
   * Idempotent -- modules already carrying '_remote_shared_module' are skipped.
   * Dependency order -- keys sorted by dot-depth, parents before children; same-depth keys
-    keep the SERVER's send order, so 'ssrf_guard' arrives BEFORE the 'ssrf_defense' shim
+    keep the source order, so 'ssrf_guard' arrives BEFORE the 'ssrf_defense' shim
     that imports it. Reordering get_shared_sources() breaks every network tool's SSRF
     protection; keep both places in sync.
-  * Fail-closed integrity -- a promised SHA-256 prefix mismatch refuses exec.
   * Import-clean sources -- single-dot relative imports become absolute, and
-    'from config import X' becomes an assignment from SERVER-shipped constants pre-exec.
-  * DNA identity -- tools_response 'dna_data' is installed in MEMORY through the
-    delivered app.dna package (set_dna_data); the CLIENT writes no DNA file.
+    'from config import X' becomes an assignment from the client config constants pre-exec.
 """
 
 import importlib.machinery
@@ -28,8 +25,6 @@ import re as _re
 import sys
 import types
 from typing import Any, Dict, Optional
-
-from .integrity import verify_shared_module_hash
 
 logger = logging.getLogger(__name__)
 
@@ -73,10 +68,10 @@ def ensure_tools_namespace() -> types.ModuleType:
 
 
 def build_base_exec_globals() -> Dict[str, Any]:
-    """Exec context shared by ALL delivered modules.
+    """Exec context shared by ALL builtin modules.
 
     Pre-injects the stdlib modules and typing names that shared code commonly uses at
-    module level -- delivered sources are written for a normal interpreter where these
+    module level -- tool sources are written for a normal interpreter where these
     are importable, so making them available directly keeps exec simple and uniform.
     """
     base: Dict[str, Any] = {'__builtins__': __builtins__}
@@ -103,7 +98,7 @@ def build_base_exec_globals() -> Dict[str, Any]:
 def sort_module_keys(keys) -> list[str]:
     """Sort module keys so parents install before children.
 
-        Sort by dot-depth ONLY (stable), preserving the SERVER's send order among
+        Sort by dot-depth ONLY (stable), preserving the source order among
         same-depth modules -- e.g. app.dna.name before app.dna.core/get_agent, which
         import their siblings at module level.
     """
@@ -111,10 +106,10 @@ def sort_module_keys(keys) -> list[str]:
 
 
 def full_module_name(key: str) -> str:
-    """Map a SERVER delivery key to the sys.modules name used on the CLIENT.
+    """Map a shared-source key to the sys.modules name used on the CLIENT.
 
         Keys with an explicit top-level package ('app.dna.name') are registered under that
-        EXACT name so normal client imports resolve to SERVER-delivered code; everything
+        EXACT name so normal client imports resolve to the real module; everything
         else goes under the 'tools' namespace.
     """
     return key if key.startswith('app.') else f'tools.{key}'
@@ -158,7 +153,7 @@ def build_module_exec_globals(full_mod_name: str, mod_key: str, base_globals: Di
                               sorted_keys: list[str]) -> Dict[str, Any]:
     """Per-module exec context: identity + already-installed siblings.
 
-    Sibling modules are injected under their SHORT name so delivered code can reference
+    Sibling modules are injected under their SHORT name so builtin code can reference
     them directly; the real import path still works through sys.modules as well.
     """
     exec_globals = dict(base_globals)
@@ -239,9 +234,9 @@ def _parse_name_pairs(names_str: str) -> list[tuple[str, str]]:
 def rewrite_relative_imports(source_code: str, package_name: str) -> str:
     """Rewrite single-dot relative imports to absolute form for the real package.
 
-    Delivered modules are exec'd with a synthetic namespace; 'from .x import y' would
+    Builtin modules are exec'd with a synthetic namespace; 'from .x import y' would
     resolve against the wrong (or nonexistent) package path on disk. Rewriting to
-    'from <package>.x import y' makes Python use sys.modules, where sibling delivered
+    'from <package>.x import y' makes Python use sys.modules, where sibling builtin
     modules are already registered (e.g. app.dna.core -> from app.dna.name import get_name).
     """
     def _replace_module(match: _re.Match) -> str:
@@ -268,14 +263,14 @@ def rewrite_relative_imports(source_code: str, package_name: str) -> str:
 
 
 def rewrite_config_imports(source_code: str, config_constants: Dict[str, Any]) -> str:
-    """Replace 'from config import X' lines with real assignments from SERVER constants.
+    """Replace 'from config import X' lines with real assignments from the client constants.
 
-    Delivered modules/tools may do module-level 'from config import NAME'.
-    The CLIENT has no SERVER config module, so each such line becomes an assignment using
-    the value shipped by the SERVER in tools_response 'config_constants'. Names the SERVER
-    did not ship become a no-op 'pass' (keeps any surrounding try/except valid).
+    Modules/tools may do module-level 'from config import NAME'.
+    The injected exec namespace has no 'config' module, so each such line becomes an
+    assignment using the value from the client config constants. Names without a value
+    become a no-op 'pass' (keeps any surrounding try/except valid).
 
-    No constants shipped at all -> source returned unchanged.
+    No constants at all -> source returned unchanged.
     """
     if not config_constants:
         return source_code
@@ -288,7 +283,7 @@ def rewrite_config_imports(source_code: str, config_constants: Dict[str, Any]) -
             if value is not None:
                 lines_out.append(f"{leading_ws}{alias} = {value!r}")
             else:
-                logger.warning("Loader: config constant '%s' not shipped by SERVER - import neutralized", original)
+                logger.warning("Loader: config constant '%s' has no client value - import neutralized", original)
                 lines_out.append(f"{leading_ws}pass  # config constant '{original}' unavailable")
         return '\n'.join(lines_out) if lines_out else (leading_ws + 'pass')
 
@@ -300,56 +295,12 @@ def rewrite_config_imports(source_code: str, config_constants: Dict[str, Any]) -
         flags=_re.MULTILINE,
     )
 
-def inject_dna_data(dna_data: Optional[Dict[str, str]]) -> None:
-    """Install SERVER-shipped DNA identity JSON in MEMORY (no disk write).
-
-    The SERVER sends identity.json in tools_response 'dna_data'. It is handed to
-    the delivered app.dna package through set_dna_data(), which makes the identity
-    read from memory instead of from any file. The CLIENT therefore keeps no DNA
-    folder and no DNA JSON on disk - nothing is written anywhere.
-
-    A payload that does not parse as JSON is dropped with a warning (fail closed:
-    an agent must never speak from garbage identity).
-    """
-    if not dna_data:
-        return
-
-    import json as _json
-
-    payload = {}
-    for fname, content in dna_data.items():
-        try:
-            _json.loads(content)
-        except Exception as e:
-            logger.warning("Loader: DNA payload '%s' is not valid JSON - dropped (%s)", fname, e)
-            continue
-        payload[fname] = content
-    if not payload:
-        return
-
-    dna_pkg = sys.modules.get('app.dna')
-    setter = getattr(dna_pkg, 'set_dna_data', None) if dna_pkg is not None else None
-    if not callable(setter):
-        logger.warning(
-            "Loader: app.dna.set_dna_data unavailable - DNA identity stays "
-            "unloaded (delivered app.dna.core missing?) "
-            "[delivered keys: %s]", sorted(k for k in sys.modules if k.startswith('app.dna'))
-        )
-        return
-
-    setter(payload)
-    logger.info("Loader: DNA identity installed in memory (%d file(s): %s) - no client disk write",
-                len(payload), ", ".join(payload))
-
-
 # ---------------------------------------------------------------------------
 # The installer (stateless -- all inputs are passed in; the loader facade owns state)
 # ---------------------------------------------------------------------------
 
 def install_shared_modules(sources: Dict[str, str],
-                           expected_hashes: Optional[Dict[str, str]] = None,
-                           config_constants: Optional[Dict[str, Any]] = None,
-                           dna_data: Optional[Dict[str, str]] = None) -> bool:
+                           config_constants: Optional[Dict[str, Any]] = None) -> bool:
     """Install shared utility modules for remote tool execution.
     Creates proper namespace package structure in sys.modules so that Python's import
     machinery can resolve 'from tools.utils import X' etc. Subpackage keys use dot
@@ -416,18 +367,11 @@ def install_shared_modules(sources: Dict[str, str],
 
             mod._remote_shared_module = True  # marker for the idempotency check above
 
-            # FAIL-CLOSED INTEGRITY CHECK (2026-08-20): a promised hash that does not
-            # match means tampering in transit or version skew -- refuse to run unverified
-            # code instead of merely warning. Modules without a promised hash still install.
-            check = verify_shared_module_hash(mod_key, source_code, (expected_hashes or {}).get(mod_key))
-            if not check.ok:
-                continue
-
             exec_globals = build_module_exec_globals(full_mod_name, mod_key, base_exec_globals, sorted_keys)
 
-            # Make delivered sources import-clean BEFORE exec:
+            # Make sources import-clean BEFORE exec:
             #  a) single-dot relative imports -> absolute form against the REAL package;
-            #  b) 'from config import X' lines -> real assignments from SERVER constants.
+            #  b) 'from config import X' lines -> real assignments from the client constants.
             source_code = rewrite_relative_imports(source_code, full_mod_name.rsplit('.', 1)[0])
             source_code = rewrite_config_imports(source_code, config_constants)
 
@@ -446,9 +390,6 @@ def install_shared_modules(sources: Dict[str, str],
 
             installed_count += 1
             logger.info("Loader: shared module '%s' installed (%d chars)", full_mod_name, len(source_code))
-
-        # DNA identity goes into memory AFTER all modules are installed (needs app.dna).
-        inject_dna_data(dna_data)
 
         # NOTE: no working_root propagation here - tools resolve it per turn via the
         # tools.utils ContextVar published by agentic_mode() from the conversation's DB row.

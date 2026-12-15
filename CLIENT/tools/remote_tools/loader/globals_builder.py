@@ -1,11 +1,11 @@
-"""Exec-globals builder -- assembles the global namespace a delivered tool runs in.
+"""Exec-globals builder -- assembles the global namespace a builtin tool runs in.
 A compiled tool does not run "bare": it needs (a) proper module identity so relative imports
 and __spec__ behave, (b) every public symbol of the installed shared modules injected for
 BARE access ('from ..utils import X' was rewritten to 'X = utils.X', and same-package
 imports were rewritten to bare-name assignments), (c) subpackage modules registered under
 their short underscored name ('web_interact.shared_instance' ->
-'web_interact_shared_instance'), and (d) the SERVER-shipped config constants.
-Shared deps (sibling tool sources shipped in 'tool_code_response.shared_deps') get their own
+'web_interact_shared_instance'), and (d) the client config constants.
+Same-folder shared deps (sibling modules of the builtin tool) get their own
 exec context built from the same ingredients, are executed, registered as real modules under
 tools.<dep>, and their public symbols flow into the tool's globals - that is what makes
 'from .shared_instance import get_web_interact' work at runtime.
@@ -32,7 +32,7 @@ _DEP_STDLIB = ('os', 'sys', 'logging', 'json', 'base64', 're', 'datetime', 'pytz
 
 
 def _iter_remote_shared_modules():
-    """Yield (full_name, module) for every installed SERVER-delivered tools.* module."""
+    """Yield (full_name, module) for every installed builtin tools.* module."""
     for full_name, mod in list(sys.modules.items()):
         if not full_name.startswith('tools.') or not hasattr(mod, '_remote_shared_module'):
             continue
@@ -42,7 +42,7 @@ def _iter_remote_shared_modules():
 def inject_remote_shared_symbols(exec_globals: Dict[str, Any]) -> None:
     """Inject shared-module symbols into exec globals so tool imports resolve.
 
-    Three layers, in this order (each is what a delivered tool's import form expects):
+    Three layers, in this order (each is what a builtin tool's import form expects):
     the 'tools' namespace package, the individual module objects, and the config
     constants.
     """
@@ -56,7 +56,7 @@ def inject_remote_shared_symbols(exec_globals: Dict[str, Any]) -> None:
             if not attr.startswith('_'):
                 exec_globals[attr] = getattr(shared_mod, attr)
 
-    # Layer 2 -- public symbols of every other delivered module (bare-name resolution).
+    # Layer 2 -- public symbols of every other builtin module (bare-name resolution).
     for full_name, mod in _iter_remote_shared_modules():
         short = full_name[len('tools.'):]
         if short in CORE_SHARED_MODULES:
@@ -72,7 +72,7 @@ def inject_remote_shared_symbols(exec_globals: Dict[str, Any]) -> None:
 
 
 def inject_config_constants(exec_globals: Dict[str, Any], config_constants: Optional[Dict[str, Any]]) -> None:
-    """Inject SERVER-shipped config constants (replaces stripped 'from config import' lines)."""
+    """Inject client config constants (replaces stripped 'from config import' lines)."""
     if not config_constants:
         return
     for const_name, const_value in config_constants.items():
@@ -163,7 +163,7 @@ def build_dep_exec_globals(dep_name: str, config_constants: Optional[Dict[str, A
 def _same_package_dep_names(source_code: str) -> List[str]:
     """Return the same-package module names a tool source imports (AST-based).
 
-    Mirrors the SERVER's tool_scanner._find_same_package_imports(): every level-1
+    Finds same-package imports: every level-1
     'from .module import ...' statement. Used by compile_tool() to decide which shared_deps
     are REQUIRED: if one of these failed to install, the rewritten source references a
     symbol that does not exist in exec_globals -> guaranteed runtime NameError.
@@ -204,9 +204,9 @@ def install_shared_deps(tool_name: str, shared_deps: Optional[Dict[str, str]],
 
         Args:
             tool_name: Tool being compiled; supplies the AST policy the deps are checked against.
-            shared_deps: Optional {dep_name: source_code} from 'tool_code_response.shared_deps'.
+            shared_deps: Optional {dep_name: source_code} from the tool's builtin folder.
             exec_globals: The tool's globals dict; every public dep symbol is merged into it.
-            config_constants: SERVER constants, injected into the deps' contexts too.
+            config_constants: client config constants, injected into the deps' contexts too.
 
         Returns:
             (installed, failed) -- installed: number of deps successfully installed;

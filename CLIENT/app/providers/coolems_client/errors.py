@@ -1,8 +1,8 @@
 """Client-side typed provider errors.
 
 The SERVER tags a recoverable outage frame with error_type="backend_unavailable"; the
-CLIENT's transport modules (direct_mode / relay_mode) run as CLIENT disk code, so the
-typed exception lives here (not delivered from SERVER). It carries the same fields the
+CLIENT's transport modules (direct_mode / relay_mode) use it, so the typed exception
+lives here. It carries the same fields the
 SERVER sends so the retry loop and the resume path can inspect them without any SERVER
 import.
 """

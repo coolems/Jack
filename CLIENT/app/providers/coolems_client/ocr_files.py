@@ -34,7 +34,6 @@ import logging
 import os
 import uuid
 
-from client_config import PROTOCOL_VERSION
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsClient.OCRFiles")
 
@@ -131,7 +130,7 @@ def _remove_stale(root: str, manifest_names: set) -> int:
 
 async def _authenticated_ws(provider):
     """Open + authenticate ONE WS to the SERVER on the client's normal endpoint/port."""
-    from . import open_with_failover, _check_protocol
+    from . import open_with_failover
 
     candidates = provider._get_ws_candidates()
     ws, _url = await open_with_failover(
@@ -140,12 +139,11 @@ async def _authenticated_ws(provider):
     )
     try:
         api_key = provider._load_api_key()
-        await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                  "protocol_version": PROTOCOL_VERSION}))
+        from client_config.client_version import auth_frame
+        await ws.send(json.dumps(auth_frame(api_key)))
         auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
         if auth_response.get("type") != "auth_ok":
             raise ConnectionError(f"OCR file auth failed: {auth_response}")
-        _check_protocol(auth_response, "ocr files")
         return ws
     except Exception:
         try:

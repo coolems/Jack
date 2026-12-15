@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _load_sandbox_bootstrap():
     """Exec the data-only _sandbox_bootstrap.py module and return its namespace."""
     spec = importlib.util.spec_from_file_location(
-        "sb_under_test", ROOT / "tools" / "exec_tools" / "_sandbox_bootstrap.py")
+        "sb_under_test", ROOT / "CLIENT" / "tools" / "builtin" / "exec_tools" / "_sandbox_bootstrap.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

@@ -182,10 +182,8 @@ class PersistentChannelStallTests(_ClientCase):
         async def fake_open(candidates, **kwargs):
             return ws, "wss://x"
 
-        orig = (chat_channel.open_with_failover, chat_channel._check_protocol,
-                chat_channel.apply_auth_info)
+        orig = (chat_channel.open_with_failover, chat_channel.apply_auth_info)
         chat_channel.open_with_failover = fake_open
-        chat_channel._check_protocol = lambda *a, **k: None
         chat_channel.apply_auth_info = lambda *a, **k: None
         try:
             with self.assertRaises(self.sc.StreamStalledError) as ctx:
@@ -196,8 +194,7 @@ class PersistentChannelStallTests(_ClientCase):
             self.assertIsNone(ch._ws)                          # next request reconnects fresh
             self.assertTrue(ws.closed)
         finally:
-            (chat_channel.open_with_failover, chat_channel._check_protocol,
-             chat_channel.apply_auth_info) = orig
+            (chat_channel.open_with_failover, chat_channel.apply_auth_info) = orig
             chat_channel._channels.clear()
 
 
@@ -325,7 +322,8 @@ class PythonExecTimeoutCapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         spec = importlib.util.spec_from_file_location(
-            "pyexec_watchdog_under_test", ROOT / "tools" / "exec_tools" / "python_exec.py")
+            "pyexec_watchdog_under_test",
+            ROOT / "CLIENT" / "tools" / "builtin" / "exec_tools" / "python_exec.py")
         cls.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(cls.mod)
 
@@ -341,9 +339,8 @@ class PythonExecTimeoutCapTests(unittest.TestCase):
         self.assertEqual(self.mod._coerce_timeout(None)[0], float(self.mod.FILE_EXEC_TIMEOUT))
 
     def test_shipped_to_client_tools(self):
-        src = (ROOT / "app" / "providers" / "coolems" / "tool_scanner" /
-               "config_constants.py").read_text(encoding="utf-8")
-        self.assertIn("'FILE_EXEC_MAX_TIMEOUT'", src)
+        src = (ROOT / "CLIENT" / "client_config" / "tool_constants.py").read_text(encoding="utf-8")
+        self.assertIn('"FILE_EXEC_MAX_TIMEOUT"', src)
 
     def test_schema_description_states_the_cap(self):
         desc = self.mod.__tool_description__["function"]["parameters"]["properties"]["timeout"]["description"]

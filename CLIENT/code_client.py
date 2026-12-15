@@ -45,6 +45,13 @@ if CLIENT_DIR not in sys.path:
 # CRITICAL: Change working directory to CLIENT/ so all relative paths work correctly
 os.chdir(CLIENT_DIR)
 
+# Frozen-updater handoff: pending.json means an update was started but not finished.
+# Route straight back to the frozen updater (it re-runs the full pull) instead of
+# importing app code that may be half replaced.
+if os.path.exists(os.path.join(CLIENT_DIR, "pending.json")):
+    import subprocess
+    sys.exit(subprocess.call([sys.executable, "-m", "client_updater"], cwd=CLIENT_DIR))
+
 # If running from within server root (dev mode), ensure we use CLIENT config first
 SERVER_ROOT = os.path.dirname(CLIENT_DIR)
 sys.path = [p for p in sys.path if not os.path.abspath(p) == SERVER_ROOT]
@@ -124,7 +131,7 @@ finally:
 # ===== Provider-Dependent Objects (initialized in main()) =====
 provider = None
 tool_orchestrator = None
-agent = None  # Initialized AFTER provider setup (DNA comes from SERVER via WebSocket)
+agent = None  # Initialized AFTER provider setup (agent + DNA are the CLIENT's own app.dna package)
 app = None
 
 # ===== Global Stop Events =====
@@ -172,7 +179,7 @@ if __name__ == "__main__":
         lifecycle(logger, "SETUP MODE detected (no API key configured yet) - starting UI "
                           "immediately; provider boot runs in background")
 
-    # 3. Initialize provider, tool orchestrator, and agent (DNA delivered from SERVER here).
+    # 3. Initialize provider, tool orchestrator, and agent (DNA is loaded from CLIENT/app/dna).
     # bootstrap_framework() WAITS for the SERVER while it boots / loads its model (see
     # BOOTSTRAP_MAX_WAIT_SEC in client_config/config.py) - so "server still starting" is NOT a crash.
     # A failure that survives the wait budget exits cleanly with ONE actionable message,
@@ -205,7 +212,7 @@ if __name__ == "__main__":
             try:
                 provider, tool_orchestrator, agent, MODEL_NAME, DB_PATH = await _boot()
                 # Same post-boot bookkeeping as the normal path (DNA log + goodbye message).
-                logger.info(f"{agent.get_name()} DNA system initialized from SERVER")
+                logger.info(f"{agent.get_name()} DNA system initialized")
                 atexit.register(lambda: logger.info(f"{agent.get_name()} says goodbye. Until next time!"))
             finally:
                 _mark_bp(False)   # open the 503 gate - routers are fully wired now (or boot failed)
@@ -225,8 +232,8 @@ if __name__ == "__main__":
             logger.error(f"[FATAL] {e}")
             sys.exit(1)
 
-        # Agent DNA is now available (delivered from SERVER via WebSocket)
-        lifecycle(logger, "%s DNA system initialized from SERVER (boot took %.1fs)",
+        # Agent DNA is now available (CLIENT/app/dna)
+        lifecycle(logger, "%s DNA system initialized (boot took %.1fs)",
                   agent.get_name(), _time.monotonic() - _t_boot)
 
         # Register goodbye message with agent name now that it's available

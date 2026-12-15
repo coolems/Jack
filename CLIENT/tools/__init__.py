@@ -1,12 +1,13 @@
-"""CLIENT tools module - REMOTE-ONLY architecture.
+"""CLIENT tools package.
 
-All tool source code lives on SERVER. This module provides the mechanism to:
-  1. Fetch tool definitions + source from SERVER via WebSocket
-  2. Compile into live functions in memory (AST security validated)
-  3. Execute locally with working_root injected at runtime
-  4. Cache compiled tools in LRU cache (never written to disk)
+All tool code lives on this machine:
+  tools/builtin/       the builtin tools (one folder per category) + shared modules
+  tools/remote_tools/  catalog scanner, loader (AST guard + policy), orchestrator
+  tools/local_*        CLIENT-local seams (ask_user_question, MCP)
 
-Zero tool code is stored on CLIENT disk. Everything comes from SERVER on-demand.
+The SERVER ships policy only (allowed tool names, python_exec blocked-libs); the tool
+catalog is scanned from tools/builtin and each tool is compiled from its local source
+on first use by RemoteToolOrchestrator.
 """
 
 from .remote_tools import RemoteToolOrchestrator, ToolCache, ToolFetcher

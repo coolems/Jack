@@ -105,14 +105,15 @@ def is_ocr_allowed(user_info: Dict) -> bool:
 
 
 def filter_allowed_tools(user_info: Dict, requested_tools: List) -> List:
-    """Filter the requested tool list against the profile's allowed_tools."""
+    """Filter the requested tool list against the profile's explicit allowed_tools list.
+
+    Fail-closed: a missing/non-list allowed_tools allows nothing."""
     if not requested_tools:
         return []
 
     allowed = user_info.get("allowed_tools")
-
-    if allowed is None:
-        return requested_tools  # Admin - full access
+    if not isinstance(allowed, list):
+        return []
 
     allowed_set = set(allowed)
     filtered = [t for t in requested_tools if t in allowed_set]

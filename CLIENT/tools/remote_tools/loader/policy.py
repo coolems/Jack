@@ -1,4 +1,4 @@
-"""Per-tool security policy for the remote-tool sandbox.
+"""Per-tool security policy for the builtin-tool sandbox (AST guard).
 
 The AST guard (ast_guard.py) blocks dangerous modules and calls BY DEFAULT.
 These allowlists are the explicit, auditable exceptions -- one entry per tool
@@ -44,7 +44,7 @@ ALLOWED_TOOL_IMPORTS: dict[str, set[str]] = {
 }
 
 # computer_use (2026-12-15): each cua_* tool is a thin wrapper over the shared Windows
-# desktop layer, delivered as same-package deps (_desktop_win, _desktop_input,
+# desktop layer, shipped as same-folder deps (_desktop_win, _desktop_input,
 # _desktop_uia, _desktop_gdi). Those deps drive Win32 through ctypes (SendInput, UI
 # Automation, GDI screen capture); deps are validated with the TOOL's own policy, so
 # every cua_* tool allows ctypes. Calls need no row: the call guard only covers os/

@@ -35,15 +35,15 @@ from .config import (
     # --- Coolems Client Connection Settings ---
     COOLEMS_CLIENT_SERVER_ADDRESS,
     USE_WEB_SERVER,
-    get_connection_mode,        # (2026-09-23) 'direct' | 'web_relay' from settings.json (default direct)
-    WEB_RELAY_UI_ENABLED,       # (2026-09-23) show/hide the Internet Web Relay option in UI + force direct when off
-    get_web_relay_address,      # (2026-09-23) relay host[:port] from settings.json (or None)
+    get_connection_mode,        # 'web_relay' | 'direct' from settings.json 'use_relay' (default direct)
+    get_web_relay_address,      # relay host[:port] from settings.json (or None)
+    get_relay_verify_ssl_certs,     # relay TLS CA verification flag from settings.json
+    get_relay_cert_pin_fingerprint, # relay cert pin from settings.json
     WEB_RELAY_HEARTBEAT_INTERVAL,
     WEB_RELAY_HEARTBEAT_TIMEOUT,
     WS_HANDSHAKE_TIMEOUT,
+    CLIENT_VERSION_CHECK_TIMEOUT,
     WEB_RELAY_MAX_MESSAGE_SIZE,
-    WEB_RELAY_VERIFY_SSL_CERTS,
-    WEB_RELAY_CERT_PIN_FINGERPRINT,   # (2026-09-01 S3) optional cert pin for the relay link
     COOLEMS_DIRECT_VERIFY_SSL_CERTS,
     COOLEMS_SERVER_CERT_PATH,
     COOLEMS_RECONNECT_MIN_DELAY,
@@ -51,8 +51,6 @@ from .config import (
     COOLEMS_DIRECT_WS_PORT,
     WEB_RELAY_DEFAULT_PORT,
 
-    # --- Protocol Versioning (2026-08-20) ---
-    PROTOCOL_VERSION,
     CHAT_BACKGROUND_FRAME_BUFFER,   # (2026-09-08 multi-chat) background frame buffer per chat
     CHAT_STEER_QUEUE_MAX,           # (2026-10-23 live steering) max queued mid-run user messages
 
@@ -155,6 +153,9 @@ from .config import (
     CONSENT_KINDS,
     CONSENT_SETTING_KEYS,
 )
+
+# --- CLIENT version stamp (read-only; see client_version.py) ---
+from . import client_version  # noqa: F401  (re-exported: 'from client_config import client_version')
 
 # --- Search engines (search_engines.json - single source of truth) ---
 from .config import (  # noqa: F401,E501  (re-exported for 'from client_config import ...')

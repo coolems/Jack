@@ -39,7 +39,7 @@ class ControlChannel:
                 return True
             await self._teardown_locked()  # clean any half-dead state first
 
-            from . import _check_protocol, apply_auth_info
+            from . import apply_auth_info
 
             try:
                 # (2026-09-23 v4) in relay mode this raises ConnectionError when no trusted TLS
@@ -66,12 +66,9 @@ class ControlChannel:
                 return False
 
             try:
-                # Auth once; protocol version negotiated like every other path.
-                from client_config import PROTOCOL_VERSION
-                await ws.send(json.dumps({
-                    "type": "auth", "api_key": api_key, "role_type": "client",
-                    "protocol_version": PROTOCOL_VERSION,
-                }))
+                # Auth once, same shape as every other path (client_version.auth_frame).
+                from client_config.client_version import auth_frame
+                await ws.send(json.dumps(auth_frame(api_key)))
                 auth_response = json.loads(
                     await asyncio.wait_for(ws.recv(), timeout=self._provider.handshake_timeout)
                 )
@@ -79,7 +76,6 @@ class ControlChannel:
                     logger.error(f"[CONTROL] Auth rejected: {auth_response}")
                     await ws.close()
                     return False
-                _check_protocol(auth_response, "control channel")
                 apply_auth_info(auth_response, "control channel")
 
                 self._ws = ws

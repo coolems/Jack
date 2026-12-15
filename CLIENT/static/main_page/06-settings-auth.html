@@ -22,29 +22,22 @@
                          relay side. Saved via POST /api/settings -> settings.json, applied live by
                          the next connection (no restart needed for the mode itself). -->
                     <div class="form-group" id="connectionModeGroup">
-                        <label>Connection Mode</label>
+                        <label>Relay</label>
                         <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
-                            Choose how this CLIENT communicates with the SERVER.
-                            <strong>Direct</strong> (default) connects straight to your SERVER over the LAN (encrypted).
-                            <strong>Internet Web Relay</strong> routes through the public relay server -
-                            use it when you are away from home and reach the SERVER via the internet.
+                            By default this CLIENT connects straight to your SERVER over the LAN (encrypted).
+                            Enable <strong>Use relay</strong> to route through the public relay server when you are
+                            away from home and reach the SERVER via the internet. The relay link needs a trusted TLS
+                            certificate (CA verification or a cert pin) - otherwise the connection is refused.
                         </p>
-                        <div style="display: flex; gap: 16px; margin-bottom: 10px;">
-                            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                <input type="radio" name="connectionMode" id="connModeDirect" value="direct" checked onchange="saveConnectionMode()">
-                                Direct (default)
-                            </label>
-                            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-                                <input type="radio" name="connectionMode" id="connModeRelay" value="web_relay" onchange="saveConnectionMode()">
-                                Internet Web Relay
-                            </label>
-                        </div>
+                        <label style="display:flex; align-items:center; gap:6px; cursor:pointer; margin-bottom: 10px;">
+                            <input type="checkbox" id="useRelayToggle" onchange="saveConnectionMode()">
+                            Use relay
+                        </label>
                         <div id="relayFieldsGroup" style="display:none; margin-top: 8px;">
                             <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 8px;">
-                                Enter the web relay address - that is ALL the CLIENT needs. Your home SERVER is not
+                                Enter the relay address - that is ALL the CLIENT needs. Your home SERVER is not
                                 involved here: it connects to this relay itself (SERVER config). Leave the port empty
-                                to use the default. The relay must serve a trusted TLS certificate (Let's Encrypt) or
-                                have its cert pin configured on this CLIENT.
+                                to use the default.
                             </p>
                             <div style="display: flex; gap: 8px;">
                                 <input type="text" id="relayHostInput" placeholder="e.g. your-relay.example.com" autocomplete="off"
@@ -53,6 +46,16 @@
                                        onchange="saveConnectionMode()">
                                 <input type="text" id="relayPortInput" placeholder="port (default)" autocomplete="off" inputmode="numeric"
                                        style="width: 130px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px;
+                                              background: var(--bg-tertiary); color: var(--text-primary); font-family: monospace;"
+                                       onchange="saveConnectionMode()">
+                            </div>
+                            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; margin-top: 10px;">
+                                <input type="checkbox" id="relayVerifySslCheckbox" onchange="saveConnectionMode()">
+                                Verify relay TLS certificate (public CA)
+                            </label>
+                            <div style="margin-top: 8px;">
+                                <input type="text" id="relayCertPinInput" placeholder="or cert pin: sha256/... (or path to .pem/.crt)" autocomplete="off"
+                                       style="width:100%; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 6px;
                                               background: var(--bg-tertiary); color: var(--text-primary); font-family: monospace;"
                                        onchange="saveConnectionMode()">
                             </div>

@@ -1,0 +1,36 @@
+/* client-update.js banner - top-centre notice when the SERVER has a different CLIENT version. */
+.client-update-banner {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 3000;
+    max-width: min(680px, calc(100vw - 32px));
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: #3a2f12;
+    border: 1px solid #b98a2c;
+    color: #f5e6c4;
+    font-size: 13px;
+    line-height: 1.35;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.client-update-banner__text {
+    flex: 1 1 auto;
+}
+.client-update-banner__btn {
+    flex: 0 0 auto;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid #b98a2c;
+    background: transparent;
+    color: #f5e6c4;
+    font-size: 12px;
+    cursor: pointer;
+}
+.client-update-banner__btn:hover {
+    background: rgba(185, 138, 44, 0.25);
+}

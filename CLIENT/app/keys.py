@@ -394,7 +394,7 @@ def get_show_provider_balance() -> bool:
     return _show_provider_balance
 
 
-# ===== Subprocess / code-execution permission (SERVER-delivered limitations) =====
+# ===== Subprocess / code-execution permission (limitations from the SERVER policy) =====
 #
 # The SERVER is the single source of truth for what this CLIENT may execute. Its
 # per-profile restrictions arrive over WebSocket in tools_response and are cached by
@@ -403,8 +403,8 @@ def get_show_provider_balance() -> bool:
 #   * "python_exec_blocked_libs" - per-profile import blocklist ([] = admin clean set:
 #     allow everything; None = no profile set -> built-in defaults apply). Cached in the
 #     orchestrator's config constants as PYTHON_EXEC_BLOCKED_LIBS.
-#   * "allowed_tools"            - per-role TOOL ALLOWLIST (None = all tools allowed,
-#     list = only those tool names are available to this key/profile).
+#   * "allowed_tools"            - per-profile TOOL ALLOWLIST (explicit list; only those
+#     tool names are available to this key/profile, [] = no tools).
 # is_subprocess_allowed() below consults BOTH and fails CLOSED when neither has been
 # delivered yet (boot window before the first successful SERVER auth): a CLIENT that
 # cannot prove it was told "subprocess is fine" does not spawn child processes.
@@ -437,7 +437,7 @@ def _get_tool_orchestrator():
 def is_subprocess_allowed() -> tuple[bool, str]:
     """Decide whether this CLIENT may spawn child processes (run-file/run-python).
 
-        The decision uses ONLY limitations delivered by the SERVER - no local role
+        The decision uses ONLY the limitations from the SERVER policy - no local role
         verification (the role-gate removal stands): whatever profile/role the
         SERVER authenticated this machine as, its restrictions are what apply here.
 
@@ -488,6 +488,6 @@ def is_subprocess_allowed() -> tuple[bool, str]:
                        "includes neither python_exec nor subprocess. Ask the server administrator to "
                        "grant an execution tool to this profile if you need it.")
 
-    # At least one SERVER-delivered limitation set is present and does not forbid
+    # At least one server-policy limitation set is present and does not forbid
     # subprocess -> allowed (a None/absent dimension means "not restricted by SERVER").
     return True, ""

@@ -22,7 +22,7 @@ import pytest
 
 from _client_imports import REPO
 
-TOOLS_DIR = REPO / "tools"
+TOOLS_DIR = REPO / "CLIENT" / "tools" / "builtin"
 GENERATE_DIR = TOOLS_DIR / "generate_tool"
 _LOADER_DIR = REPO / "CLIENT" / "tools" / "remote_tools" / "loader"
 _PKG = "cloader_genimg_test"
@@ -58,15 +58,14 @@ def _load_loader_parts():
 
 @pytest.fixture
 def delivered():
-    """Server-side delivery payload for generate_image, cleaned up afterwards."""
-    from app.providers.coolems.tool_scanner.tool_source import get_tool_source_code_with_deps
+    """CLIENT-owned bundle for generate_image: tool source + same-folder deps + manifest."""
+    from _client_imports import client_import_root
 
-    before = set(sys.modules)
-    result = get_tool_source_code_with_deps(str(TOOLS_DIR), "generate_image")
+    with client_import_root():
+        from tools.remote_tools import local_sources
+
+        result = local_sources.get_tool_bundle("generate_image")
     yield result
-    for name in list(sys.modules):
-        if name not in before:
-            sys.modules.pop(name, None)
 
 
 def test_server_ships_tool_plus_its_same_package_deps(delivered):
@@ -151,9 +150,12 @@ def test_cross_dep_helpers_run_in_client_exec_mode(delivered):
 
 
 def test_scanner_finds_exactly_one_tool_in_the_folder():
-    from app.providers.coolems.tool_scanner.scan import scan_tool_definitions
+    from _client_imports import client_import_root
 
-    definitions, allowed, categories = scan_tool_definitions(str(TOOLS_DIR))
+    with client_import_root():
+        from tools.remote_tools.scanner import scan_tool_definitions
+
+        definitions, allowed, categories = scan_tool_definitions(str(TOOLS_DIR))
     in_folder = [name for name in allowed if categories.get(name) == "generate_tool"]
     assert in_folder == ["generate_image"], in_folder
     assert not [d for d in definitions

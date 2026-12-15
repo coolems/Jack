@@ -1,13 +1,14 @@
 """Direct WS client authentication handshake (first message MUST be auth).
 
-Protocol-version negotiation, API-key check via AuthGateway, per-profile
-connection-limit enforcement and rate-limiter bootstrap.
+API-key check via AuthGateway, per-profile connection-limit enforcement,
+rate-limiter bootstrap and the CLIENT version verdict (client_hash stamp vs the
+SERVER's own CLIENT folder hash) in auth_ok.
 """
 
 import asyncio
 import json
 
-from config import WS_HANDSHAKE_TIMEOUT, PROTOCOL_VERSION
+from config import WS_HANDSHAKE_TIMEOUT
 
 from ..connection_enforcement import conn_tracker, rate_limiter
 from .log import logger
@@ -49,33 +50,6 @@ async def _authenticate_direct_client(ws, server_provider, peer):
             await ws.close()
             return None, None, None
 
-        # PROTOCOL VERSION NEGOTIATION (2026-08-20): the client declares its protocol
-        # version in the auth frame. A missing field means a legacy v1 client -- tolerated
-        # for one release cycle with a loud warning; an explicit mismatch is rejected so
-        # the two ends never silently speak different dialects of the JSON protocol.
-        client_proto = auth_msg.get("protocol_version")
-        if client_proto is None:
-            logger.warning(f"[SERVER] Direct WS client {peer} sent no protocol_version (legacy v1) -- "
-                           f"server runs PROTOCOL_VERSION={PROTOCOL_VERSION}. Upgrade the CLIENT.")
-        else:
-            try:
-                client_proto = int(client_proto)
-            except (TypeError, ValueError):
-                logger.warning(f"[SERVER] Direct WS client {peer} sent invalid protocol_version={client_proto!r}")
-                await ws.send(json.dumps({"type": "error", "message": f"Invalid protocol_version: {client_proto!r}"}))
-                await ws.close()
-                return None, None, None
-            if client_proto != PROTOCOL_VERSION:
-                logger.warning(f"[SERVER] Direct WS client {peer} protocol mismatch: client={client_proto}, server={PROTOCOL_VERSION}")
-                await ws.send(json.dumps({
-                    "type": "error",
-                    "message": (f"Protocol version mismatch: CLIENT speaks v{client_proto}, SERVER speaks v{PROTOCOL_VERSION}. "
-                                f"Update the {'CLIENT' if client_proto < PROTOCOL_VERSION else 'SERVER'} so both ends agree.")
-                }))
-                await ws.close()
-                return None, None, None
-
-    
         client_key = auth_msg.get("api_key", "")
         if not client_key:
             logger.warning(f"[SERVER] Direct WS client {peer} sent empty API key -- rejecting")
@@ -151,9 +125,20 @@ async def _authenticate_direct_client(ws, server_provider, peer):
         # leaves this machine.
         from app import license_server
 
+        # CLIENT version verdict: the auth frame carries the stamp that travelled with the
+        # CLIENT copy; compare it with the hash of OUR CLIENT folder (computed at startup).
+        from app.client_dist.version import version_status
+        _client_version = version_status(auth_msg.get("client_hash"))
+        if _client_version["client_update_required"]:
+            logger.info(
+                "[SERVER] Direct WS client %s presents CLIENT version %s, server is %s -> update required",
+                peer, (auth_msg.get("client_hash") or "<none>")[:16], _client_version["client_hash"][:16],
+            )
+
         await ws.send(json.dumps({
             "type": "auth_ok",
-            "protocol_version": PROTOCOL_VERSION,   # Echoed so the CLIENT can verify both ends agree
+            "client_update_required": _client_version["client_update_required"],
+            "client_hash": _client_version["client_hash"],
             "role": user_info["role"],
             "email": user_info["email"],
             "allowed_models": [m.get("name", "") for m in allowed_models if isinstance(m, dict)],

@@ -9,7 +9,6 @@ One small module per concern:
     ws_loop.py                _run_authenticated_loop (per-frame router)
     model_switch_handler.py   _handle_model_switch_direct
     tools_request_handler.py  _load_profile_blocked_libs + _handle_tools_request
-    tool_code_handler.py      _handle_tool_code_request
     ocr_handler.py            _handle_ocr_request
     ws_entry.py               handle_direct_ws_client (public entry point)
 """
@@ -19,7 +18,6 @@ from .log import logger
 from .model_filters import _filter_models_by_user, _normalize_model_entry, _tool_name_of
 from .model_switch_handler import _handle_model_switch_direct
 from .ocr_handler import _handle_ocr_request
-from .tool_code_handler import _handle_tool_code_request
 from .tools_request_handler import _handle_tools_request, _load_profile_blocked_libs
 from .ws_auth import _authenticate_direct_client
 from .ws_entry import handle_direct_ws_client
@@ -38,6 +36,5 @@ __all__ = [
     "_handle_model_switch_direct",
     "_load_profile_blocked_libs",
     "_handle_tools_request",
-    "_handle_tool_code_request",
     "_handle_ocr_request",
 ]

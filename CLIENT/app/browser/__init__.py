@@ -9,7 +9,7 @@ Because startup imports run BEFORE the first WS fetch completes, WebInteract is
 resolved LAZILY: attribute access (e.g. WebInteract.cleanup) defers to whenever
 the delivered module exists in sys.modules. If it never arrives (SERVER down at
 startup), a no-op stand-in keeps the client bootable -- browser tools simply
-report 'not connected' until the server delivers them.
+report 'not connected' until the browser tools are loaded.
 """
 
 import logging
@@ -20,7 +20,7 @@ logger = logging.getLogger("COOLEMS.AppBrowser")
 
 
 def _resolve_web_interact():
-    """Return the SERVER-delivered WebInteract class, or a no-op stand-in."""
+    """Return the installed builtin WebInteract class, or a no-op stand-in."""
     mod = sys.modules.get('tools.web_interact')
     if mod is not None and hasattr(mod, 'WebInteract'):
         return mod.WebInteract
@@ -28,7 +28,7 @@ def _resolve_web_interact():
     logger.debug("SERVER web_interact module not delivered yet - using no-op stand-in")
 
     class _NoOpWebInteract:
-        """Stand-in used ONLY until the SERVER delivers tools.web_interact."""
+        """Stand-in used ONLY until tools.web_interact is installed."""
 
         @staticmethod
         def cleanup() -> None:
@@ -41,7 +41,7 @@ class _LazyBrowserModule(ModuleType):
     """Module proxy that resolves WebInteract on first attribute access.
 
     This keeps `from app.browser import WebInteract` working at startup while
-    guaranteeing the SERVER-delivered class is what gets used (never a local copy).
+    guaranteeing the installed builtin class is what gets used.
     """
 
     def __getattr__(self, name: str):

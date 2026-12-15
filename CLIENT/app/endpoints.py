@@ -236,8 +236,8 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
         if agent is not None:
             lifecycle(logger, "DNA loaded: AI name is %s.", agent.get_name())
         else:
-            lifecycle(logger, "DNA: loading in background (setup mode - delivered by SERVER "
-                              "after key auth)")
+            lifecycle(logger, "DNA: loading in background (setup mode - identity loads "
+                              "locally after key auth)")
 
 
         # Start periodic stop_events cleanup task
@@ -452,6 +452,48 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
         """Public read-only (whitelisted in app/auth.py): badge snapshot, no network call."""
         from app import license_cache
         return license_cache.badge_status()
+
+    # ===== CLIENT VERSION =======================================================
+    # The SERVER hashes its own CLIENT folder at startup; this copy presents the stamp
+    # from client_version.txt on every auth frame and the SERVER's verdict is cached in
+    # client_config.client_version (auth_ok in direct mode, client_version_check otherwise).
+    # This endpoint is that cached state only - no network call, no hashing on the CLIENT.
+
+    @app.get("/api/client/update/status")
+    async def client_update_status():
+        """Public read-only (whitelisted in app/auth.py): CLIENT version verdict snapshot."""
+        from client_config import client_version
+        return client_version.snapshot()
+
+    @app.post("/api/client/update/start")
+    async def client_update_start(request):
+        """User accepted the update: hand the process to the frozen updater.
+
+        Loopback-only (a local owner action, same rule as /api/shutdown-all). The
+        response goes out first; the handoff task then stops every live generation,
+        writes pending.json, starts `python -m client_updater` and exits this process.
+        """
+        from app.auth import _is_localhost_client
+
+        if not _is_localhost_client({
+                "client": (request.client.host if request.client else "", 0),
+                "headers": [(b"host", (request.headers.get("host") or "").encode())],
+            }):
+            return JSONResponse(
+                status_code=403,
+                content={"status": "error", "message": "update start is only allowed from this machine."}
+            )
+        from client_config import client_version
+        snap = client_version.snapshot()
+        if not snap.get("update_required"):
+            return JSONResponse(
+                status_code=400,
+                content={"status": "error", "message": "no client update required"}
+            )
+        from app.updater_handoff import begin_update_handoff
+        asyncio.create_task(begin_update_handoff(chat_bus))
+        logger.info("[UPDATE] Client update accepted by the user - handing over to client_updater")
+        return JSONResponse(status_code=202, content={"status": "updating"})
 
 # ===== Include route modules =====
     app.include_router(create_conversations_router(db_path=db_path, model_name=model_name, agent=agent))

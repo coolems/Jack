@@ -87,7 +87,7 @@ def _live_relay_host_port():
     if not live:
         logger.warning(
             "[CLIENT] Web relay mode active but no relay host is saved in settings.json - "
-            "open Settings -> Connection Mode and enter the web_server_relay address (host + optional port)."
+            "open Settings -> Authentication (Relay) and enter the relay address (host + optional port)."
         )
         return None
     try:

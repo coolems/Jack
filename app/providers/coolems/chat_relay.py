@@ -151,40 +151,13 @@ async def _send_backend_unavailable_frame(sink, *, message: str, model: str,
 
 
 # ---------------------------------------------------------------------------
-# Shared helpers (tool filtering + prompt-size estimate)
+# Shared helpers (prompt-size estimate)
+#
+# The request's tool schema is authored by the authenticated CLIENT: it builds the
+# catalog from the profile's allowed_tools policy (tools_response) and injects its own
+# control-flow tools (request_tools, background-job controls) and CLIENT-local tools
+# (ask_user_question, MCP). The SERVER passes that schema through unchanged.
 # ---------------------------------------------------------------------------
-
-def _extract_tool_names(tools: list) -> list:
-    """Collect tool function names from a schema list (OpenAI-style or flat)."""
-    names = []
-    for t in tools:
-        if isinstance(t, dict):
-            fn = t.get("function", {})
-            if isinstance(fn, dict) and "name" in fn:
-                names.append(fn["name"])
-            elif "name" in t:
-                names.append(t["name"])
-    return names
-
-
-def _filter_tools_by_profile(server_provider, user_info, tools):
-    """Keep only the tools the caller's profile is allowed to use (behaviour)."""
-    if not user_info or not tools:
-        return tools
-    tool_names = _extract_tool_names(tools)
-    filtered_tool_names = server_provider._auth_gateway.get_allowed_tools(user_info, tool_names)
-
-    def _get_tn(t):
-        if isinstance(t, dict):
-            fn = t.get("function", {})
-            return (fn.get("name") if isinstance(fn, dict) else None) or t.get("name")
-        return ""
-
-    removed = set(tool_names) - set(filtered_tool_names)
-    if removed:
-        logger.info(f"[SERVER] Profile role={user_info.get('role')} blocked tools from schema: {removed}")
-    return [t for t in tools if _get_tn(t) in set(filtered_tool_names)]
-
 
 def _estimate_prompt_chars(messages, tools):
     """Prompt-size estimate INCLUDING the tool schema and tool-call JSON.
@@ -341,7 +314,8 @@ def _shim_context_window(model: str) -> Optional[int]:
 async def relay_chat_websocket_direct(server_provider, msg: dict, ws):
     """Forward a chat request to the local LLM and relay the answer over Direct WebSocket.
 
-    Filters tools by the user's profile permissions. _server_stop_event from msg (injected by
+    The CLIENT-authored tool schema is passed through unchanged (policy is enforced by the
+    CLIENT catalog built from tools_response). _server_stop_event from msg (injected by
     direct_ws.ws_loop) is passed to chat_stream so generation aborts when the client
     disconnects. Thin shim over run_chat_core().
     """
@@ -352,8 +326,7 @@ async def relay_chat_websocket_direct(server_provider, msg: dict, ws):
     # ("none"/"low"/"medium"/"high"). bool() here would erase the user's level.
     enable_thinking = msg.get("enable_thinking", False)
     conv_id = msg.get("conv_id", "")
-    tools = _filter_tools_by_profile(server_provider, getattr(ws, "_user_info", None),
-                                     msg.get("tools") if msg.get("tools") else None)
+    tools = msg.get("tools") or None
 
     # Extract server-side stop event (injected by direct_ws.ws_loop before relay)
     server_stop_event = msg.pop("_server_stop_event", None)
@@ -373,9 +346,9 @@ async def relay_chat_websocket_direct(server_provider, msg: dict, ws):
 async def relay_chat_websocket(server_provider, msg: dict, ws, user_info=None):
     """Forward a chat request to the local LLM and relay the answer over the web relay.
 
-    *user_info* is the relayed client's profile: it drives tool-schema filtering and routes
-    every outgoing frame back to that client over the shared brain<->relay socket. None means
-    no extra filtering. _server_stop_event (keyed per relayed client) aborts generation on
+    *user_info* is the relayed client's profile; it routes every outgoing frame back to that
+    client over the shared brain<->relay socket. The CLIENT-authored tool schema is passed
+    through unchanged. _server_stop_event (keyed per relayed client) aborts generation on
     'stop' or disconnect. Thin shim over run_chat_core().
     """
     # Extract server-side stop event (injected by ws_brain_relay per relayed client)
@@ -387,8 +360,7 @@ async def relay_chat_websocket(server_provider, msg: dict, ws, user_info=None):
     # Verbatim: bool or canonical level, never coerced.
     enable_thinking = msg.get("enable_thinking", False)
     conv_id = msg.get("conv_id", "")
-    tools = _filter_tools_by_profile(server_provider, user_info,
-                                     msg.get("tools") if msg.get("tools") else None)
+    tools = msg.get("tools") or None
 
     # (2026-09-01 S1 fix / Phase 3) route EVERY outgoing frame back to the requesting
     # relayed client: the adapter tags each JSON frame with target_client.

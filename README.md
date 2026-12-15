@@ -99,13 +99,13 @@ The files **stay on the client** in `CLIENT/providers/llama/` (gitignored, machi
 | Optional cert pinning | Clients can pin the SERVER's exact SHA-256 certificate fingerprint — trust by fingerprint, no CA infrastructure needed |
 | API-key auth | Every WebSocket connection presents its key in the first frame; unknown/inactive keys are rejected with a log entry on the SERVER |
 | Role-based access control | `config/profiles.json` decides per user: allowed model folders, allowed tools, Python import restrictions, messages-per-second rate limit, max simultaneous connections — enforced server-side, hot-reloaded |
-| Protocol versioning | Every auth frame carries a protocol version; mismatched CLIENT/SERVER builds are detected instead of silently breaking |
+| Client version hash | The SERVER hashes its own `CLIENT/` folder on every start (one final hash in `CLIENT/client_version.txt`); a connecting CLIENT presents its stamp, and a different one gets `client_update_required` — the UI then offers a one-click update from the SERVER |
 | Loopback-only client bind | The CLIENT UI binds to `127.0.0.1` by default; binding `0.0.0.0` is refused at startup unless API keys are configured first |
 | Working-root lock | All file tools resolve paths inside one locked folder per machine (per-chat overridable); nothing escapes it |
 | Gitignored secrets | Real keys, profiles and server lists live in gitignored files bootstrapped from `.example` templates — a fresh checkout always has the shapes to edit, never real values |
 | CORS lockdown | Explicit localhost-only origin list on the CLIENT UI; no wildcards, credentials off |
 | SSRF protection | Web search/fetch tools refuse private/internal addresses |
-| Tool-source integrity | Tool code delivered from the SERVER is SHA-256 hashed and verified before loading |
+| Builtin tool sandbox | All tool code lives on the CLIENT (`CLIENT/tools/builtin`). Before a tool (or any same-folder dep) is compiled the AST guard checks it against a per-tool policy table; blocked imports/calls are refused before anything runs |
 | Rate limiting & connection caps | Per-profile messages-per-second limit and per-key max connections, enforced at the relay |
 
 By default, no data leaves your local network: the relay only talks to the llama servers you list in `config/llama_servers.json`, and those are yours — on this machine or elsewhere on your LAN. (`web_server_relay/index.php` is an optional single-file pure-PHP web relay for internet clients — see its header docs; it is not part of the standard LAN deployment.)
@@ -154,7 +154,8 @@ The reference hardware for Jack is the **base line: 64 GB RAM with an NVIDIA GeF
     ├── providers/              # One folder per local inference runtime (not in git)
     │   └── llama/              #   llama.cpp binaries + models/ (spawned by the SERVER)
 ├── web_server_relay/       # Optional single-file pure-PHP internet relay (index.php; not part of the standard LAN deployment)
-└── tools/test_tools/       # THE test suite (pytest): run_tests() / python -m pytest tools/test_tools
+└── tests/                  # THE test suite (pytest): run_tests() / python -m pytest tests
+    └── tool_tests/         #   CLIENT tree suite (app / logic / tools), CLIENT import root
 ```
 
 ---
@@ -271,7 +272,7 @@ Profiles live in **`config/profiles.json`**: one JSON object per role name. The 
 | `allowed_models` | List of **GGUF filenames** this role may use, or `null` = all models. Names must match what llama reports (`/props.model_path` basename) and what a node actually serves. There are no folders any more — one list, exact case-insensitive filename matching |
 | `max_parallel_slots` | **REQUIRED** int ≥ 1. How many generations this user may run **at once across the whole fleet**. Missing/invalid = authentication for that role is denied (no fallback); hot reload picks up a fix |
 | `ocr_model` | Absolute path to an OCR model folder **on the SERVER** — enables `transcribe_image` for this role: the SERVER serves that folder's files to the client, which runs the OCR locally (see [Client-local OCR](#client-local-ocr-transcribe_image)). `null`/empty = refused, fail-closed |
-| `allowed_tools` | `null` = **all tools allowed**, or an explicit list of tool names. Anything not listed is invisible to that user |
+| `allowed_tools` | **REQUIRED** explicit list of tool names (e.g. `["read_file", ...]`; `[]` = no tools). Only the listed tools exist for that profile; a profile without a valid list is denied authentication |
 | `python_exec_blocked_libs` | Name of a blocked-libs set file inside `config/`: `blocked_libs_admin.json` (empty = no restrictions) or `blocked_libs_set01.json` (restricted imports). The SERVER ships the right set to each CLIENT automatically |
 | `max_rate_limit` | Messages per second for this profile |
 | `max_connections` | Simultaneous WebSocket connections allowed per key of this role |

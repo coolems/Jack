@@ -75,7 +75,7 @@ async def _refresh_local_tools(config: Any) -> Optional[List[Dict]]:
     available mid-turn (an MCP server enabled in Settings > MCP and connected afterwards)
     would stay invisible for the rest of the run, and the model would write the call as
     text instead of a native tool call. Only the local seam is rebuilt here - the
-    SERVER-delivered definitions are already cached - so this costs no network I/O.
+    builtin definitions are already cached - so this costs no network I/O.
 
     Returns the new definition list when the tool SET changed, None when it did not (no
     churn, no log line). Never raises - a failed refresh keeps the previous schema.

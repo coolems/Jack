@@ -2,7 +2,7 @@
 
 Shared between SERVER and CLIENT -- the two copies MUST stay
 byte-identical (same pattern as provider_manager.py; enforced by
-tools/test_tools/test_shared_copies_identical.py).
+tests/test_shared_copies_identical.py).
 
 TLS still provides encryption in transit, but trust is decided by an EXACT SHA-256
 fingerprint of the peer certificate instead of a CA chain. This is the right tool for a
@@ -102,7 +102,7 @@ class _PinnedSSLObject:
         if fp != self._pin:
             raise ssl_mod.SSLError(
                 f"Certificate pin mismatch: got {fp[:24]}..., expected {self._pin[:24]}... "
-                "(possible MITM or the peer certificate changed - update WEB_RELAY_CERT_PIN_FINGERPRINT)"
+                "(possible MITM or the peer certificate changed - update the relay cert pin)"
             )
         self._pin_checked = True
 
@@ -153,7 +153,7 @@ class PinnedSSLContext(ssl_mod.SSLContext):
         if fp is not None and fp != self._pin:
             raise ssl_mod.SSLError(
                 f"Certificate pin mismatch: got {fp[:24]}..., expected {self._pin[:24]}... "
-                "(possible MITM or the peer certificate changed - update WEB_RELAY_CERT_PIN_FINGERPRINT)"
+                "(possible MITM or the peer certificate changed - update the relay cert pin)"
             )
         return s
 

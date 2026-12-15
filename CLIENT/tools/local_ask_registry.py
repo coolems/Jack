@@ -28,7 +28,7 @@ TOOL_HANDLERS: Dict[str, Any] = {
 
 
 def is_local_tool(name: str) -> bool:
-    """True when *name* is handled HERE instead of by the SERVER-delivered registry."""
+    """True when *name* is handled HERE instead of by the builtin tool registry."""
     return name in TOOL_HANDLERS
 
 

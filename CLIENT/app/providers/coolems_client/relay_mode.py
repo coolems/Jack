@@ -10,8 +10,9 @@ import json
 import logging
 from typing import List, Dict, Any, Tuple, Optional
 
-from client_config import MODEL_SWITCH_PHASE1_TIMEOUT, PROTOCOL_VERSION
-from . import _check_protocol, apply_auth_info
+from client_config import MODEL_SWITCH_PHASE1_TIMEOUT
+from client_config.client_version import auth_frame
+from . import apply_auth_info
 from .errors import ServerUnreachableError, StreamStalledError
 from .stream_core import UserCancelled, stream_chat_request
 
@@ -42,15 +43,13 @@ async def chat_stream_websocket(
             provider, max_size=provider.max_msg_size,
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
 
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 raise ConnectionError(f"Web relay auth failed: {auth_response}")
 
             # Protocol check + auth info (single mutation point, 2026-08-20)
-            _check_protocol(auth_response, "relay WS chat")
             apply_auth_info(auth_response, "relay WS chat")
 
             return await stream_chat_request(
@@ -87,14 +86,12 @@ async def health_check_websocket(provider, force: bool = False):
             provider, max_size=provider.max_msg_size,
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 return (False, f"Auth failed: {auth_response}", [])
 
             # Protocol check + auth info (single mutation point, 2026-08-20)
-            _check_protocol(auth_response, "relay health")
             apply_auth_info(auth_response, "relay health")
 
             await ws.send(json.dumps({"type": "health_check"}))
@@ -122,12 +119,10 @@ async def get_models_websocket(provider):
             provider, max_size=provider.max_msg_size,
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 return []
-            _check_protocol(auth_response, "relay models")
 
             await ws.send(json.dumps({"type": "models_request"}))
             msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
@@ -156,12 +151,10 @@ async def get_current_model_websocket(provider, force: bool = False):
             provider, max_size=provider.max_msg_size,
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 return None
-            _check_protocol(auth_response, "relay current_model")
 
             frame = {"type": "current_model"}
             if force:
@@ -198,13 +191,11 @@ async def switch_model_websocket(provider, model_filename: str):
                 provider, max_size=provider.max_msg_size,
                 ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
             ) as ws:
-                await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                        "protocol_version": PROTOCOL_VERSION}))
+                await ws.send(json.dumps(auth_frame(api_key)))
 
                 auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
                 if auth_response.get("type") != "auth_ok":
                     return False, f"Auth failed: {auth_response}"
-                _check_protocol(auth_response, "relay switch")
 
                 await ws.send(json.dumps({"type": "model_switch", "model": model_filename}))
 

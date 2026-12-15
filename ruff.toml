@@ -13,14 +13,14 @@
 #
 # DO NOT run `ruff format` on this repo yet: a dry run showed 304 files would be
 # rewritten (~1 MB diff), including the SERVER/CLIENT byte-identity pairs that
-# tools/test_tools/test_shared_copies_identical.py pins. Formatting here is
+# tests/test_shared_copies_identical.py pins. Formatting here is
 # manual and intentional.
 
 line-length = 120
 target-version = "py312"
 
-# Lint everything we own, gitignore or not - the suite in tools/test_tools/ ships in git
-# and is checked like the rest of the tree. Heavy/generated trees are listed below.
+# Lint everything we own, gitignore or not - the test suite (tests/, incl. tests/tool_tests/)
+# ships in git and is checked like the rest of the tree. Heavy/generated trees are listed below.
 respect-gitignore = false
 # force-exclude: the excludes below also apply when a path is passed explicitly
 # (`ruff check <excluded path>`), so an excluded tree cannot be linted - and therefore
@@ -59,5 +59,5 @@ select = [
 # Tool sources exec'd in the CLIENT sandbox with symbols injected by the loader
 # (TOOL_MANIFEST, IMAGE_SUBPROCESS_TIMEOUT, CHROME_CDP_PORT...). They carry
 # inline `# noqa: F821`; these ignores cover the same names repo-wide.
-"tools/generate_tool/generate_image.py" = ["F821"]
-"tools/web_interact/__init__.py" = ["F821"]
+"CLIENT/tools/builtin/generate_tool/generate_image.py" = ["F821"]
+"CLIENT/tools/builtin/web_interact/__init__.py" = ["F821"]

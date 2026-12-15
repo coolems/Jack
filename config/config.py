@@ -68,18 +68,16 @@ COOLEMS_SERVER_HOST: str = "0.0.0.0"                    # Host for coolems_serve
 # --- Web Relay / Direct WS Connection Constants (shared with CLIENT + relay) ---
 # NOTE: the WEB_RELAY_* / WS_HANDSHAKE_TIMEOUT values below must stay in sync with
 # web_server_relay/index.php (single-file pure-PHP relay — standalone deploy).
-# PROTOCOL VERSION (2026-08-20): version of the COOLEMS WebSocket JSON protocol.
-# Carried in every auth frame ("protocol_version") and echoed back in auth_ok.
-# Both ends MUST agree; a mismatch is rejected with an actionable error instead of
-# silent misbehavior. Bump when adding/removing message types or changing field semantics.
-# (2026-09-08) v3: additive optional frame types queue_status / queue_start (SERVER -> CLIENT,
-# multi-chat request queue). Old clients simply ignore unknown frame types; both ends must
-# still agree on the version number itself (parity enforced by the WS handshake - ws_auth.py closes
-# the socket on a mismatch, CLIENT raises ConnectionError; tripwire:
-# tools/test_tools/test_shared_copies_identical.py).
-# (2026-09-23) v4: relays forward each client's API key + email in 'client_connected' so the BRAIN
-# authenticates every relayed client against its OWN config/.api_keys.json (same logic as direct
-# mode - a client never sends a role). auth_ok frames echo protocol_version on all paths.
+# PROTOCOL VERSION (2026-08-20): version of the SERVER <-> WEB RELAY WebSocket handshake.
+# Carried in the brain's auth frame to the relay ("protocol_version") and echoed back in
+# the relay's auth_ok. Both ends MUST agree; a mismatch is rejected with an actionable
+# error instead of silent misbehavior. Bump when adding/removing message types or
+# changing field semantics of that link.
+# (2026-09-08) v3: additive optional frame types queue_status / queue_start.
+# (2026-09-23) v4: relays forward each client's API key + email in 'client_connected' so
+# the BRAIN authenticates every relayed client against its OWN config/.api_keys.json.
+# NOTE: the CLIENT <-> SERVER link carries NO protocol_version. The CLIENT version is the
+# SERVER-computed hash of its CLIENT folder (app/client_dist/version.py).
 PROTOCOL_VERSION: int = 5
 
 USE_WEB_SERVER: Optional[str] = None        # Web relay address "host:port" (None = direct WS mode on LAN)

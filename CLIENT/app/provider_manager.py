@@ -1,13 +1,11 @@
 """Global provider manager singleton.
 Allows any module (including standalone tool functions) to access the active provider.
 
-This file is a process-local startup singleton, so it
-exists on BOTH sides by design -- CLIENT needs it at boot time BEFORE any WebSocket
-connection exists (chicken-and-egg: init imports it before tools can be fetched).
-In addition the SERVER delivers its copy to each client via shared_sources under
-the key 'app.provider_manager', so delivered TOOL code that does
-'from app.provider_manager import ProviderManager' resolves to the server-served
-source. The two copies must stay byte-identical (it is a stateless holder).
+A process-local startup singleton. On the CLIENT it is a real local module, imported
+at boot before any WebSocket connection exists; builtin tool code doing
+'from app.provider_manager import ProviderManager' resolves to this same module.
+The SERVER keeps an identical copy (byte-identical, stateless holder) so server-side
+code that imports it keeps working.
 """
 
 from typing import List, Optional

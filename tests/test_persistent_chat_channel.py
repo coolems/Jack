@@ -120,7 +120,6 @@ class _ClientCase(unittest.TestCase):
         self.sc = stream_core
         self.provider = _Provider()
         self._orig_open = chat_channel.open_with_failover
-        self._orig_check = chat_channel._check_protocol
         self._orig_apply = chat_channel.apply_auth_info
 
         async def fake_open(candidates, **kwargs):
@@ -128,12 +127,10 @@ class _ClientCase(unittest.TestCase):
             return self.provider.ws, "wss://x"
 
         chat_channel.open_with_failover = fake_open
-        chat_channel._check_protocol = lambda *a, **k: None
         chat_channel.apply_auth_info = lambda *a, **k: None
 
     def tearDown(self):
         self.cc.open_with_failover = self._orig_open
-        self.cc._check_protocol = self._orig_check
         self.cc.apply_auth_info = self._orig_apply
         self.cc._channels.clear()
         self._scope.__exit__(None, None, None)

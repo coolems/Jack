@@ -23,9 +23,9 @@ from client_config import (
     WEB_RELAY_HEARTBEAT_INTERVAL,
     WEB_RELAY_HEARTBEAT_TIMEOUT,
     WS_HANDSHAKE_TIMEOUT,
-    WEB_RELAY_VERIFY_SSL_CERTS,
-    # (2026-09-01 S3) optional certificate pin for the relay link
-    WEB_RELAY_CERT_PIN_FINGERPRINT,
+    # Relay TLS knobs live in the preserved settings.json (read live on every connect):
+    get_relay_verify_ssl_certs,
+    get_relay_cert_pin_fingerprint,
     COOLEMS_DIRECT_VERIFY_SSL_CERTS,
     COOLEMS_SERVER_CERT_PATH,
     COOLEMS_DIRECT_WS_PORT,
@@ -33,10 +33,8 @@ from client_config import (
     MODEL_SWITCH_CLIENT_BUDGET_SEC,
 )
 
-# (2026-08-20 dedup) BaseProvider/TokenStats are NO LONGER local disk copies -- they are
-# delivered from SERVER with tools_response and installed in sys.modules by the loader.
-# The relative imports below resolve through app.providers.__getattr__ (PEP 562 lazy shell),
-# so this module can be imported at boot BEFORE delivery; real use happens post-init only.
+# BaseProvider/TokenStats are the CLIENT's own app.providers modules, imported before the
+# provider is constructed (the package exports them directly).
 from ... import BaseProvider
 from ... import TokenStats
 
@@ -190,9 +188,10 @@ class CoolemsClientProvider(BaseProvider):
         """SSL context for RELAY mode - fail-closed.
 
         The relay is internet-facing, so the client->relay link must be trusted: either full CA
-        verification (WEB_RELAY_VERIFY_SSL_CERTS) or a usable cert pin
-        (WEB_RELAY_CERT_PIN_FINGERPRINT). There is no CERT_NONE fallback. Returns the context, or
-        None when TLS cannot be trusted - callers must then refuse to connect (see _relay_connect()).
+        verification (settings.json 'relay_verify_ssl_certs') or a usable cert pin
+        (settings.json 'relay_cert_pin_fingerprint'). There is no CERT_NONE fallback. Returns the
+        context, or None when TLS cannot be trusted - callers must then refuse to connect (see
+        _relay_connect()).
         """
         if not self._use_ssl:
 
@@ -200,7 +199,7 @@ class CoolemsClientProvider(BaseProvider):
 
         from ..ssl_helper import _build_relay_ssl_context
 
-        ctx = _build_relay_ssl_context(WEB_RELAY_VERIFY_SSL_CERTS, WEB_RELAY_CERT_PIN_FINGERPRINT)
+        ctx = _build_relay_ssl_context(get_relay_verify_ssl_certs(), get_relay_cert_pin_fingerprint())
 
         if ctx is not None:
 
@@ -209,8 +208,8 @@ class CoolemsClientProvider(BaseProvider):
         else:
 
             logger.error(
-                "[TLS] Relay mode REFUSED - no trusted TLS configured. Set WEB_RELAY_VERIFY_SSL_CERTS=True "
-                "(public CA, e.g. Let's Encrypt) or WEB_RELAY_CERT_PIN_FINGERPRINT in CLIENT config."
+                "[TLS] Relay mode REFUSED - no trusted TLS configured. Set relay_verify_ssl_certs=true "
+                "(public CA, e.g. Let's Encrypt) or relay_cert_pin_fingerprint in settings.json."
             )
 
         return ctx
@@ -274,8 +273,8 @@ class CoolemsClientProvider(BaseProvider):
             # raise with the actionable message instead of connecting without TLS.
             if ssl_ctx is None:
                 raise ConnectionError(
-                    "Web relay connection refused - no trusted TLS configured. Set WEB_RELAY_VERIFY_SSL_CERTS=True "
-                    "(public CA, e.g. a public certificate authority) or WEB_RELAY_CERT_PIN_FINGERPRINT in CLIENT config."
+                    "Web relay connection refused - no trusted TLS configured. Set relay_verify_ssl_certs=true "
+                    "(public CA, e.g. a public certificate authority) or relay_cert_pin_fingerprint in settings.json."
                 )
             return [(ws_url, ssl_ctx)]
 

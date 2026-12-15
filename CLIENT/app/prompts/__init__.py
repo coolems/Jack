@@ -1,10 +1,10 @@
-"""System prompt on the CLIENT - delivered text, memory only.
+"""System prompt on the CLIENT - composed locally from the local DNA + prompt contract.
 
-The SERVER composes the prompt strings (identity + tool contract + plan-log rules)
-and ships them in tools_response: 'system_prompt' for tool turns, 'chat_prompt'
-for plain chat. This module only stores those strings for the request path; the
-CLIENT supplies workspace context per tool turn and never writes prompts to disk.
-Empty until delivery completes.
+The prompt text (identity + tool contract + plan-log rules) is CLIENT-owned code:
+``generic_tool_prompt.py`` / ``planning_prompt.py`` / ``builder.py`` sit next to this
+file and the identity comes from ``app.dna``. ``get_system_prompt()`` builds the tool-turn
+prompt, ``get_chat_prompt()`` the plain-chat prompt (identity only); both are built once
+and cached. The CLIENT supplies workspace context per tool turn.
 
 with_response_language_tag(prompt) appends the response-language rule: the model opens
 every final answer with [LANG:xx] (the ISO 639-1 code of the language it wrote the
@@ -14,6 +14,11 @@ frame - the signal that the final answer started streaming and which voice speak
 
 import logging
 import re
+
+from .builder import build_chat_prompt, build_system_prompt, get_agent_system_prompt
+from .generic_tool_prompt import GENERIC_TOOL_PROMPT
+from .get_time_awareness_instruction import get_time_awareness_instruction
+from .planning_prompt import PLANNING_PROMPT
 
 logger = logging.getLogger("COOLEMS.Prompts")
 
@@ -47,29 +52,30 @@ SHOW_IMAGES_RULE = (
 )
 
 
-def set_system_prompt_from_server(system_prompt: str, chat_prompt: str = "") -> None:
-    """Store the SERVER-delivered prompts in memory."""
-    global _SYSTEM_PROMPT, _CHAT_PROMPT
-    if system_prompt and system_prompt != _SYSTEM_PROMPT:
-        _SYSTEM_PROMPT = system_prompt
-        logger.info("System prompt from SERVER stored (%d chars)", len(system_prompt))
-    if chat_prompt and chat_prompt != _CHAT_PROMPT:
-        _CHAT_PROMPT = chat_prompt
-        logger.info("Chat prompt from SERVER stored (%d chars)", len(chat_prompt))
+def _dna_identity_text() -> str:
+    """Local DNA identity text (no working_root line - added per turn)."""
+    from app.dna import get_agent
+    return get_agent().get_identity(include_working_root=False)
 
 
 def get_system_prompt() -> str:
-    """Prompt for tool turns ('' before delivery)."""
+    """Prompt for tool turns (identity + tool contract + plan-log rules), built once."""
+    global _SYSTEM_PROMPT
+    if not _SYSTEM_PROMPT:
+        _SYSTEM_PROMPT = build_system_prompt(_dna_identity_text())
     return _SYSTEM_PROMPT
 
 
 def get_chat_prompt() -> str:
-    """Prompt for plain chat turns ('' before delivery)."""
+    """Prompt for plain chat turns (identity only), built once."""
+    global _CHAT_PROMPT
+    if not _CHAT_PROMPT:
+        _CHAT_PROMPT = build_chat_prompt(_dna_identity_text())
     return _CHAT_PROMPT
 
 
 def with_workspace_working_root(prompt: str, working_root: str) -> str:
-    """Add the same turn-local root that the tools will use, including with older servers."""
+    """Add the same turn-local root that the tools will use."""
     prompt = re.sub(r"^Your working_root \(default file operations folder\) is:[^\n]*\n?", "", prompt, flags=re.MULTILINE)
     prompt = re.sub(
         r"^## IMPORTANT - YOUR ROOT FOLDER\r?\n- Your root folder is dynamically set in your identity[^\n]*"
@@ -111,7 +117,9 @@ def with_show_images_rule(prompt: str) -> str:
 
 
 __all__ = [
-    "set_system_prompt_from_server", "get_system_prompt", "get_chat_prompt",
+    "build_system_prompt", "build_chat_prompt", "get_agent_system_prompt",
+    "get_time_awareness_instruction", "GENERIC_TOOL_PROMPT", "PLANNING_PROMPT",
+    "get_system_prompt", "get_chat_prompt",
     "with_workspace_working_root", "with_response_language_tag", "RESPONSE_LANG_RULE",
     "with_show_images_rule", "SHOW_IMAGES_RULE",
 ]

@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from .middleware import _safe_relative_path, _get_working_root_dir, logger
 
-from app.keys import is_subprocess_allowed  # SERVER-delivered subprocess limitation gate (2026-10-01)
+from app.keys import is_subprocess_allowed  # subprocess permission gate driven by the SERVER policy
 
 
 def register_special_endpoints(router: APIRouter):

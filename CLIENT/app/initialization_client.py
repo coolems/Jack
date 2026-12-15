@@ -3,11 +3,12 @@
 CLIENT supports only the 'coolems_client' provider (WebSocket to SERVER); direct LLM
 access is BLOCKED - every request goes through the SERVER relay.
 
-BOOT ORDER: CoolemsClientProvider subclasses BaseProvider at class-definition time, so
-the delivered framework modules must be in sys.modules before get_provider runs -
-bootstrap_framework(), then RemoteToolOrchestrator.install_from_response(), then
-get_provider(). While the SERVER is still booting the fetch waits (BOOTSTRAP_MAX_WAIT_SEC)
-and a failure after that budget is fatal: there is no local fallback copy.
+BOOT ORDER: bootstrap_framework() fetches the SERVER's tool policy (allowed_tools,
+role, blocked-libs) over a raw WebSocket, RemoteToolOrchestrator.install_from_response()
+builds the local tool catalog from CLIENT/tools/builtin filtered to that policy, then
+get_provider() builds the provider and the agent reads CLIENT/app/dna. While the SERVER
+is still booting the fetch waits (BOOTSTRAP_MAX_WAIT_SEC); a failure after that budget
+is fatal. All code (tools, prompts, DNA, provider contract) is local to the CLIENT.
 """
 
 import logging
@@ -22,12 +23,12 @@ logger = logging.getLogger("COOLEMS.Initialization")
 
 
 async def _fetch_and_install_from_server() -> tuple:
-    """Step 1+2 of boot: fetch tools_response from SERVER and install everything.
+    """Step 1+2 of boot: fetch the tool POLICY from the SERVER and build the local catalog.
 
-    Returns (tools_response, tool_orchestrator). bootstrap_framework() waits for a still-booting
-    SERVER (time budget: BOOTSTRAP_MAX_WAIT_SEC in client_config/config.py); it raises RuntimeError with
-    an actionable message only after the wait budget is exhausted - the CLIENT cannot start without
-    tools + DNA + framework modules delivered by the SERVER.
+    Returns (policy response, tool_orchestrator). bootstrap_framework() waits for a
+    still-booting SERVER (time budget: BOOTSTRAP_MAX_WAIT_SEC in client_config/config.py)
+    and returns the tools_response policy payload. An explicit ``allowed_tools`` list is
+    required; an empty list is valid (chat-only profile, zero tools).
     """
     from app.providers.bootstrap import bootstrap_framework
     from tools.remote_tools import RemoteToolOrchestrator
@@ -36,39 +37,35 @@ async def _fetch_and_install_from_server() -> tuple:
     response = await bootstrap_framework()
     if not isinstance(response, dict):
         raise RuntimeError(
-            "CLIENT cannot start - SERVER did not deliver the framework/tools payload. "
+            "CLIENT cannot start - the SERVER did not answer the tool policy request. "
             "Start the COOLEMS SERVER first (code.py in the server root folder) and make sure "
             "its address/port match CLIENT config settings.json, then restart the CLIENT."
+        )
+    if response.get("error"):
+        raise RuntimeError(
+            f"CLIENT cannot start - SERVER refused the tool policy: {response['error']}. "
+            f"Fix config/profiles.json on the SERVER (explicit allowed_tools list), then restart the CLIENT."
         )
 
     # 2) Single install path — identical to every other init (lazy re-init, reconnects).
     # provider=None on purpose: the orchestrator's ToolFetcher is only needed for
-# LATER tool_code_requests; step 4 wires the real provider in. NOTE: no working_root
-# injection needed here - tools resolve it per turn from the conversation's DB row (2026-10-09).
+    # LATER policy re-fetches; step 4 wires the real provider in. NOTE: no working_root
+    # injection needed here - tools resolve it per turn from the conversation's DB row.
     orchestrator = RemoteToolOrchestrator(provider=None)
+    allowed = response.get("allowed_tools")
+    if not isinstance(allowed, list):
+        raise RuntimeError(
+            "CLIENT cannot start - the SERVER tool policy carries no explicit allowed_tools list."
+        )
     count = orchestrator.install_from_response(response)
-    if count <= 0:
+    if count == 0 and allowed:
         target = _target_display()
         raise RuntimeError(
-            f"SERVER at {target} did not respond with tool definitions (received 0). "
-            f"The CLIENT cannot start without tools + Agent DNA delivered by the SERVER. "
-            f"Check that the COOLEMS SERVER is running and reachable, then restart the CLIENT."
+            f"SERVER at {target} allowed {len(allowed)} tool name(s) but none matches a local "
+            f"builtin tool in CLIENT/tools/builtin. Check that the client code is up to date."
         )
 
-    # Fail-closed dedup guard: get_provider() below imports client_provider which executes
-    # `class CoolemsClientProvider(BaseProvider)`. If framework_sources were missing from a
-    # stale/legacy SERVER response, BaseProvider would still be the pre-delivery placeholder
-    # and subclassing it must NOT silently produce a broken provider — fail loudly here.
-    import sys as _sys
-    base_mod = _sys.modules.get("app.providers.base")
-    if base_mod is None or not hasattr(base_mod, "BaseProvider"):
-        raise RuntimeError(
-            "SERVER response did not include framework_sources (app.providers.base). "
-            "The running SERVER build predates the 2026-08-20 dedup change — restart the "
-            "COOLEMS SERVER with a recent codebase, then restart the CLIENT."
-        )
-
-    logger.info(f"Remote tools initialized: {count} tools available from SERVER")
+    logger.info(f"Remote tools initialized: {count} tool(s) allowed by the SERVER policy")
     return response, orchestrator
 
 
@@ -95,7 +92,7 @@ async def init_provider_and_app(provider_name: str, api_url: str):
 
     Raises:
         ValueError if any non-coolems_client provider is requested.
-        RuntimeError when the SERVER cannot deliver tools/DNA/framework modules.
+        RuntimeError when the SERVER cannot deliver the tool policy, or refuses it.
     """
     # ENFORCE: CLIENT can ONLY use coolems_client provider
     if provider_name != "coolems_client":
@@ -106,42 +103,37 @@ async def init_provider_and_app(provider_name: str, api_url: str):
             f"To start a local UI, run code.py in the SERVER root folder."
         )
 
-    # ── STEP 1+2: fetch tools_response and install framework + shared modules FIRST ──
-    # (dedup boot order — see module docstring). This MUST happen before get_provider()
-    # because CoolemsClientProvider subclasses the SERVER-delivered BaseProvider.
+    # ── STEP 1+2: fetch the SERVER tool policy and build the local catalog FIRST ──
+    # (see module docstring). The provider step below then wires the live provider into
+    # the orchestrator for later policy re-fetches.
     try:
         _response, tool_orchestrator = await _fetch_and_install_from_server()
     except ImportError as e:
         raise RuntimeError(
             f"RemoteToolOrchestrator not available ({e}). "
-            f"CLIENT cannot operate without SERVER-provided tools."
+            f"CLIENT cannot operate without its tools layer."
         ) from e
     except Exception as e:
         # Re-raise our own descriptive RuntimeErrors unchanged; wrap anything else.
-        if isinstance(e, RuntimeError) and (
-            "SERVER did not deliver" in str(e) or "framework_sources" in str(e)
-        ):
+        if isinstance(e, RuntimeError) and "CLIENT cannot start" in str(e):
             raise
         logger.error(f"Failed to initialize remote tools at startup ({type(e).__name__}: {e})")
         raise RuntimeError(
-            f"CLIENT cannot start - SERVER did not deliver tools/DNA "
+            f"CLIENT cannot start - SERVER did not deliver the tool policy "
             f"({type(e).__name__}: {e}). "
             f"Start the COOLEMS SERVER first (code.py in the server root folder) and make sure "
             f"its address/port match CLIENT config settings.json, then restart the CLIENT."
         ) from e
 
-    # ── STEP 3: NOW BaseProvider is delivered — build the real provider ──
+    # ── STEP 3: build the real provider ──
     provider = get_provider(provider_name, api_url, PROVIDER_DEFAULT_TIMEOUT)
     ProviderManager.set_provider(provider)
 
-    # (2026-08-26 singleton fix, defensive double-set): the module-level import at the top
-    # of this file bound whichever app.provider_manager class existed BEFORE delivery. If a
-    # future loader change ever replaced that module in sys.modules with the SERVER-delivered
-    # copy, set_provider() above would write state into an orphaned class and delivered tool
-    # code (which imports through sys.modules) would see an EMPTY singleton -> "No active
-    # provider configured". Registering the provider on whatever class is CURRENTLY in
-    # sys.modules makes both copies agree no matter which one wins. No-op when the loader's
-    # keep-existing-local rule already holds (the normal case).
+    # (2026-08-26 singleton fix, defensive double-set): keeps the ProviderManager class
+    # bound at module import and the one registered in sys.modules agreeing even if the
+    # loader ever installs a second copy of app.provider_manager. Tool code imports
+    # through sys.modules; set_provider() above must land on the same class it sees,
+    # otherwise it would read an EMPTY singleton -> "No active provider configured".
     import sys as _sys_pm
     try:
         _pm_mod = _sys_pm.modules.get("app.provider_manager")
@@ -149,7 +141,7 @@ async def init_provider_and_app(provider_name: str, api_url: str):
             _pm_mod.ProviderManager.set_provider(provider)
             logger.info("[INIT] Provider also registered on the sys.modules app.provider_manager class (singleton parity)")
     except Exception as e:
-        logger.warning(f"[INIT] Could not mirror provider into delivered ProviderManager ({type(e).__name__}: {e})")
+        logger.warning(f"[INIT] Could not mirror provider into the sys.modules ProviderManager ({type(e).__name__}: {e})")
 
     # ── STEP 4: wire the provider into the orchestrator (ToolFetcher for later use) ──
     tool_orchestrator.provider = provider
@@ -167,31 +159,27 @@ async def init_provider_and_app(provider_name: str, api_url: str):
         if _pm_mod2 is not None and getattr(_pm_mod2, "ProviderManager", None) is not ProviderManager:
             _pm_mod2.ProviderManager.set_ocr_models([config.MODEL_NAME])
     except Exception as e:
-        logger.warning(f"[INIT] Could not mirror OCR models into delivered ProviderManager ({type(e).__name__}: {e})")
+        logger.warning(f"[INIT] Could not mirror OCR models into the sys.modules ProviderManager ({type(e).__name__}: {e})")
 
-    # ── STEP 5: agent — DNA modules were installed from the SAME response in step 2 ──
+    # ── STEP 5: agent — DNA modules are the CLIENT's own app.dna package ──
     import types as _types
     from app.dna import get_agent
     if isinstance(get_agent, _types.ModuleType):
-        # Defensive: 'from app.dna import get_agent' can bind the delivered SUBMODULE
-        # (app.dna.get_agent) when the package shell was shadowed in sys.modules.
-        # Unwrap to the actual function -- still SERVER-delivered code, no fallback data.
-        logger.warning("[INIT] app.dna.get_agent resolved to a module - unwrapping delivered submodule")
+        # Defensive: 'from app.dna import get_agent' can bind the SUBMODULE (app.dna.get_agent)
+        # when the package attribute was shadowed in sys.modules. Unwrap to the function.
+        logger.warning("[INIT] app.dna.get_agent resolved to a module - unwrapping submodule")
         get_agent = getattr(get_agent, "get_agent", None)
     if not callable(get_agent):
         raise RuntimeError(
-            "app.dna.get_agent is unavailable after SERVER delivery - cannot initialize agent. "
-            "Check the [INIT] logs above for shared module install errors."
+            "app.dna.get_agent is unavailable - cannot initialize the agent. "
+            "Check that CLIENT/app/dna is intact."
         )
     try:
         agent = get_agent()
     except Exception as e:
-        # FIX (2026-08-19): name the real cause if DNA modules were never delivered.
         raise RuntimeError(
             f"Agent initialization failed ({type(e).__name__}: {e}). "
-            f"The SERVER must deliver app.dna.* modules with its tools_response before the CLIENT can start. "
-            f"Verify the running SERVER is a recent build (delivers shared_sources incl. app.dna.*) and that "
-            f"the bootstrap step in this log succeeded."
+            f"The agent reads CLIENT/app/dna/identity.json - check that file and the [INIT] logs above."
         ) from e
 
     # Log provider capabilities

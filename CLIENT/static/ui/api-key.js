@@ -414,65 +414,60 @@ async function loadServerAddressFromApi() {
     }
 }
 
-// ===== CONNECTION MODE MANAGEMENT (2026-09-23) =====
+// ===== RELAY SETTINGS (use_relay toggle + relay host/port/TLS) =====
 
 /**
- * Fill the Connection Mode UI from a /api/settings response.
- * Defaults when fields are absent: direct mode, empty relay host/port.
+ * Fill the Relay UI from a /api/settings response.
+ * Defaults when fields are absent: relay off, empty host/port, no TLS trust.
  */
 function applyConnectionModeUI(data) {
-    // (2026-09-23) WEB_RELAY_UI_ENABLED=False on the CLIENT hides the whole Connection
-    // Mode group - the relay option must not be visible at all. Direct mode stays fully
-    // functional via the Server Address field, which we make sure remains shown.
-    if (data.web_relay_ui_enabled === false) {
-        const cmGroup = document.getElementById('connectionModeGroup');
-        if (cmGroup) cmGroup.style.display = 'none';
-        const srvGroup = document.getElementById('serverAddressGroup');
-        if (srvGroup) srvGroup.style.display = 'block';
-    }
-    const radioDirect = document.getElementById('connModeDirect');
-    const radioRelay = document.getElementById('connModeRelay');
-    if (!radioDirect || !radioRelay) return;
+    const toggle = document.getElementById('useRelayToggle');
+    if (!toggle) return;
 
-    const mode = (data.connection_mode === 'web_relay') ? 'web_relay' : 'direct';
-    radioDirect.checked = (mode === 'direct');
-    radioRelay.checked = (mode === 'web_relay');
+    const useRelay = data.use_relay === true;
+    toggle.checked = useRelay;
 
     const hostInput = document.getElementById('relayHostInput');
     const portInput = document.getElementById('relayPortInput');
+    const verifyBox = document.getElementById('relayVerifySslCheckbox');
+    const pinInput = document.getElementById('relayCertPinInput');
     if (hostInput) hostInput.value = data.relay_host || '';
     if (portInput) portInput.value = (data.relay_port === 0 || data.relay_port === '') ? '' : String(data.relay_port);
+    if (verifyBox) verifyBox.checked = data.relay_verify_ssl_certs === true;
+    if (pinInput) pinInput.value = data.relay_cert_pin_fingerprint || '';
 
-    toggleRelayFields(mode === 'web_relay');
+    toggleRelayFields(useRelay);
 }
 
 function toggleRelayFields(show) {
     const group = document.getElementById('relayFieldsGroup');
     if (group) group.style.display = show ? 'block' : 'none';
-    // In relay mode the home-SERVER address is irrelevant - hide it so users only
-    // ever see the one field that matters: the web relay address.
+    // With the relay enabled the home-SERVER address is irrelevant - hide it so users only
+    // ever see the one field that matters: the relay address.
     const serverGroup = document.getElementById('serverAddressGroup');
     if (serverGroup) serverGroup.style.display = show ? 'none' : 'block';
 }
 
 /**
- * Save the Connection Mode selection (+ relay host/port when in web_relay mode).
- * Called on radio change and on host/port blur. The backend validates:
- *   - connection_mode must be 'direct' | 'web_relay'
- *   - web_relay requires a non-empty relay_host
+ * Save the Relay toggle (+ host/port/TLS when enabled). Called on change of any relay field.
+ * The backend validates:
+ *   - use_relay must be true | false
+ *   - use_relay=true requires a non-empty relay_host
  *   - relay_port (when given) must be 1-65535
+ *   - relay_cert_pin_fingerprint must be 'sha256/<base64>' or a .pem/.crt path
  */
 async function saveConnectionMode() {
-    const radioDirect = document.getElementById('connModeDirect');
-    const radioRelay = document.getElementById('connModeRelay');
+    const toggle = document.getElementById('useRelayToggle');
     const statusEl = document.getElementById('connectionModeStatus');
-    if (!radioDirect || !radioRelay) return;
+    if (!toggle) return;
 
-    const mode = (radioRelay.checked) ? 'web_relay' : 'direct';
-    toggleRelayFields(mode === 'web_relay');
+    const useRelay = toggle.checked === true;
+    toggleRelayFields(useRelay);
 
     const hostInput = document.getElementById('relayHostInput');
     const portInput = document.getElementById('relayPortInput');
+    const verifyBox = document.getElementById('relayVerifySslCheckbox');
+    const pinInput = document.getElementById('relayCertPinInput');
     const relay_host = hostInput ? hostInput.value.trim() : '';
 
     if (statusEl) {
@@ -480,7 +475,12 @@ async function saveConnectionMode() {
         statusEl.style.color = 'var(--text-secondary)';
     }
 
-    const payload = { connection_mode: mode, relay_host: relay_host };
+    const payload = {
+        use_relay: useRelay,
+        relay_host: relay_host,
+        relay_verify_ssl_certs: !!(verifyBox && verifyBox.checked),
+        relay_cert_pin_fingerprint: pinInput ? pinInput.value.trim() : ''
+    };
     if (portInput) payload.relay_port = portInput.value.trim();
 
     try {
@@ -492,12 +492,12 @@ async function saveConnectionMode() {
 
         if (response.ok) {
             if (statusEl) {
-                statusEl.textContent = mode === 'web_relay'
+                statusEl.textContent = useRelay
                     ? ('\u2713 Saved. Connecting via relay: ' + (relay_host || '(no host saved yet)'))
                     : '\u2713 Saved. Direct LAN mode.';
                 statusEl.style.color = 'var(--success)';
             }
-            showNotification(mode === 'web_relay' ? 'Connection mode: Internet Web Relay' : 'Connection mode: Direct', 'info');
+            showNotification(useRelay ? 'Connection mode: relay' : 'Connection mode: Direct', 'info');
         } else {
             const errData = await response.json().catch(() => ({}));
             if (statusEl) {

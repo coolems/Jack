@@ -67,5 +67,5 @@ from .ssl_pinning import build_pinned_ssl_context  # noqa: E402,F401
 
 
 def _build_pinned_ssl_context(pin):
-    """Build a pinning SSL context from WEB_RELAY_CERT_PIN_FINGERPRINT (or None if unusable)."""
+    """Build a pinning SSL context from settings.json 'relay_cert_pin_fingerprint' (or None if unusable)."""
     return build_pinned_ssl_context(pin)

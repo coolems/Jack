@@ -1,6 +1,6 @@
-"""Source transformation -- rewrites delivered tool source for exec execution.
+"""Source transformation -- rewrites builtin tool source for exec execution.
 
-Delivered tools are written as if they lived in a real 'tools' package on disk
+Builtin tools are written as if they lived in a real 'tools' package on disk
 ('from ..utils import X', 'from .shared_instance import Y', ...). On the CLIENT that
 package exists only in sys.modules (built by shared_modules.py), so each import form is
 rewritten into plain assignments against symbols injected into the exec globals at
@@ -370,13 +370,13 @@ def _step_utils_subpackage_import(source_code: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Step 8 -- SERVER config imports: 'from config import X' -> pass (constants injected)
+# Step 8 -- config imports: 'from config import X' -> pass (constants injected)
 # ---------------------------------------------------------------------------
 
 def _strip_config_imports(source_code: str) -> str:
     """Remove every 'from config ...' line; the constants are injected at compile time.
 
-    The CLIENT sandbox has no SERVER config module -- tools receive their values via
+    The exec namespace has no config module -- tools receive their values via
     config_constants in exec_globals (globals_builder.py). Multi-line parenthesized
     forms are handled first, then single lines; both become an indented 'pass' so a
     stripped import that was the ONLY statement of a try/except body cannot leave an
@@ -424,7 +424,7 @@ def transform_tool_source(source_code: str, tool_name: str = "") -> str:
     """Run *source_code* through every transformation step and return exec-ready code.
 
     Args:
-        source_code: Original Python code string delivered by the SERVER.
+        source_code: Original Python code string from the builtin tools tree.
         tool_name: Name of the tool (kept for logging/traceability; the rewrite rules
             themselves are tool-agnostic).
 

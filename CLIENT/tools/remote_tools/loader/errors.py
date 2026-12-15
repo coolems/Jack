@@ -1,4 +1,4 @@
-"""Loader errors -- exception types raised by the remote-tool loading pipeline."""
+"""Loader errors -- exception types raised by the builtin-tool loading pipeline."""
 
 
 class LoaderError(Exception):
@@ -19,8 +19,4 @@ class ToolCompilationError(RuntimeError):
 
 
 class SourceValidationError(ToolCompilationError):
-    """AST security validation or syntax check rejected the delivered source."""
-
-
-class IntegrityError(ToolCompilationError):
-    """Fail-closed integrity failure: delivered bytes do not match the SERVER hash."""
+    """AST security validation or syntax check rejected the source."""

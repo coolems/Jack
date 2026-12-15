@@ -7,12 +7,7 @@ name distinct from the SERVER's config/.api_keys.json.
 TRANSPORT: the wire protocol is WebSocket TEXT frames carrying JSON objects. There is no
 binary length-prefix framing. See the SERVER's app/providers/coolems/__init__.py for the
 message-type reference (auth, request/content/done, health_check, models_request,
-current_model, model_switch, tools_request, tool_code_request).
-
-PROTOCOL VERSIONING: every auth frame carries "protocol_version" (client_config.PROTOCOL_VERSION)
-and the client verifies the value echoed in auth_ok via _check_protocol(). A missing echo
-means a server that predates versioning - tolerated with a loud warning; an explicit
-mismatch raises ConnectionError.
+current_model, model_switch, tools_request).
 
 AUTH INFO: apply_auth_info() is the ONE place where auth_ok data mutates client config
 globals (context_window -> CONTEXT_WINDOW_TOKENS). Every auth path (direct, relay, control
@@ -23,42 +18,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from client_config import PROTOCOL_VERSION as _CLIENT_PROTOCOL_VERSION
-
 logger = logging.getLogger("COOLEMS.CoolemsProtocol")
-
-
-# ─── Protocol version check (shared by all auth paths) ──
-
-def _check_protocol(auth_response: dict, context: str = "") -> None:
-    """Verify the protocol_version echoed in auth_ok matches ours.
-
-    Called after every successful handshake (direct/relay/control channel):
-      - echo == our version -> OK (silent)
-      - echo missing        -> server predates versioning: loud warning, tolerated
-      - explicit mismatch   -> ConnectionError with an actionable message
-    """
-    if not isinstance(auth_response, dict):
-        return
-    echoed = auth_response.get("protocol_version")
-    where = f" ({context})" if context else ""
-    if echoed is None:
-        logger.warning(
-            f"[CLIENT] SERVER{where} did not echo protocol_version (legacy v1 server). "
-            f"Client runs PROTOCOL_VERSION={_CLIENT_PROTOCOL_VERSION}. Upgrade the SERVER."
-        )
-        return
-    try:
-        echoed = int(echoed)
-    except (TypeError, ValueError):
-        logger.warning(f"[CLIENT] SERVER{where} sent invalid protocol_version={echoed!r}")
-        return
-    if echoed != _CLIENT_PROTOCOL_VERSION:
-        raise ConnectionError(
-            f"Protocol version mismatch{where}: CLIENT speaks v{_CLIENT_PROTOCOL_VERSION}, "
-            f"SERVER speaks v{echoed}. Update the {'SERVER' if echoed < _CLIENT_PROTOCOL_VERSION else 'CLIENT'} "
-            f"so both ends agree."
-        )
 
 
 def apply_auth_info(auth_response: dict, context: str = "") -> None:
@@ -91,8 +51,8 @@ def apply_auth_info(auth_response: dict, context: str = "") -> None:
         if isinstance(role, str) and role.strip():
             _previous_role = getattr(_keys_mod, "_server_role", None)
             _keys_mod._server_role = role.strip()
-            # A role change re-scopes the tool schema the SERVER delivers (allowed_tools
-            # comes from the profile), so the warm CLIENT tool cache must be dropped -
+            # A role change re-scopes the allowed tools (allowed_tools comes from the
+            # profile), so the warm CLIENT tool cache must be dropped -
             # otherwise the previous role's tools stay in the schema until a restart.
             if _previous_role and _previous_role != _keys_mod._server_role:
                 try:
@@ -120,6 +80,16 @@ def apply_auth_info(auth_response: dict, context: str = "") -> None:
             _lic.update_from_frame(auth_response["license"])
     except Exception:  # pragma: no cover - display-only; never break the auth path
         pass
+
+    # CLIENT version verdict (client_update_required + the SERVER's client_hash). Direct
+    # auth_ok carries it; a relay auth_ok does not (relay mode asks via client_version_check,
+    # see bootstrap). record_server() ignores frames without those fields.
+    try:
+        from client_config import client_version as _cv
+        if _cv.record_server(auth_response):
+            _cv.notify_ui()
+    except Exception as e:  # pragma: no cover - never break the auth path
+        logger.debug("[CLIENT] Could not record CLIENT version status: %s", e)
 # ─── WebSocket Relay Helpers ──
 
 def _parse_web_relay_address(addr, default_port):

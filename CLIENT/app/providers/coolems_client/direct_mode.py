@@ -11,8 +11,9 @@ import json
 import logging
 from typing import List, Dict, Any, Tuple, Optional
 
-from client_config import MODEL_SWITCH_PHASE1_TIMEOUT, PROTOCOL_VERSION
-from . import _check_protocol, apply_auth_info, connect_with_failover, NoServerReachable
+from client_config import MODEL_SWITCH_PHASE1_TIMEOUT
+from client_config.client_version import auth_frame
+from . import apply_auth_info, connect_with_failover, NoServerReachable
 from .client_provider import is_model_switching
 from .errors import BackendUnavailableError, ServerUnreachableError, StreamStalledError
 from .stream_core import UserCancelled, stream_chat_request
@@ -43,15 +44,13 @@ async def chat_stream_direct_websocket(
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
             api_key = provider._load_api_key()
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
 
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 raise ConnectionError(f"Direct WS auth failed: {auth_response}")
 
             # Protocol check + auth info (single mutation point, 2026-08-20)
-            _check_protocol(auth_response, "direct WS chat")
             apply_auth_info(auth_response, "direct WS chat")
 
             return await stream_chat_request(
@@ -97,14 +96,12 @@ async def health_check_direct_websocket(provider, force: bool = False):
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
             api_key = provider._load_api_key()
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 return (False, f"Auth failed: {auth_response}", [])
 
             # Protocol check + auth info (single mutation point, 2026-08-20)
-            _check_protocol(auth_response, "direct health")
             apply_auth_info(auth_response, "direct health")
 
             await ws.send(json.dumps({"type": "health_check"}))
@@ -139,13 +136,11 @@ async def get_models_direct_websocket(provider):
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
             api_key = provider._load_api_key()
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 logger.error(f"[CLIENT] Auth rejected by SERVER for models request: {auth_response}")
                 return []
-            _check_protocol(auth_response, "direct models")
 
             await ws.send(json.dumps({"type": "models_request"}))
             msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
@@ -180,12 +175,10 @@ async def get_current_model_direct_websocket(provider, force: bool = False):
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
             api_key = provider._load_api_key()
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 return None
-            _check_protocol(auth_response, "direct current_model")
 
             frame = {"type": "current_model"}
             if force:
@@ -219,13 +212,11 @@ async def switch_model_direct_websocket(provider, model_filename: str):
                 ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
             ) as ws:
                 api_key = provider._load_api_key()
-                await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+                await ws.send(json.dumps(auth_frame(api_key)))
 
                 auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
                 if auth_response.get("type") != "auth_ok":
                     return False, f"Auth failed: {auth_response}"
-                _check_protocol(auth_response, "direct switch")
 
                 await ws.send(json.dumps({"type": "model_switch", "model": model_filename}))
 

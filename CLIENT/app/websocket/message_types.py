@@ -9,9 +9,8 @@ import json
 import logging
 from typing import Optional, Any, Dict
 
-# (2026-08-20 dedup) lazy: the real TokenStats is delivered from SERVER with tools_response
-# and installed in sys.modules before any WebSocket traffic exists. This import binds the
-# PEP 562 placeholder pre-delivery; every call site runs post-init against the real class.
+# Lazy: TokenStats is the CLIENT's own app.providers.token_stats module, imported through
+# the PEP 562 package attribute on first use (avoids a circular import at boot).
 from app.providers import TokenStats
 
 logger = logging.getLogger("COOLEMS.WebSocket")

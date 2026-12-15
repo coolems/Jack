@@ -33,12 +33,12 @@ def _load(name, relative_path):
 # ('from .download_db import ...') resolves without importing the real tools package
 # (which pulls in config / Playwright / etc.).
 _pkg = types.ModuleType('web_interact')
-_pkg.__path__ = [str(ROOT / 'tools' / 'web_interact')]
+_pkg.__path__ = [str(ROOT / 'CLIENT' / 'tools' / 'builtin' / 'web_interact')]
 sys.modules['web_interact'] = _pkg
 
-download_db = _load('web_interact.download_db', 'tools/web_interact/download_db.py')
+download_db = _load('web_interact.download_db', 'CLIENT/tools/builtin/web_interact/download_db.py')
 download_jobs_utils = _load(
-    'web_interact.download_jobs_utils', 'tools/web_interact/download_jobs_utils.py')
+    'web_interact.download_jobs_utils', 'CLIENT/tools/builtin/web_interact/download_jobs_utils.py')
 
 
 class DownloadQueueTests(unittest.TestCase):
@@ -325,7 +325,7 @@ class WorkerBeatTests(unittest.TestCase):
         download_db.ensure_schema(conn)
         conn.close()
         self.worker = _load('web_interact.bg_download_worker',
-                            'tools/web_interact/bg_download_worker.py')
+                            'CLIENT/tools/builtin/web_interact/bg_download_worker.py')
         self.addCleanup(self._tmp.cleanup)
 
     def _register(self, pid, beat):

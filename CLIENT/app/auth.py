@@ -61,6 +61,10 @@ SETUP_STATUS_PATH = "/api/setup/boot"
 # There are no write endpoints: licensing is configured in ZZZ_initial_init.bat and the
 # UI badge is display-only.
 LICENSE_STATUS_PATH = "/api/license/status"
+# Read-only CLIENT version verdict (update_required + client_hash/server_hash). Public
+# like the license status: it exposes no credential, only the SERVER's answer cached in
+# client_config.client_version. The UI banner polls it.
+CLIENT_UPDATE_STATUS_PATH = "/api/client/update/status"
 
 
 
@@ -208,6 +212,12 @@ class APIMiddleware:
         # ===== LICENSE STATUS - read-only, no auth required =====
         # The badge is display-only; licensing itself is configured at init time.
         if path == LICENSE_STATUS_PATH and scope.get("method", "GET").upper() == "GET":
+            await self.app(scope, receive, send)
+            return
+
+        # ===== CLIENT VERSION STATUS - read-only, no auth required =====
+        # The UI banner polls it; it is the cached SERVER verdict, nothing else.
+        if path == CLIENT_UPDATE_STATUS_PATH and scope.get("method", "GET").upper() == "GET":
             await self.app(scope, receive, send)
             return
 

@@ -1,8 +1,7 @@
 """Authenticated message loop for one direct WS client (per-frame router).
 
 Routes frames by type: request/stop with owner-scoped stop events and rate limiting,
-health_check/models_request/current_model/model_switch, and the tools/tool-code/OCR
-handlers. Disconnect cleanup stays in ws_entry's finally block.
+health_check/models_request/current_model/model_switch, and the tools/OCR handlers. Disconnect cleanup stays in ws_entry's finally block.
 """
 
 import json
@@ -18,7 +17,6 @@ from .model_switch_handler import _handle_model_switch_direct
 from .ocr_handler import _handle_ocr_request
 from .ocr_files_handler import _handle_ocr_provision_request
 from .tokenize_handler import _handle_tokenize_request
-from .tool_code_handler import _handle_tool_code_request
 from .tools_request_handler import _handle_tools_request
 from .training_handler import (
     _handle_training_request,
@@ -30,13 +28,16 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
     """Message loop for one authenticated direct WS client.
 
     Routes every frame by type (request/stop, health_check, models_request, current_model,
-    model_switch with req_id echo, tools_request, tool_code_request) and handles all
+    model_switch with req_id echo, tools_request) and handles all
     exceptions here; the caller's finally block does disconnect cleanup using *client_convs*
     (mutated in place).
     """
     import websockets
 
     peer = ws.remote_address if hasattr(ws, 'remote_address') else "unknown"
+
+    # CLIENT update stream state for THIS connection (client_update_begin/next frames).
+    update_session = None
 
     try:
         async for raw_msg in ws:
@@ -120,7 +121,6 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                     }))
                     continue
 
-                from ..chat_relay import _filter_tools_by_profile
                 from app.providers.llama.thinking import level_or_bool
                 req = ChatRequest(
                     owner_key=f"{conn_id}|{conv_id}",
@@ -134,8 +134,7 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                     # bool - a level must survive to the provider.
                     enable_thinking=level_or_bool(msg.get("enable_thinking")),
                     conv_id=conv_id,
-                    tools=_filter_tools_by_profile(server_provider, user_info,
-                                                   msg.get("tools") if msg.get("tools") else None),
+                    tools=msg.get("tools") or None,
                     stop_event=server_stop_event,
                     user_info=user_info,
                 )
@@ -292,9 +291,19 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                 logger.info(f"[SERVER<-CLIENT] Tools request via Direct WS from {peer}")
                 await _handle_tools_request(ws, user_info, server_provider)
 
-            elif t == "tool_code_request":
-                logger.info(f"[SERVER<-CLIENT] Tool code request via Direct WS client {peer}: name={msg.get('name', '?')}")
-                await _handle_tool_code_request(ws, msg, user_info, server_provider)
+            elif t == "client_version_check":
+                # CLIENT presents its version stamp; answer with the verdict against OUR hash.
+                from app.client_dist.version import version_response
+                await ws.send(json.dumps(
+                    version_response(msg.get("client_hash"), msg.get("req_id"))
+                ))
+
+            elif t in ("client_update_begin", "client_update_next"):
+                # CLIENT update stream: the frozen updater pulls the SERVER-owned files
+                # one by one over this connection (UpdateSession holds the state).
+                from app.client_dist.update_session import update_frame
+                update_session, frame = update_frame(update_session, msg)
+                await ws.send(json.dumps(frame))
 
             elif t == "ocr_request":
                 # (2026-08-23 revive) LEGACY path: OCR on the SERVER. Kept for older clients

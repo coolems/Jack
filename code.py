@@ -268,6 +268,11 @@ if __name__ == "__main__":
     _created_configs = ensure_server_config_files()
     if _created_configs:
         logger.info("Config bootstrap created missing file(s): " + ", ".join(_created_configs))
+    # 0b. CLIENT version stamp: the SERVER hashes the CLIENT folder it owns at EVERY startup,
+    # writes client_version.txt + client_files.txt there and keeps the final hash in memory.
+    # Clients present their stamp on connect; the SERVER compares and answers update_required.
+    from app.client_dist.version import refresh_client_version
+    refresh_client_version()
     # 1. Parse arguments FIRST (before any provider-dependent initialization)
     _parsed_provider_arg, port_arg = _parse_args()
 

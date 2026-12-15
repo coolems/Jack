@@ -64,21 +64,54 @@ _setup_state: Dict[str, Any] = {"thread": None, "started_at": None, "error": Non
                                 "finished_at": None, "trigger": None}
 
 
+def _client_builtin_dir() -> str:
+    """CLIENT-owned builtin tools folder (the self-unpacking bootstrap lives there)."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(root, "CLIENT", "tools", "builtin")
+
+
+def _tb():
+    """Import the CLIENT-owned tool_bootstrap package (shared self-unpacking machinery).
+
+    The SERVER has no top-level tools/ package: the builtin folder is registered on the
+    'tools' namespace package so the existing 'tools.tool_bootstrap' imports resolve here.
+    """
+    import importlib
+    import sys
+    import types
+
+    builtin = _client_builtin_dir()
+    pkg = sys.modules.get("tools")
+    if pkg is None:
+        pkg = types.ModuleType("tools")
+        pkg.__path__ = [builtin]
+        pkg.__package__ = "tools"
+        sys.modules["tools"] = pkg
+    else:
+        paths = list(getattr(pkg, "__path__", None) or [])
+        if builtin not in paths:
+            pkg.__path__ = paths + [builtin]
+    return importlib.import_module("tools.tool_bootstrap")
+
+
+def _tb_sub(name: str):
+    """One tool_bootstrap submodule (after _tb() registered the namespace path)."""
+    import importlib
+    _tb()
+    return importlib.import_module(f"tools.tool_bootstrap.{name}")
+
+
 # --- paths -------------------------------------------------------------------
 
 def runtime_dir() -> str:
     """This runtime's folder (same resolution rule as every self-unpacking tool)."""
-    from tools.tool_bootstrap.runtime_paths import resolve_runtime_dir
-
-    return resolve_runtime_dir(RUNTIME_NAME)
+    return _tb_sub("runtime_paths").resolve_runtime_dir(RUNTIME_NAME)
 
 
 def runtime_python() -> Optional[str]:
     """The auto-runtime's venv python, or None when it does not (fully) exist."""
-    from tools.tool_bootstrap.runtime_paths import _venv_python
-
     try:
-        py = _venv_python(runtime_dir())
+        py = _tb_sub("runtime_paths")._venv_python(runtime_dir())
     except Exception:
         return None
     return py if os.path.isfile(py) else None
@@ -126,9 +159,7 @@ def probe_missing(python: Optional[str] = None) -> List[str]:
 def _progress_state() -> Dict[str, Any]:
     """Live stage state written by the bootstrap (.setup_progress.json), or {}."""
     try:
-        from tools.tool_bootstrap import SetupProgress
-
-        return SetupProgress(runtime_dir()).load().get("stages") or {}
+        return _tb().SetupProgress(runtime_dir()).load().get("stages") or {}
     except Exception:
         return {}
 
@@ -136,8 +167,7 @@ def _progress_state() -> Dict[str, Any]:
 def _setup_worker(trigger: str) -> None:
     """Background body: run the shared bootstrap, record the outcome in _setup_state."""
     try:
-        from tools.tool_bootstrap import ensure_tool_runtime
-
+        ensure_tool_runtime = _tb().ensure_tool_runtime
         logger.info("[training-runtime] building runtime (trigger=%s) - first run "
                     "downloads several GB, this can take a while", trigger)
         result = ensure_tool_runtime(RUNTIME_MANIFEST, bootstrap_timeout=10800)

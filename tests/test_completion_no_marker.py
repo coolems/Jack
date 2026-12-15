@@ -140,7 +140,7 @@ class MarkerProtocolRemovedTests(unittest.TestCase):
             from app.prompts import RESPONSE_LANG_RULE
             self.assertNotIn("TASK DONE", RESPONSE_LANG_RULE)
             self.assertIn("[LANG:xx]", RESPONSE_LANG_RULE)
-        for rel in ("app/prompts/generic_tool_prompt.py", "app/prompts/planning_prompt.py"):
+        for rel in ("CLIENT/app/prompts/generic_tool_prompt.py", "CLIENT/app/prompts/planning_prompt.py"):
             src = (REPO / rel).read_text(encoding="utf-8")
             self.assertNotIn("TASK DONE", src, rel)
 

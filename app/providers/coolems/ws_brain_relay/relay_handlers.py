@@ -2,7 +2,7 @@
 
 _RelayTargetAdapter tags every outgoing JSON frame with 'target_client' so the shared
 brain socket can route frames to exactly one client; _relay_send() is the one-frame
-helper around it. The model_switch / tools_request / tool_code_request handlers all run
+helper around it. The model_switch / tools_request / tokenize handlers all run
 their authorization against the RELAYED CLIENT's profile - never the brain
 socket's own admin profile.
 """
@@ -130,21 +130,6 @@ async def _handle_relay_tools_request(ws, msg: dict, server_provider):
     from ..ws_client_handler import _handle_tools_request
     # Route the delegated handler's response frame(s) back to THIS client only.
     await _handle_tools_request(_RelayTargetAdapter(ws, client_id), user_info, server_provider)
-
-
-async def _handle_relay_tool_code_request(ws, msg: dict, server_provider):
-    """Answer a relayed tool_code_request using the RELAYED CLIENT's permissions."""
-    client_id = msg.get("_relay_from") or "unknown"
-    user_info = await _resolve_relay_client_user_info(ws, msg, server_provider)
-    if not user_info:
-        await _relay_send(ws, {
-            "type": "tool_code_response",
-            "error": f"Tool code request denied for relayed client {client_id!r} (unresolvable profile).",
-        }, client_id)
-        return
-    from ..ws_client_handler import _handle_tool_code_request
-    # Route the delegated handler's response frame(s) back to THIS client only.
-    await _handle_tool_code_request(_RelayTargetAdapter(ws, client_id), msg, user_info, server_provider)
 
 
 async def _handle_relay_tokenize_request(ws, msg: dict, server_provider):

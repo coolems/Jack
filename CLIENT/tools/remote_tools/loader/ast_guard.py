@@ -1,4 +1,4 @@
-"""AST security guard -- validates delivered tool source BEFORE it is exec'd.
+"""AST security guard -- validates builtin tool source BEFORE it is exec'd.
 
 The visitor walks the parsed tree once and collects every violation into a list
 of human-readable error strings (empty list == safe). It never raises for policy

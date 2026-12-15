@@ -2,9 +2,11 @@
 
 Wire transport: WebSocket TEXT frames, one JSON object per frame - no binary framing.
 
-  auth        -> {type:"auth", api_key, role_type, protocol_version}
-  auth_ok     <- {type:"auth_ok", protocol_version, role, email, allowed_models,
-                  allowed_tools, context_window}
+  auth        -> {type:"auth", api_key, role_type, client_hash}
+  auth_ok     <- {type:"auth_ok", role, email, allowed_models, allowed_tools,
+                  context_window, client_update_required, client_hash}
+  tools_request   -> {type:"tools_request"}        (policy only: allowed_tools, role,
+  tools_response  <- {type:"tools_response", ...}   python_exec_blocked_libs)
   error       <- {type:"error", message}
   request     -> {type:"request", model, messages, temperature, enable_thinking, conv_id, tools}
   content     <- {type:"content", content}

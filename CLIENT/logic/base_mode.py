@@ -80,7 +80,7 @@ class BaseModeConfig:
     # the value as-is on every hop - coercing it with bool() would erase the level.
     enable_thinking: Any = False
     provider: Optional[BaseProvider] = None
-    # The finished system prompt for this turn, delivered by the SERVER
+    # The finished system prompt for this turn (built locally from app.prompts + DNA)
     # (identity + tool contract, or identity only for plain chat).
     system_prompt: str = ""
 

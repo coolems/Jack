@@ -8,8 +8,7 @@ import json
 import logging
 from typing import Dict, Optional
 
-from client_config import PROTOCOL_VERSION
-from . import _check_protocol, connect_with_failover, NoServerReachable
+from . import connect_with_failover, NoServerReachable
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsClient")
 
@@ -30,13 +29,12 @@ async def send_tool_request(provider, req_type: str, recv_timeout: float = 15.0,
             candidates, max_size=provider.max_msg_size,
             ping_interval=provider.heartbeat_interval, ping_timeout=provider.ping_timeout,
         ) as ws:
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                    "protocol_version": PROTOCOL_VERSION}))
+            from client_config.client_version import auth_frame
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
             if auth_response.get("type") != "auth_ok":
                 logger.error(f"[CLIENT] Tool request auth failed: {auth_response}")
                 return None
-            _check_protocol(auth_response, f"tool_request:{req_type}")
 
             payload = {"type": req_type, **kwargs}
             await ws.send(json.dumps(payload))

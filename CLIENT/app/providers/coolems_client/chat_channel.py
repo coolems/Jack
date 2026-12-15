@@ -23,7 +23,6 @@ import time
 
 from . import (
     NoServerReachable,
-    _check_protocol,
     apply_auth_info,
     open_with_failover,
 )
@@ -93,8 +92,6 @@ class ChatChannel:
         await self._teardown()
 
         provider = self._provider
-        from client_config import PROTOCOL_VERSION
-
         candidates = provider._get_ws_candidates()
         ws, ws_url = await open_with_failover(
             candidates, max_size=provider.max_msg_size,
@@ -102,8 +99,8 @@ class ChatChannel:
         )
         try:
             api_key = provider._load_api_key()
-            await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                      "protocol_version": PROTOCOL_VERSION}))
+            from client_config.client_version import auth_frame
+            await ws.send(json.dumps(auth_frame(api_key)))
             raw = await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout)
             auth_response = json.loads(raw)
         except BaseException:
@@ -113,7 +110,6 @@ class ChatChannel:
             await self._close_socket(ws)
             raise ChannelAuthRejected(auth_response)
         try:
-            _check_protocol(auth_response, "persistent chat WS")
             apply_auth_info(auth_response, "persistent chat WS")
         except BaseException:
             await self._close_socket(ws)

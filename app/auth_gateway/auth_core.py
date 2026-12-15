@@ -134,7 +134,7 @@ class AuthGateway:
     def authenticate(self, api_key: str) -> Optional[Dict]:
         """Authenticate an API key and return user info with role + permissions.
 
-        Returns dict with keys: email, role, allowed_tools (list or None=all),
+        Returns dict with keys: email, role, allowed_tools (explicit list),
                                 allowed_models (list of filenames or None=all),
                                 max_parallel_slots (REQUIRED int >= 1), max_connections, etc.
         Returns None if auth fails (including a profile with no max_parallel_slots).
@@ -205,11 +205,24 @@ class AuthGateway:
             )
             return None
 
+        # allowed_tools is REQUIRED and explicit: a list of tool names ([] = no tools).
+        # The CLIENT only ever offers the tools listed here - there is no "all tools" wildcard.
+        allowed_tools = profile.get("allowed_tools")
+        if (not isinstance(allowed_tools, list)
+                or not all(isinstance(t, str) and t.strip() for t in allowed_tools)):
+            logger.error(
+                "[AUTH] Profile '%s' has no explicit 'allowed_tools' list (got %r) - "
+                "DENYING authentication for role '%s'. Add \"allowed_tools\": [...] to "
+                "config/profiles.json (use [] for no tools).", role, allowed_tools, role,
+            )
+            return None
+        allowed_tools = [t.strip() for t in allowed_tools]
+
         # Build user info with merged permissions
         user_info = {
             "email": user_entry.get("email", "unknown"),
             "role": role,
-            "allowed_tools": profile.get("allowed_tools"),  # None = all tools allowed
+            "allowed_tools": allowed_tools,
             "allowed_models": allowed_models,  # None = all models allowed (filenames)
             "ocr_model": profile.get("ocr_model"),  # non-empty -> this role may use OCR
             "max_parallel_slots": slots,       # REQUIRED: parallel generations for this user

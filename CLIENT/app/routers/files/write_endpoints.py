@@ -17,7 +17,7 @@ from app.utils.common import (
 )
 from .middleware import _safe_relative_path, _is_working_root_base, _get_working_root_dir, logger
 
-from app.keys import is_subprocess_allowed  # SERVER-delivered subprocess limitation gate (2026-10-01)
+from app.keys import is_subprocess_allowed  # subprocess permission gate driven by the SERVER policy
 
 # Windows device names cannot be used as a file or folder name (with or without an
 # extension): 'nul.txt' still addresses the NUL device.

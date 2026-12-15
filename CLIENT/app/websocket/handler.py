@@ -232,9 +232,8 @@ def create_websocket_handler(
         # (2026-12-04 per-workspace model) precedence: explicit per-request model >
         # the model stored on THIS workspace's row > the global default.
         model = payload.model or await asyncio.to_thread(_conversation_model, cid) or model_name
-        # The SERVER delivers the finished prompt (identity + tool contract); a
-        # per-request override from the client wins if one is actually sent.
-        # The delivered default is picked per turn below (chat vs tool prompt).
+        # A per-request prompt override wins when one is sent; otherwise the
+        # locally built default is picked per turn below (chat vs tool prompt).
         system_prompt = payload.system_prompt or ""
         agent_mode = payload.agent_mode
         media_files = payload.media_files
@@ -331,16 +330,16 @@ def create_websocket_handler(
             else:
                 logger.info(f"[ROLE] Role '{role}' has NO tools available (agent mode may not work)")
 
-        # --- Prompt for this turn (SERVER-delivered text, nothing composed here) ---
-        # Tools available -> the delivered tool prompt (identity + tool contract).
-        # No tools -> the delivered plain-chat prompt (identity only), so a normal
+        # --- Prompt for this turn (built locally from app.prompts + agent DNA) ---
+        # Tools available -> the tool prompt (identity + tool contract).
+        # No tools -> the plain-chat prompt (identity only), so a normal
         # chat never pays for the tool contract. A per-request override wins.
         turn_prompt = system_prompt or (get_system_prompt() if ollama_tools else get_chat_prompt())
         # (2026-12-15 response language header) The model opens every final answer with
         # [LANG:xx] (ISO 639-1 code of the answer's language). The transport strips the
         # header from the text and forwards the code as a `lang` frame (final answer
         # started + TTS language). Appended client-side (idempotent) so it works with
-        # any SERVER-delivered prompt, chat and agentic turns alike.
+        # any prompt variant, chat and agentic turns alike.
         turn_prompt = with_response_language_tag(turn_prompt)
         # (2026-12-14 show images) The chat renders markdown images in the answer, so
         # the model must know a workspace-relative ![caption](path) is how it SHOWS a

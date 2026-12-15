@@ -18,8 +18,22 @@ from _client_imports import client_import_root
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Import the real SERVER-tree tools.utils BEFORE any client_import_root block (conftest
-# restores sys.modules after every test, so this is the root package, not CLIENT/tools).
+# tools.utils is the CLIENT's shared utils module (CLIENT/tools/builtin/utils.py), installed
+# into sys.modules as 'tools.utils' by the loader at runtime. Load the same file under that
+# name here so the ContextVar objects match the ones client code resolves.
+import importlib.util as _ilu  # noqa: E402
+import sys as _sys  # noqa: E402
+import types as _types  # noqa: E402
+
+if "tools" not in _sys.modules:
+    _pkg = _types.ModuleType("tools")
+    _pkg.__path__ = [str(ROOT / "CLIENT" / "tools" / "builtin")]
+    _sys.modules["tools"] = _pkg
+_spec = _ilu.spec_from_file_location("tools.utils", ROOT / "CLIENT" / "tools" / "builtin" / "utils.py")
+_mod = _ilu.module_from_spec(_spec)
+_sys.modules["tools.utils"] = _mod
+_spec.loader.exec_module(_mod)
+
 from tools.utils import (  # noqa: E402
     get_current_turn_attachments,
     get_published_working_root,

@@ -116,7 +116,7 @@ async def normal_mode(
     Pushes the returned TokenStats to the UI over WebSocket. config's stop_event is passed to
     the provider so the red stop button aborts the streaming loop immediately.
     """
-    # The SERVER delivers the prompt for this turn (identity + identity lock);
+    # The prompt for this turn is built locally (identity + identity lock);
     # plain chat carries no tool contract.
     messages = build_messages(
         system_prompt=config.system_prompt,

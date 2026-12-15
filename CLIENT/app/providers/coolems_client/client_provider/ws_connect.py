@@ -63,8 +63,8 @@ async def relay_ws_connect(provider, **connect_kwargs):
 
     if ssl_ctx is None:
         raise ConnectionError(
-            "Web relay connection refused - no trusted TLS configured. Set WEB_RELAY_VERIFY_SSL_CERTS=True "
-            "(public CA, e.g. a public certificate authority) or WEB_RELAY_CERT_PIN_FINGERPRINT in CLIENT config."
+            "Web relay connection refused - no trusted TLS configured. Set relay_verify_ssl_certs=true "
+            "(public CA, e.g. a public certificate authority) or relay_cert_pin_fingerprint in settings.json."
         )
 
     async with websockets.connect(ws_url, ssl=ssl_ctx, **connect_kwargs) as ws:

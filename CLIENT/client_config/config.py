@@ -48,7 +48,7 @@ LOG_MODE: str = "min"
 # Mirror of SERVER config/config.py LLAMA_OCR_SERVER_PORT - change ONE, change the
 # other. The two servers run on DIFFERENT machines (CLIENT loopback vs SERVER), so
 # this is a documentation/consistency contract, enforced by the parity test in
-# tools/test_tools/test_shared_copies_identical.py.
+# tests/test_shared_copies_identical.py.
 OCR_SERVER_PORT: int = 5010
 
 
@@ -345,35 +345,40 @@ def _resolve_client_server_address() -> str:
 COOLEMS_CLIENT_SERVER_ADDRESS: str = _resolve_client_server_address()
 
 
-# --- Web Relay UI availability switch (2026-09-23) ---
-# WEB_RELAY_UI_ENABLED controls whether the "Internet Web Relay" option is visible
-# in the Settings UI at all:
-#   True  -> Connection Mode menu shows both Direct and Internet Web Relay (default).
-#   False -> the whole Connection Mode group is hidden from the UI, AND the client
-#            behaves as pure Direct mode: get_connection_mode() returns 'direct' no
-#            matter what settings.json or COOLEMS_CONNECTION_MODE say, so a stale
-#            saved relay configuration can never activate silently.
-# Requires CLIENT restart after changing (read at import time).
-# This code is still under development. Please do not use it yet.
-WEB_RELAY_UI_ENABLED: bool = False
-
-
+# --- Relay toggle (settings.json "use_relay") ---
+# The USER decides in Settings -> Authentication whether the CLIENT uses the relay:
+#   use_relay = true  -> get_connection_mode() == "web_relay" (dial the relay host)
+#   use_relay = false -> "direct" (dial the SERVER addresses only)
+# No hardcoded switch anymore - settings.json is the single source of truth.
 def get_connection_mode() -> str:
-    """Connection mode for the SERVER link ('relay' | 'direct').
+    """Connection mode for the SERVER link ('web_relay' | 'direct') - from settings.json 'use_relay'.
 
-    settings.json is the source of truth ('connection_mode'); env vars override it.
+    COOLEMS_CONNECTION_MODE env var overrides the setting when set to 'direct'/'web_relay'.
     """
-    if not WEB_RELAY_UI_ENABLED:
-        return "direct"  # hard kill switch - relay option disabled by CLIENT config
-
     env = os.environ.get("COOLEMS_CONNECTION_MODE", "").strip().lower()
     if env in ("direct", "web_relay"):
         return env
     try:
-        v = str(_load_settings().get("connection_mode") or "").strip().lower()
+        use_relay = _load_settings().get("use_relay") is True
     except Exception:
-        v = ""
-    return v if v in ("direct", "web_relay") else "direct"
+        use_relay = False
+    return "web_relay" if use_relay else "direct"
+
+
+def get_relay_verify_ssl_certs() -> bool:
+    """Relay TLS CA verification - settings.json 'relay_verify_ssl_certs' (default False)."""
+    try:
+        return _load_settings().get("relay_verify_ssl_certs") is True
+    except Exception:
+        return False
+
+
+def get_relay_cert_pin_fingerprint() -> str:
+    """Relay certificate pin - settings.json 'relay_cert_pin_fingerprint' (default '')."""
+    try:
+        return str(_load_settings().get("relay_cert_pin_fingerprint") or "").strip()
+    except Exception:
+        return ""
 
 
 def get_web_relay_address() -> Optional[str]:
@@ -580,22 +585,17 @@ USE_WEB_SERVER: Optional[str] = (get_web_relay_address() if get_connection_mode(
 # "Web Relay / Direct WS Connection Constants" section in <repo>/config/config.py (SERVER truth)
 # and web_server_relay/index.php (single-file pure-PHP relay). All three ends of every
 # WebSocket link must agree on heartbeat, message size and handshake timeouts.
-# PROTOCOL VERSION (2026-08-20): MUST match the SERVER's PROTOCOL_VERSION
-# (<repo>/config/config.py). Sent in every auth frame, echoed back in auth_ok.
-# A mismatch is rejected with an actionable error instead of silent misbehavior.
-# (2026-09-08) v3: additive optional frame types queue_status / queue_start from the SERVER's
-# multi-chat request queue. Unknown frame types are ignored by this client build.
-# (2026-09-23) v4: relays now forward each client's API key + email in 'client_connected' so the
-# BRAIN authenticates every relayed client against its OWN config/.api_keys.json (same logic as
-# direct mode - the client never sends a role). auth_ok frames echo protocol_version on all paths.
-PROTOCOL_VERSION: int = 5
-
 COOLEMS_DIRECT_WS_PORT: int = 8080
 WEB_RELAY_MAX_MESSAGE_SIZE: int = 1048576 * 10
 WEB_RELAY_HEARTBEAT_INTERVAL: int = 30
 WEB_RELAY_HEARTBEAT_TIMEOUT: int = 10   # Timeout (s) before a dead peer is dropped (ping_timeout on connect)
 WS_HANDSHAKE_TIMEOUT: int = 10          # Timeout (s) for the WS auth handshake
 WEB_RELAY_DEFAULT_PORT: int = 8443      # Default relay port when USE_WEB_SERVER has no explicit port
+
+# Max wait (s) for the SERVER's answer to the boot-time client_version_check request
+# (the CLIENT presents its client_version.txt stamp; the SERVER answers with the
+# update verdict). Tolerant: a timeout just leaves the status unchecked - boot goes on.
+CLIENT_VERSION_CHECK_TIMEOUT: float = 5.0
 
 # --- Model Switch Timing (CLIENT side, single source of truth) ---
 # (2026-10 fleet) the SERVER never reloads: every node keeps the model it started with,
@@ -620,7 +620,7 @@ BACKEND_PROBE_TIMEOUT_SEC: float = 5.0     # (s) ceiling for ONE reachability/ca
 # --- Bootstrap wait (CLIENT startup -> SERVER delivery) ---
 # The CLIENT often starts while the COOLEMS SERVER is still booting / loading its model,
 # so bootstrap_framework() does NOT crash on a refused connection: it waits patiently for
-# the SERVER to come up and deliver tools/DNA. Bounded by BOOTSTRAP_MAX_WAIT_SEC (env
+# the SERVER to come up and deliver the tool policy. Bounded by BOOTSTRAP_MAX_WAIT_SEC (env
 # override: COOLEMS_CLIENT_BOOTSTRAP_MAX_WAIT). No fallback logic - after the budget is
 # exhausted startup fails with ONE clean, actionable message.
 BOOTSTRAP_MAX_WAIT_SEC: int = 1800          # total wait budget for SERVER delivery at startup (30 min)
@@ -637,22 +637,19 @@ BOOTSTRAP_ATTEMPT_TIMEOUT: float = 60.0     # per-attempt ceiling so a hung hand
 # Default False for backward compatibility with self-signed certs on LAN.
 # (2026-09-23) The relay runs on a PUBLIC host, so this link is internet-facing: when the
 # CLIENT connects to it in web_relay mode the transport layer FAILS CLOSED unless either full
-# CA verification (True - Let's Encrypt etc.) or a usable cert pin below is configured. There is
-# no silent CERT_NONE fallback for relay connections anymore.
-WEB_RELAY_VERIFY_SSL_CERTS: bool = False
-
-# (2026-09-01 S3) Certificate PINNING for the client->relay link. Same contract as the
-# SERVER-side WEB_RELAY_CERT_PIN_FINGERPRINT: leave empty for legacy behavior; set a
-# "sha256/<base64-of-DER>" pin (or path to the relay .pem/.crt) and every other certificate
-# is rejected at handshake time, before any API key crosses the wire.
-WEB_RELAY_CERT_PIN_FINGERPRINT: str = ""
-
+# CA verification or a usable cert pin is configured. There is no silent CERT_NONE fallback
+# for relay connections anymore. Both knobs live in the preserved settings.json (read live
+# through get_relay_verify_ssl_certs() / get_relay_cert_pin_fingerprint()):
+#   relay_verify_ssl_certs: bool (default false) - full CA verification of the relay cert
+#   relay_cert_pin_fingerprint: str (default "") - "sha256/<base64-of-DER>" pin or path to
+#       the relay .pem/.crt; every other certificate is rejected at handshake time, before
+#       any API key crosses the wire.
 COOLEMS_DIRECT_VERIFY_SSL_CERTS: bool = False
 
 # Path to the SERVER's CA certificate file for TLS verification.
 # To enable verification:
 #   1. Copy SERVER/certs/server.crt -> CLIENT/certs/server_ca.crt
-#   2. Set COOLEMS_DIRECT_VERIFY_SSL_CERTS = True (and/or WEB_RELAY_VERIFY_SSL_CERTS = True)
+#   2. Set COOLEMS_DIRECT_VERIFY_SSL_CERTS = True (and/or relay_verify_ssl_certs in settings.json)
 COOLEMS_SERVER_CERT_PATH: str = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "certs", "server_ca.crt"
 )
@@ -697,7 +694,7 @@ MCP_SPILL_KEEP_FILES: int = 20          # .temp/mcp/* payloads kept for full res
 # --- Model (fetched from SERVER at runtime) ---
 MODEL_NAME: str = ""  # Auto-detected from SERVER loaded models at runtime do not hardcode here
 
-# NOTE: CHROME_CDP_PORT is NOT defined here — the SERVER ships it to CLIENT-side browser tools via config_constants (server SoT).
+# NOTE: CHROME_CDP_PORT is NOT defined here — it lives in client_config/tool_constants.py (injected into browser tool globals).
 
 # --- Provider Defaults ---
 PROVIDER_DEFAULT_TIMEOUT: int = 9300    # OVERALL ceiling (s) for one provider call — single source of truth (was also exported as API_TIMEOUT; alias removed)
@@ -822,9 +819,9 @@ FILE_EXEC_MAX_TIMEOUT: int = 3600
 PYEXEC_ABORT_RESULT_PREFIX: str = "EXECUTION ABORTED BY USER"
 
 # --- Image Generation / Self-Unpacking Tools (2026-08-23) ---
-# Single source of truth is SERVER config/config.py; these local values keep CLIENT disk code
-# (tool_executor, bootstrap) importable before any tools_response arrives. The SERVER ships the
-# same names in tools_response 'config_constants' for delivered tool sources.
+# These local values are the CLIENT's own constants; client_config/tool_constants.py
+# assembles them (plus web-search/OCR/image/browser constants) into the dict injected into
+# every builtin tool's exec globals.
 IMAGE_SUBPROCESS_TIMEOUT: int = 300                     # Max wait (s) for image gen subprocess
 IMAGE_SUBPROCESS_TIMEOUT_OFFLOAD: int = 1800            # Max wait (s) for GPU-offloaded tiers (v21: the Qwen high tier streams a 20B MMDiT through CPU offload at every step; low tier likewise): slower warm-up + first-run multi-GB download safety net
 TOOLS_BOOTSTRAP_TIMEOUT_SEC: int = 10800                # Max wait (s) for a self-unpacking tool's first-run setup (venv + pip install + large model download; 3h safety net so slow links can finish multi-GB downloads)

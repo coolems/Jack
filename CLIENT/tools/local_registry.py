@@ -65,7 +65,7 @@ def is_mcp_tool(name: str) -> bool:
 
 
 def is_local_tool(name: str) -> bool:
-    """True when *name* is handled HERE instead of by the SERVER-delivered registry."""
+    """True when *name* is handled HERE instead of by the builtin tool registry."""
     if name in LOCAL_TOOL_ROLES:
         return True
     mcp = _mcp_module()

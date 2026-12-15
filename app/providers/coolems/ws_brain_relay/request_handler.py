@@ -97,7 +97,6 @@ async def _handle_relay_request(ws, server_provider, msg, client_relay_convs):
             "retry_after_sec": 30,
         }, msg.get("_relay_from") or "")
         return
-    from ..chat_relay import _filter_tools_by_profile
     from app.providers.llama.thinking import level_or_bool
     _req = ChatRequest(
         owner_key=f"relay:{_relay_client_id}|{_conv_id}",
@@ -110,8 +109,7 @@ async def _handle_relay_request(ws, server_provider, msg, client_relay_convs):
         # Bool or canonical level; never coerced, a level must survive.
         enable_thinking=level_or_bool(msg.get("enable_thinking")),
         conv_id=_conv_id,
-        tools=_filter_tools_by_profile(server_provider, _client_user_info,
-                                       msg.get("tools") if msg.get("tools") else None),
+        tools=msg.get("tools") or None,
         stop_event=_stop_ev,
         user_info=_client_user_info,
     )

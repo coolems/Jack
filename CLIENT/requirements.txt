@@ -9,6 +9,10 @@
 #   Every package is STRICTLY pinned (==) to the exact version verified working
 #   in CLIENT/venv. A fresh `pip install -r` must reproduce it bit-for-bit.
 #   To upgrade deliberately: pip install <pkg>==<newver>, test, then bump here.
+#
+# WEB STACK (fastapi/starlette/uvicorn/python-multipart/httpx2) is pinned to the
+# SAME versions as the root requirements.txt: the test suite runs on both venvs
+# and must see one web stack, not two.
 
 # aiohttp: required by the delivered SSRF-guarded HTTP tools (tools/ssrf_guard.py --
 # fetch_url + download_file run through PinnedConnector/safe_session; 2026-09 rewrite)
@@ -19,8 +23,13 @@ beautifulsoup4==4.12.2
 # Same pin as the SERVER requirements.txt. Without it the ddgs provider reports
 # 'package not installed' on the CLIENT, which was the case here until 2026-11-06.
 ddgs==9.16.0
-fastapi==0.115.14
+fastapi==0.141.1
 httpx==0.27.0
+
+# httpx2: TEST-ONLY, required by starlette's TestClient (starlette 1.6.0 imports
+# `httpx2` first, falling back to `httpx` with a deprecation warning). Same pin as
+# the SERVER requirements.txt; runtime code keeps using httpx.
+httpx2==2.18.1
 
 # jinja2: serves the split main page (GET / renders static/main_page/index.html via
 # Jinja2Templates in app/endpoints.py, 2026-01-31 split). starlette's Jinja2Templates
@@ -44,12 +53,12 @@ comtypes==1.4.6
 pillow==12.3.0   # image downscaling for attached vision images (encode_image_to_base64)
 pydantic==2.13.3
 pytest==9.0.3
-python-multipart==0.0.6
+python-multipart==0.0.32
 pytz==2024.1
 requests==2.31.0
-starlette==0.46.2
+starlette==1.6.0
 urllib3==2.6.3
-uvicorn[standard]==0.34.3
+uvicorn[standard]==0.50.1
 websockets==12.0
 
 # Voice addons (Settings > Addons, app/addons/) - 2026-07. Both are OPTIONAL at

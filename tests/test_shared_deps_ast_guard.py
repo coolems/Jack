@@ -5,6 +5,8 @@ before exec; its same-package deps went straight to transform -> exec with no ch
 A dep is the SAME tool's code in a sibling file, so it is validated with the SAME call --
 the tool's own policy. A rejected dep is reported in `failed` and never exec'd; when the
 tool imports it, the existing required-dep gate in compile_tool raises ToolCompilationError.
+
+The builtin tools live on the CLIENT (CLIENT/tools/builtin); the catalog is scanned locally.
 """
 
 import importlib
@@ -13,11 +15,10 @@ import types
 
 import pytest
 
-from _client_imports import REPO
+from _client_imports import REPO, client_import_root
 
 _LOADER_DIR = REPO / "CLIENT" / "tools" / "remote_tools" / "loader"
 _PKG = "cloader_depguard_test"
-TOOLS_DIR = REPO / "tools"
 
 
 def _load_loader():
@@ -33,6 +34,14 @@ def _load_loader():
         "errors": importlib.import_module(_PKG + ".errors"),
         "ast_guard": importlib.import_module(_PKG + ".ast_guard"),
     }
+
+
+def _client_catalog():
+    """CLIENT scanner + local sources bound to the builtin tree."""
+    with client_import_root():
+        from tools.remote_tools import local_sources
+        from tools.remote_tools.scanner import scan_tool_definitions
+    return local_sources, scan_tool_definitions
 
 
 @pytest.fixture(autouse=True)
@@ -99,9 +108,9 @@ def test_required_dep_rejected_raises_compilation_error():
 
 def test_cua_tools_allow_ctypes_and_other_tools_do_not():
     policy = _load_loader()["policy"]
-    from app.providers.coolems.tool_scanner.scan import scan_tool_definitions
+    _sources, scan = _client_catalog()
 
-    _defs, allowed, _cats = scan_tool_definitions(str(TOOLS_DIR))
+    _defs, allowed, _cats = scan(str(REPO / "CLIENT" / "tools" / "builtin"))
     cua_tools = sorted(name for name in allowed if name.startswith("cua_"))
     assert len(cua_tools) == 16
     for name in cua_tools:
@@ -116,10 +125,10 @@ def test_download_file_policy_covers_its_worker_dep():
 
 
 def test_connect_dep_no_longer_calls_dunder_import():
-    from app.providers.coolems.tool_scanner.tool_source import get_tool_source_code_with_deps
+    sources, _scan = _client_catalog()
 
-    delivered = get_tool_source_code_with_deps(str(TOOLS_DIR), "connect")
-    init_source = delivered["shared_deps"].get("__init__")
+    bundle = sources.get_tool_bundle("connect")
+    init_source = bundle["shared_deps"].get("__init__")
     assert init_source
     assert "__import__" not in init_source
 
@@ -127,20 +136,19 @@ def test_connect_dep_no_longer_calls_dunder_import():
 def test_every_catalog_tool_and_its_delivered_deps_pass_the_guard():
     mods = _load_loader()
     validate = mods["ast_guard"].validate_source_code
-    from app.providers.coolems.tool_scanner.scan import scan_tool_definitions
-    from app.providers.coolems.tool_scanner.tool_source import get_tool_source_code_with_deps
+    sources, scan = _client_catalog()
 
-    _defs, allowed, _cats = scan_tool_definitions(str(TOOLS_DIR))
+    _defs, allowed, _cats = scan(str(REPO / "CLIENT" / "tools" / "builtin"))
     assert allowed
     problems = []
     checked_deps = 0
     for name in allowed:
-        delivered = get_tool_source_code_with_deps(str(TOOLS_DIR), name)
-        assert delivered["source_code"], name
-        tool_errors = validate(delivered["source_code"], name)
+        bundle = sources.get_tool_bundle(name)
+        assert bundle["source_code"], name
+        tool_errors = validate(bundle["source_code"], name)
         if tool_errors:
             problems.append((name, "<tool>", tool_errors))
-        for dep_name, dep_source in delivered["shared_deps"].items():
+        for dep_name, dep_source in bundle["shared_deps"].items():
             checked_deps += 1
             dep_errors = validate(dep_source, name)
             if dep_errors:

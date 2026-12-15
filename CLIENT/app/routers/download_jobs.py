@@ -38,7 +38,7 @@ logger = logging.getLogger("COOLEMS")
 
 FINISHED_STATUSES = {"done", "error", "cancelled"}
 ACTIVE_STATUSES = {"queued", "running", "paused"}
-WORKER_SCRIPT_REL = os.path.join("tools", "web_interact", "bg_download_worker.py")
+WORKER_SCRIPT_REL = os.path.join("tools", "builtin", "web_interact", "bg_download_worker.py")
 HB_STALE_S = 15.0          # heartbeat older than this means the worker is gone
 
 
@@ -134,7 +134,7 @@ def _public_row(row: dict, live_pid) -> dict:
 
 
 def _subprocess_allowed() -> tuple:
-    """SERVER-delivered subprocess permission gate (same contract as /api/reveal).
+    """Subprocess permission gate driven by the SERVER policy (same contract as /api/reveal).
 
     Opening the OS file manager starts explorer.exe / open / xdg-open, a child-process
     execution surface, so the gate the Files panel's "Show in explorer" uses applies here.
@@ -233,7 +233,7 @@ def _worker_script() -> str:
         path = os.path.normpath(os.path.join(str(root), WORKER_SCRIPT_REL))
         if os.path.isfile(path):
             return path
-    # Last resort (2026-12-13): the SERVER-delivered worker source materialized by
+    # Last resort (2026-12-13): the builtin worker source materialized by
     # download_jobs_utils (<CLIENT>/tools/download_worker/). This is the only copy a
     # standalone CLIENT has on disk, so the router must find it too - otherwise Retry /
     # Resume / orphan-repair could never restart the worker outside the SERVER repo.

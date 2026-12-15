@@ -1,4 +1,4 @@
-"""Settings endpoints: GET/POST /api/settings (connection mode, relay host/port,
+"""Settings endpoints: GET/POST /api/settings (relay toggle + host/port/TLS,
 server address(es), runtime-tab fields)."""
 
 from typing import Dict
@@ -24,22 +24,18 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
         """
         try:
             from client_config import (_load_settings, COOLEMS_CLIENT_SERVER_ADDRESS,
-                               _resolve_client_server_address, WEB_RELAY_UI_ENABLED,
+                               _resolve_client_server_address,
                                get_runtime_settings, CONSENT_KINDS)
 
             settings = _load_settings()
 
-            # (2026-09-23) Connection Mode menu: always return the three fields so the UI can
-            # render them even when never saved (defaults: direct / empty host / empty port).
-            settings.setdefault("connection_mode", "direct")
-
-            # (2026-09-23) Relay UI availability flag: when False the UI hides the whole
-            # Connection Mode group; report direct so no relay state is displayed.
-            settings["web_relay_ui_enabled"] = WEB_RELAY_UI_ENABLED
-            if not WEB_RELAY_UI_ENABLED:
-                settings["connection_mode"] = "direct"
+            # Relay menu: always return the toggle + relay fields so the UI can render them
+            # even when never saved (defaults: relay off, empty host/port, no TLS trust).
+            settings["use_relay"] = settings.get("use_relay") is True
             settings.setdefault("relay_host", "")
             settings.setdefault("relay_port", "")
+            settings["relay_verify_ssl_certs"] = settings.get("relay_verify_ssl_certs") is True
+            settings["relay_cert_pin_fingerprint"] = str(settings.get("relay_cert_pin_fingerprint") or "")
 
             # (2026-10-02) Runtime tab: python_exec dialog behavior + auto-approve delay.
             # Read live from settings.json so the UI always shows the current values.
@@ -80,8 +76,9 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
     async def save_settings(data: Dict):
         """Save client settings to settings.json.
 
-        Connection: connection_mode ("direct" | "web_relay"), relay_host, relay_port,
-        server_address, server_addresses (ordered failover; index 0 tried FIRST).
+        Connection: use_relay (bool toggle), relay_host, relay_port, relay_verify_ssl_certs,
+        relay_cert_pin_fingerprint, server_address, server_addresses (ordered failover;
+        index 0 tried FIRST).
 
         Runtime tab: python_exec_auto_approve + _seconds, image_gen_tier, image_gen_width,
         image_gen_height (32..4096, snapped to 32 and clamped to the tier's max_pixels),
@@ -90,15 +87,14 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
 
         Address changes apply from the NEXT connection onward."""
         try:
-            from client_config import (_load_settings, _save_settings, WEB_RELAY_UI_ENABLED,
-                                is_question_dialog_color)
+            from client_config import (_load_settings, _save_settings, is_question_dialog_color)
 
             # Load existing settings and merge with new values
             current = _load_settings()
             # Connection target before this save - a change retires the persistent chat
             # sockets below so the NEXT chat dials the new address / mode.
-            _conn_keys = ("connection_mode", "relay_host", "relay_port",
-                          "server_address", "server_addresses")
+            _conn_keys = ("use_relay", "relay_host", "relay_port", "relay_verify_ssl_certs",
+                          "relay_cert_pin_fingerprint", "server_address", "server_addresses")
             _conn_before = {k: current.get(k) for k in _conn_keys}
 
             def _validate_addr(addr):
@@ -116,17 +112,26 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                     return f"Port '{port_part}' is out of range. Must be between 1 and 65535."
                 return None
 
-            # (2026-09-23) Connection Mode menu fields.
-            if "connection_mode" in data:
-                mode = str(data["connection_mode"]).strip().lower()
-                if mode not in ("direct", "web_relay"):
-                    return JSONResponse(status_code=400, content={"detail": "connection_mode must be 'direct' or 'web_relay'"})
-                if mode == "web_relay" and not WEB_RELAY_UI_ENABLED:
+            # Relay toggle: the user decides whether this CLIENT dials the relay.
+            if "use_relay" in data:
+                if not isinstance(data["use_relay"], bool):
+                    return JSONResponse(status_code=400, content={"detail": "use_relay must be true or false"})
+                current["use_relay"] = data["use_relay"]
+
+            # Relay TLS knobs (fail-closed in the transport: CA verify or pin, else refused).
+            if "relay_verify_ssl_certs" in data:
+                if not isinstance(data["relay_verify_ssl_certs"], bool):
+                    return JSONResponse(status_code=400, content={"detail": "relay_verify_ssl_certs must be true or false"})
+                current["relay_verify_ssl_certs"] = data["relay_verify_ssl_certs"]
+
+            if "relay_cert_pin_fingerprint" in data:
+                pin = str(data.get("relay_cert_pin_fingerprint") or "").strip()
+                if pin and not pin.lower().startswith("sha256/") and not pin.lower().endswith((".pem", ".crt")):
                     return JSONResponse(
                         status_code=400,
-                        content={"detail": "Internet Web Relay is disabled on this CLIENT (WEB_RELAY_UI_ENABLED=False in config/config.py)"}
+                        content={"detail": "relay_cert_pin_fingerprint must be 'sha256/<base64>' or a path to a .pem/.crt file"}
                     )
-                current["connection_mode"] = mode
+                current["relay_cert_pin_fingerprint"] = pin
 
             if "relay_host" in data:
                 relay_host = str(data.get("relay_host") or "").strip()
@@ -223,9 +228,9 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                 else:
                     current["relay_port"] = int(raw_port)
 
-            # web_relay mode requires a relay host - fail fast with an actionable message.
-            if current.get("connection_mode") == "web_relay" and not str(current.get("relay_host") or "").strip():
-                return JSONResponse(status_code=400, content={"detail": "Internet Web Relay mode needs a relay host (IP or domain)"})
+            # Relay enabled requires a relay host - fail fast with an actionable message.
+            if current.get("use_relay") is True and not str(current.get("relay_host") or "").strip():
+                return JSONResponse(status_code=400, content={"detail": "Use relay is enabled but no relay host is saved (IP or domain)"})
 
             if "server_address" in data:
                 addr = str(data["server_address"]).strip()

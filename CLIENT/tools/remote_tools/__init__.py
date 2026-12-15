@@ -1,4 +1,4 @@
-"""Remote tools module — CLIENT-side infrastructure for server-delivered tools."""
+"""Remote tools module — CLIENT-side infrastructure for the builtin tools."""
 
 from .tool_cache import ToolCache
 from .tool_fetcher import ToolFetcher

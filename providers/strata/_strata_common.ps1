@@ -34,11 +34,11 @@ function Write-StrataLog {
 }
 
 function Test-StrataProvider {
-    # A Strata provider folder is exactly this: control code, its own interpreter, a component store.
+    # A Strata provider folder needs the control code and its own interpreter.
+    # components\ is not required: the CLI creates it, and update.ps1 installs the engine into it.
     $missing = @()
     if (-not (Test-Path $StrataPy))   { $missing += 'control\strata.py' }
     if (-not (Test-Path $PythonExe))  { $missing += 'control\python\python.exe' }
-    if (-not (Test-Path $Components)) { $missing += 'components\' }
     if ($missing.Count -gt 0) {
         Write-Host ("  [X] Not a Strata provider folder: " + ($missing -join ', ') + ' is missing')
         Write-Host ("      Looked in: {0}" -f $Root)

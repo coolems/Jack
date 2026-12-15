@@ -18,7 +18,6 @@ import json
 import logging
 import uuid
 
-from client_config import PROTOCOL_VERSION
 
 logger = logging.getLogger("COOLEMS.Training.WSTransport")
 
@@ -55,7 +54,7 @@ async def training_request(provider, action: str, params: dict = None, timeout: 
 # --- shared short-lived authenticated WS -------------------------------------
 
 async def _open_ws(provider):
-    from app.providers.coolems_client import open_with_failover, _check_protocol
+    from app.providers.coolems_client import open_with_failover
 
     candidates = provider._get_ws_candidates()
     ws, _url = await open_with_failover(
@@ -64,12 +63,11 @@ async def _open_ws(provider):
     )
     try:
         api_key = provider._load_api_key()
-        await ws.send(json.dumps({"type": "auth", "api_key": api_key, "role_type": "client",
-                                  "protocol_version": PROTOCOL_VERSION}))
+        from client_config.client_version import auth_frame
+        await ws.send(json.dumps(auth_frame(api_key)))
         auth_response = json.loads(await asyncio.wait_for(ws.recv(), timeout=provider.handshake_timeout))
         if auth_response.get("type") != "auth_ok":
             raise ConnectionError(f"training WS auth failed: {auth_response}")
-        _check_protocol(auth_response, "training")
         return ws
     except Exception:
         try:

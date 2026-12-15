@@ -547,7 +547,7 @@ class ToolExecutor:
                 session_timer=self.session_timer, role=role if self.api_key else None,
             )
         elif self._is_async_orchestrator:
-            # RemoteToolOrchestrator -- execute_tool is a coroutine (may fetch from SERVER)
+            # RemoteToolOrchestrator -- execute_tool is a coroutine (compiles from local disk on first use)
             try:
                 tool_result = await self.orchestrator.execute_tool(
                     tool_name,

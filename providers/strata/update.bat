@@ -11,6 +11,10 @@ rem  control\. Both come from Strata's signed feed; the engine is installed by
 rem  Strata itself (signature check + test start + rollback), the control
 rem  archive is sha256-checked here and swapped with a backup.
 rem
+rem  Nothing installed here yet? There is no abort for that: the feed is read
+rem  directly, control is downloaded, sha256-checked and unpacked into control\,
+rem  and the fresh control's own "strata update" then installs the engine.
+rem
 rem  Usage:
 rem    update.bat                 check, then offer to update
 rem    update.bat check           report only, change nothing      (exit 0/1)
@@ -40,12 +44,10 @@ if /i "%~1"=="-Root" (
 )
 if "%MODE%"=="" set "MODE=check"
 
-if not exist "%ROOT%control\strata.py" (
-    echo  [X] Not a Strata provider folder: "%ROOT%control\strata.py" is missing.
-    echo      This file belongs in the folder that holds control\, components\ and models\.
-    pause
-    exit /b 2
-)
+rem No control\strata.py here yet = Strata is not installed: update.ps1 then
+rem does a fresh install (control from the signed feed, the engine after it).
+set "FRESH="
+if not exist "%ROOT%control\strata.py" set "FRESH=1"
 
 echo.
 echo  Strata provider update - mode %MODE%

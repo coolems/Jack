@@ -1,23 +1,18 @@
-"""Bootstrap framework fetch - runs BEFORE CoolemsClientProvider is instantiated.
+"""Bootstrap policy fetch - runs BEFORE the provider and the tool catalog exist.
 
-Solves the chicken-and-egg problem introduced by the dedup change:
-  - BaseProvider / TokenStats now live ONLY in SERVER (delivered via tools_response)
-  - CoolemsClientProvider subclasses BaseProvider at class-definition time
-  - But we cannot instantiate the provider until app.providers.base is in sys.modules
+The CLIENT owns all of its code (tools in CLIENT/tools/builtin, prompts, DNA, the
+BaseProvider contract), but the SERVER decides the POLICY: which tools the profile may
+use, its role and its python_exec blocked-libs.
 
-This module opens a RAW WebSocket connection (config values only - no provider
-class needed), authenticates, sends ONE tools_request, and returns the full
-tools_response. The caller then installs it via RemoteToolOrchestrator.install_from_response
-(same single install code path as every other init - no duplicated bookkeeping).
-
-After that runs, `from app.providers import BaseProvider` resolves to the real
-SERVER-delivered class and get_provider can build CoolemsClientProvider.
+This module opens a RAW WebSocket connection (config values only - no provider class
+needed), authenticates, sends ONE tools_request, runs the client version check and
+returns the tools_response policy payload. The caller builds the local catalog with
+RemoteToolOrchestrator.install_from_response(policy).
 
 Why a separate raw fetch instead of reusing tool_requests.send_tool_request?
-That helper takes a provider instance as its first argument - which is exactly the
-object we cannot construct yet. Everything else (URL/SSL/auth helpers, protocol
-check) IS reused from app.providers.coolems_client so there is one source of truth for
-the wire format.
+That helper takes a provider instance as its first argument - which does not exist yet
+at boot. Everything else (URL/SSL/auth helpers, the one auth frame) IS reused from
+app.providers.coolems_client so there is one source of truth for the wire format.
 
 WAITING FOR SERVER : the CLIENT commonly starts while the COOLEMS
 SERVER is still booting / loading its model - a refused TCP connection at that
@@ -25,7 +20,7 @@ moment is NORMAL, not an error. bootstrap_framework therefore waits patiently:
 time-budgeted retries with capped backoff and periodic progress logs (see
 BOOTSTRAP_* constants in config.py). It only gives up after BOOTSTRAP_MAX_WAIT_SEC
 (env override COOLEMS_CLIENT_BOOTSTRAP_MAX_WAIT) - then the caller raises ONE clean,
-actionable error. No fallback logic: SERVER delivery is still mandatory.
+actionable error.
 """
 
 import asyncio
@@ -55,7 +50,7 @@ _lan_hint_printed = False   # (2026-10-07) one-time hint when only local address
 # ---------------------------------------------------------------------------
 _status = {
     "phase": "idle",            # idle | waiting_key | bootstrapping | ready | failed
-    "attempts": 0,              # framework-fetch attempts made so far
+    "attempts": 0,              # policy-fetch attempts made so far
     "last_error": "",           # short human-readable reason of the last attempt
     "budget_sec": 0.0,          # total wait budget for this run
     "remaining_sec": 0.0,       # seconds left in the budget (0 when done/failed)
@@ -86,15 +81,15 @@ def _target_display() -> str:
 
 
 def bootstrap_status() -> dict:
-    """Live snapshot of the boot-time framework fetch (for GET /api/setup/boot).
+    """Live snapshot of the boot-time policy fetch (for GET /api/setup/boot).
 
     Read-only copy - callers must not mutate the module state. Phases:
       "waiting_key"   - no outbound API key configured yet; every SERVER auth attempt is
                         rejected with 'Empty API key'. Set one in UI Settings -> Authentication
                         (or CLIENT/client_config/.api_client_keys.json) and the NEXT attempt authenticates.
-      "bootstrapping" - a key exists; waiting for the SERVER to deliver tools/DNA.
-      "ready"         - framework delivered, boot can proceed to provider/agent init.
-      "failed"        - wait budget exhausted without delivery (actionable message in log).
+      "bootstrapping" - a key exists; waiting for the SERVER to deliver the tool policy.
+      "ready"         - policy received, boot can proceed to provider/agent init.
+      "failed"        - wait budget exhausted without an answer (actionable message in log).
     """
     return dict(_status)
 
@@ -128,11 +123,9 @@ def _classify_auth_failure(auth_resp) -> str:
         return "auth_rejected"
     if "Empty API key" in msg:  # (2026-10-07) setup mode - distinct from a wrong key
         return "empty_key"
-    if "Protocol version mismatch" in msg:
-        return "protocol"
     return "other"
 async def _bootstrap_fetch_once() -> dict | None:
-    """Open raw WS, auth (with protocol check), send tools_request, return response dict.
+    """Open raw WS, auth, send tools_request, return response dict.
 
     Uses ONLY config values (address, port, key) - no provider class involved.
     Returns None on any failure; the retry wrapper decides whether to try again.
@@ -144,8 +137,8 @@ async def _bootstrap_fetch_once() -> dict | None:
         COOLEMS_CLIENT_SERVER_ADDRESS,
         get_connection_mode,
         get_web_relay_address,
-        WEB_RELAY_VERIFY_SSL_CERTS as _RELAY_VERIFY_SSL,
-        WEB_RELAY_CERT_PIN_FINGERPRINT,
+        get_relay_verify_ssl_certs,
+        get_relay_cert_pin_fingerprint,
         WEB_RELAY_DEFAULT_PORT,
         COOLEMS_DIRECT_WS_PORT,
         WS_HANDSHAKE_TIMEOUT,
@@ -154,12 +147,10 @@ async def _bootstrap_fetch_once() -> dict | None:
         WEB_RELAY_HEARTBEAT_TIMEOUT,
         COOLEMS_DIRECT_VERIFY_SSL_CERTS,
         COOLEMS_SERVER_CERT_PATH,
-        PROTOCOL_VERSION,
-    )
+        )
     from app.providers.coolems_client import (
         _build_websocket_url,
         _parse_web_relay_address,
-        _check_protocol,
         apply_auth_info,
         connect_with_failover,
     )
@@ -185,11 +176,11 @@ async def _bootstrap_fetch_once() -> dict | None:
         """Relay-mode candidates: ONE (url, ssl) pair from the live settings relay address."""
         addr = get_web_relay_address()
         if not addr:
-            raise ConnectionError("Web relay mode selected but no relay host saved - open Settings -> Connection Mode and enter the web_server_relay address.")
+            raise ConnectionError("Web relay mode selected but no relay host saved - open Settings -> Authentication and enter the relay address.")
         from app.providers.coolems_client.ssl_helper import _build_relay_ssl_context
-        ssl_ctx = _build_relay_ssl_context(_RELAY_VERIFY_SSL, WEB_RELAY_CERT_PIN_FINGERPRINT)
+        ssl_ctx = _build_relay_ssl_context(get_relay_verify_ssl_certs(), get_relay_cert_pin_fingerprint())
         if ssl_ctx is None:
-            raise ConnectionError("Web relay connection refused - no trusted TLS configured. Set WEB_RELAY_VERIFY_SSL_CERTS=True (public CA) or WEB_RELAY_CERT_PIN_FINGERPRINT.")
+            raise ConnectionError("Web relay connection refused - no trusted TLS configured. Set relay_verify_ssl_certs=true (public CA) or relay_cert_pin_fingerprint in settings.json.")
         host, port = _parse_web_relay_address(addr, WEB_RELAY_DEFAULT_PORT)
         return [(_build_websocket_url(host, port, True, "/ws/client"), ssl_ctx)]
 
@@ -205,8 +196,8 @@ async def _bootstrap_fetch_once() -> dict | None:
         seen = set()
         for addr in get_server_address_list():
             # Same parsing logic as client_provider._parse_direct_ws_address (kept local on
-            # purpose: importing client_provider here would execute `class CoolemsClientProvider(BaseProvider)`
-            # with BaseProvider still undelivered -> the exact crash this module exists to prevent).
+            # purpose: importing client_provider here would pull the whole provider stack
+            # (and its clients) in before the boot socket has even answered).
             if addr.startswith("["):
                 bracket_end = addr.find("]")
                 host = addr[1:bracket_end]
@@ -238,13 +229,9 @@ async def _bootstrap_fetch_once() -> dict | None:
             ping_interval=WEB_RELAY_HEARTBEAT_INTERVAL,
             ping_timeout=WEB_RELAY_HEARTBEAT_TIMEOUT,
         ) as ws:
-            # Auth handshake (with protocol version) - same frame shape as every other path.
-            await ws.send(json.dumps({
-                "type": "auth",
-                "api_key": api_key,
-                "role_type": "client",
-                "protocol_version": PROTOCOL_VERSION,
-            }))
+            # Auth handshake - the ONE shared frame shape (carries the client_version stamp).
+            from client_config.client_version import auth_frame
+            await ws.send(json.dumps(auth_frame(api_key)))
             auth_raw = await asyncio.wait_for(ws.recv(), timeout=WS_HANDSHAKE_TIMEOUT)
             auth_resp = json.loads(auth_raw)
             if not isinstance(auth_resp, dict) or auth_resp.get("type") != "auth_ok":
@@ -260,7 +247,6 @@ async def _bootstrap_fetch_once() -> dict | None:
                     logger.error(f"[BOOTSTRAP] Auth failed: {auth_resp!r}")
                 _status["last_error"] = "SERVER auth rejected (" + str(auth_resp.get("message", "")) + ")"
                 return None
-            _check_protocol(auth_resp, "bootstrap")
             # Apply auth-derived config (context_window -> CONTEXT_WINDOW_TOKENS) exactly
             # like every other auth path does - single mutation point in the coolems shell.
             apply_auth_info(auth_resp, context="bootstrap")
@@ -269,13 +255,34 @@ async def _bootstrap_fetch_once() -> dict | None:
             _last_auth.clear()
             _last_auth.update(auth_resp)
 
-            # Request tools (full response includes framework_sources + shared_hashes).
+            # Request tools (policy only: allowed_tools + role + blocked-libs).
             await ws.send(json.dumps({"type": "tools_request"}))
             resp_raw = await asyncio.wait_for(ws.recv(), timeout=30)
             resp = json.loads(resp_raw)
             if not isinstance(resp, dict) or resp.get("type") != "tools_response":
                 logger.error(f"[BOOTSTRAP] Unexpected response type: {resp!r}")
                 return None
+
+            # CLIENT version check on this same boot socket. A direct auth_ok already
+            # carried the verdict; a relay auth_ok is the relay's own, so the SERVER is
+            # asked here (same relayed request path as tools_request). Tolerant: a
+            # timeout or an unrelated frame just leaves the status unchecked.
+            try:
+                from client_config import CLIENT_VERSION_CHECK_TIMEOUT
+                from client_config.client_version import notify_ui, read_stamp, record_server
+                await ws.send(json.dumps({"type": "client_version_check", "client_hash": read_stamp()}))
+                deadline = time.monotonic() + CLIENT_VERSION_CHECK_TIMEOUT
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    frame = json.loads(await asyncio.wait_for(ws.recv(), timeout=remaining))
+                    if isinstance(frame, dict) and frame.get("type") == "client_version_response":
+                        if record_server(frame):
+                            notify_ui()
+                        break
+            except Exception as e:
+                logger.debug(f"[BOOTSTRAP] CLIENT version check skipped: {type(e).__name__}: {e}")
             return resp
 
     try:
@@ -284,13 +291,8 @@ async def _bootstrap_fetch_once() -> dict | None:
         from client_config import BOOTSTRAP_ATTEMPT_TIMEOUT
         return await asyncio.wait_for(_do_fetch(), timeout=BOOTSTRAP_ATTEMPT_TIMEOUT)
     except ConnectionError as e:
-        # Protocol version mismatch is FATAL - retrying will never fix a version skew.
-        # NOTE: on Windows ConnectionRefusedError/ConnectionResetError are SUBCLASSES of
-        # ConnectionError, so only the explicit "Protocol version mismatch" message (raised
-        # by _check_protocol) is fatal; every other connection error is logged and returns
-        # None so the wait loop retries - that is exactly the SERVER-still-booting case.
-        if "Protocol version mismatch" in str(e):
-            raise
+        # Connection errors are logged and return None so the wait loop retries - that is
+        # exactly the SERVER-still-booting case.
         level, reason = _classify_failure(e)
         logger.log(getattr(logging, level.upper()), f"[BOOTSTRAP] Attempt failed - {reason}")
         _status["last_error"] = "SERVER unreachable - " + reason
@@ -348,7 +350,7 @@ def _all_addresses_loopback() -> bool:
     return True
 
 async def bootstrap_framework() -> dict | None:
-    """Async boot-time framework fetch: get the full tools_response from SERVER.
+    """Async boot-time policy fetch: get the tools_response policy payload from SERVER.
 
     Waits while the SERVER is still booting - budget BOOTSTRAP_MAX_WAIT_SEC (env
     COOLEMS_CLIENT_BOOTSTRAP_MAX_WAIT), backoff BOOTSTRAP_RETRY_INITIAL_DELAY up to
@@ -374,7 +376,7 @@ async def bootstrap_framework() -> dict | None:
         budget = float(BOOTSTRAP_MAX_WAIT_SEC)
 
     target = _target_display()
-    lifecycle(logger, "[BOOTSTRAP] Waiting for COOLEMS SERVER at %s to deliver tools/DNA (budget: %ds)",
+    lifecycle(logger, "[BOOTSTRAP] Waiting for COOLEMS SERVER at %s to deliver the tool policy (budget: %ds)",
               target, int(budget))
 
     # One-time startup diagnostic (2026-10-05 KEY-DRIFT DX): show WHICH outbound key will be
@@ -418,13 +420,13 @@ async def bootstrap_framework() -> dict | None:
             raise
         global _auth_reject_count, _key_mismatch_hint_printed
         if response is not None:
-            # Successful delivery - clear any accumulated auth-rejection diagnostics.
+            # Policy received - clear any accumulated auth-rejection diagnostics.
             _auth_reject_count = 0
             _key_mismatch_hint_printed = False
             waited = time.monotonic() - (deadline - budget)
             lifecycle(
                 logger,
-                "[BOOTSTRAP] SERVER delivered tools/DNA on attempt %d%s", attempt,
+                "[BOOTSTRAP] SERVER delivered the tool policy on attempt %d%s", attempt,
                 (f" after waiting {waited:.0f}s" if waited >= 2 else ""),
             )
             _status["phase"] = "ready"
@@ -482,7 +484,7 @@ async def bootstrap_framework() -> dict | None:
 
     _status["phase"] = "failed"
     if not _status.get("last_error"):
-        _status["last_error"] = f"SERVER did not deliver tools/DNA within {int(budget)}s"
+        _status["last_error"] = f"SERVER did not deliver the tool policy within {int(budget)}s"
     _status["remaining_sec"] = 0.0
     logger.error(
         f"[BOOTSTRAP] Gave up after {attempt} attempts / {int(budget)}s waiting for the SERVER at {target}. "

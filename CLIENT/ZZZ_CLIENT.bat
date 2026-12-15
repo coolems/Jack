@@ -74,7 +74,9 @@ for /f "tokens=5" %%a in ('netstat -ano ^| findstr :8000 ^| findstr LISTENING') 
 timeout /t 2 /nobreak >nul
 
 REM --- Start the client application ---
-python code_client.py %*
+REM python -m client_updater is the FROZEN launcher: no pending update -> it starts
+REM code_client.py; pending.json present -> it runs the update and starts the new client.
+python -m client_updater %*
 
 echo.
 echo ========================================
