@@ -55,10 +55,10 @@ window.EMPTY_IO = EMPTY_IO;
  *                                 model emits it as text; the tool row already shows the call,
  *   '[SYSTEM NOTICE] ...'      - loop plumbing; it belongs to a notice row, not the answer.
  *
- * THE COMPLETION MARKER IS NOT SCRUBBED (restored 2026-11-08, user request: "i want to have
- * this as it was before - i do not like code that hides it"). 'Agentic AI: TASK DONE' is the
- * signal that stopped the loop, so it must stay visible in the answer - it is the proof of why
- * the turn ended. Only markup and notice lines are removed.
+ * THE LEGACY COMPLETION MARKER IS NOT SCRUBBED (restored 2026-11-08, user request: older
+ * answers carry 'Agentic AI: TASK DONE', the marker the loop used to complete on). Completion
+ * is now structural (a reply with no tool call ends the turn). Only markup and notice lines
+ * are removed.
  *
  * EXACT-SHAPE matching only, so prose that merely mentions one of these words survives.
  * Mirrors app/turn_log.py `scrub_ai_text()` - the backend scrubs the persisted rows, this

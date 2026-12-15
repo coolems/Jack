@@ -40,7 +40,7 @@ class SameToolGuardTests(unittest.TestCase):
         self.assertIn("[SYSTEM NOTICE]", notice)
         self.assertIn("grep", notice)
         self.assertIn("6 times in a row", notice)
-        self.assertIn("Agentic AI: TASK DONE", notice)
+        self.assertIn("final answer without calling a tool", notice)
 
     def test_different_tool_resets_run(self):
         g = _guard(limit=6)

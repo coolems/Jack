@@ -579,10 +579,11 @@ const CycleShell = {
      * Paint a SETTLED segment (a speech row, the end of the turn, or a DB rebuild): markdown,
      * with the `.live` class dropped. The live streaming path is _paintLive() below.
      *
-     * THE MARKER SCRUB (2026-11-08): a protocol marker can be SPLIT across two streamed
-     * chunks ('... Agentic AI' + ': TASK DONE'), so per-chunk scrubbing alone lets the first
-     * half through. The accumulated text is scrubbed here, at paint time, where the whole
-     * block is assembled. Cheap guard: the regexes only run when a sentinel is present.
+     * THE MARKER SCRUB (2026-11-08): a protocol line can be SPLIT across two streamed chunks
+     * (a legacy '... Agentic AI' + ': TASK DONE' marker or a split [LANG:xx] tag), so per-chunk
+     * scrubbing alone lets the first half through. The accumulated text is scrubbed here, at
+     * paint time, where the whole block is assembled. Cheap guard: the regexes only run when a
+     * sentinel is present.
      */
     _paint(el, markdown) {
         el.dataset.raw = el.dataset.raw || '';

@@ -86,8 +86,8 @@ class RepeatToolCallGuard:
                 f"[SYSTEM NOTICE] You have called '{tool_name}' {self._same_tool_run} times in a "
                 "row with different arguments. Read the tool results already in your context "
                 "carefully - they likely already contain what you need. Do not keep re-issuing "
-                f"'{tool_name}': change your approach, or if the task is finished, begin with "
-                "'Agentic AI: TASK DONE'."
+                f"'{tool_name}': change your approach, or if the task is finished, give your "
+                "final answer without calling a tool."
             )
             self._last_tool = None
             self._same_tool_run = 0

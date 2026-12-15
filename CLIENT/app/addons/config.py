@@ -6,7 +6,7 @@ save; a bad entry is reported, never written. Nothing is enabled by default.
 
 Shape (per addon):
   tts: name, enabled, provider (supertonic|openai), model, speed, total_steps,
-       silence_duration, detect_language, gender (male|female),
+       silence_duration, gender (male|female),
        voice_male, voice_female (the voice used for the chosen gender - the
        answer's language never changes the voice),
        min_words (a sentence chunk shorter than this merges with the next one
@@ -57,7 +57,6 @@ class TtsConfig:
     speed: float = 1.0                    # 0.5 - 2.0
     total_steps: int = 10                 # 1 - 100 (synthesis quality)
     silence_duration: float = 0.3         # 0.0 - 2.0 s between chunks
-    detect_language: bool = True          # auto-detect the language from the text
     gender: str = "male"                  # male | female - the voice speaks EVERY language
     voice_male: str = "M1"                # supertonic voice used when gender=male
     voice_female: str = "F1"              # supertonic voice used when gender=female
@@ -144,7 +143,6 @@ def _entry(raw: Any, problems: List[str]) -> Optional[Any]:
             speed=_clamp(raw.get("speed", 1.0), 0.5, 2.0, 1.0),
             total_steps=_int_clamp(raw.get("total_steps", 10), 1, 100, 10),
             silence_duration=_clamp(raw.get("silence_duration", 0.3), 0.0, 2.0, 0.3),
-            detect_language=bool(raw.get("detect_language", True)),
             gender=gender,
             voice_male=vm,
             voice_female=vf,
@@ -256,7 +254,7 @@ def _entry_dict(e: Any) -> Dict[str, Any]:
         return {
             "name": e.name, "enabled": bool(e.enabled), "provider": e.provider,
             "model": e.model, "speed": e.speed, "total_steps": e.total_steps,
-            "silence_duration": e.silence_duration, "detect_language": e.detect_language,
+            "silence_duration": e.silence_duration,
             "gender": e.gender, "voice_male": e.voice_male, "voice_female": e.voice_female,
             "min_words": e.min_words,
             "speaker": e.speaker,

@@ -25,87 +25,12 @@ from client_config import (
     IMAGE_TOKENS_PER_512PX,
 )
 from app.db_manager import get_db_connection
+from utils.base64_sanitizer import sanitize_base64_in_string
 
 logger = logging.getLogger("COOLEMS.History")
 
 # ---- Core functions ------
 
-def _sanitize_base64_in_string(content: str) -> str:
-        """Remove base64 image data from string content and replace with lightweight reference.
-
-                Defense-in-depth: catches any base64 that slipped through tool_executor sanitization.
-
-                CRITICAL: Python str(dict) uses SINGLE quotes ('), not double quotes (").
-                The regex must match BOTH formats since tool results may come as either.
-
-                The whole key:value pair (through the closing quote) is consumed, mirroring
-                tool_executor._sanitize_image_result: replacing only the opening-quote span
-                would leave the base64 value behind and make the result LONGER than the input.
-
-                Args:
-                    content: String content (may contain base64 from tool results).
-
-                Returns:
-                    Sanitized string with base64 replaced by references.
-
-
-        """
-        import re as _re
-
-        BASE64_THRESHOLD = 10000
-
-        # Match BOTH Python dict single quotes AND JSON double quotes:
-        #   'image_base64': '...'  (Python str(dict))
-        #   "image_base64": "..."  (JSON)
-        pattern = _re.compile(r"""['"](\w*base64\w*)['"]\s*:\s*(["'])""")
-
-        # Filename hint for the reference - search once, not per match.
-        filename = "image"
-        path_match = _re.search(
-            r"""['"](?:screenshot_path|filepath|path)['"]\s*:\s*['"]([^'"]+)['"]""", content
-        )
-        if path_match:
-            import os as _os
-            filename = _os.path.basename(path_match.group(1))
-
-        parts = []
-        last_end = 0
-
-        for match in pattern.finditer(content):
-            key = match.group(1)
-            quote_char = match.group(2)  # ' or " -- the quote used for values
-
-            # Find the closing quote of the base64 value (handle escaped quotes)
-            value_start = match.end()  # first char AFTER opening quote
-            pos = value_start
-            while pos < len(content):
-                if content[pos] == '\\' and pos + 1 < len(content):
-                    pos += 2
-                    continue
-                if content[pos] == quote_char:
-                    break
-                pos += 1
-
-            base64_value = content[value_start:pos]
-
-            if len(base64_value) >= BASE64_THRESHOLD:
-                # Consume the ENTIRE pair: from match start through closing quote.
-                parts.append(content[last_end:match.start()])
-                replacement = (
-                    f"{quote_char}{key}{quote_char}: "
-                    f"{quote_char}[image: {filename} ({len(base64_value):,} chars sanitized)]{quote_char}"
-                )
-                parts.append(replacement)
-                last_end = pos + 1
-
-        if not parts:
-            return content  # No replacements made
-
-        parts.append(content[last_end:])  # Everything after last replacement
-        return ''.join(parts)
-
-
-    
 def estimate_message_tokens(msg: dict) -> int:
     """Estimate the token cost of one message dict (CACHED on the dict as `_est_tokens`).
 
@@ -128,11 +53,9 @@ def estimate_message_tokens(msg: dict) -> int:
     if isinstance(msg.get("content"), str):
         content = msg["content"]
 
-        # CRITICAL FIX: Sanitize base64 data before counting tokens.
-        # Tool results may contain massive base64 strings that should NOT
-        # be counted as real token cost (they get sanitized anyway).
-        if 'base64' in content.lower() and len(content) > 10000:
-            content = _sanitize_base64_in_string(content)
+        # Sanitize base64 data before counting tokens: a screenshot blob is replaced by
+        # its short reference and costs ~10 tokens, not its base64 length.
+        content = sanitize_base64_in_string(content)
 
         tokens += estimate_tokens(content)
     elif isinstance(msg.get("content"), list):
@@ -181,38 +104,54 @@ def invalidate_message_tokens(msg: dict) -> None:
         msg.pop("_est_tokens", None)
 
 
+def effective_history_budget(
+    max_tokens: Optional[int] = None,
+    reserve_for_system: int = SYSTEM_PROMPT_TOKENS_ESTIMATE,
+) -> int:
+    """Token budget left for history messages once the system-prompt reserve is taken out."""
+    if max_tokens is None:
+        max_tokens = max_history_tokens()
+
+    budget = max_tokens - reserve_for_system
+    if budget <= 0:
+        budget = max_tokens
+    return budget
+
+
 def trim_history_to_token_limit(
     messages: List[Dict],
     max_tokens: Optional[int] = None,
     reserve_for_system: int = SYSTEM_PROMPT_TOKENS_ESTIMATE,
 ) -> List[Dict]:
-    """Return a sub-list of *messages* that fits within *max_tokens* tokens.
+    """Return the longest suffix of *messages* that fits within *max_tokens* tokens.
     The most-recent messages are kept; the oldest are dropped.
 
     There is NO minimum-message floor: if the budget requires it,
     every message may be dropped and only system prompt + current user prompt
     remain - same contract as safe_trim_history() in utils/history_trimmer.py.
+
+    One estimate pass + a single forward scan to find the cut index (O(n)).
     """
-    if max_tokens is None:
-        max_tokens = max_history_tokens()
+    budget = effective_history_budget(max_tokens, reserve_for_system)
 
-    effective_budget = max_tokens - reserve_for_system
-    if effective_budget <= 0:
-        effective_budget = max_tokens
-
-    # Quick path - already fits
-    total = sum(estimate_message_tokens(m) for m in messages)
-    if total <= effective_budget:
+    weights = [estimate_message_tokens(m) for m in messages]
+    total = sum(weights)
+    if total <= budget:
         return messages
 
-    # Trim oldest first until the token budget fits (no minimum-message floor).
-    trimmed = list(messages)
-    while sum(estimate_message_tokens(m) for m in trimmed) > effective_budget:
-        trimmed.pop(0)
+    # Walk oldest-first and advance the cut while the remaining suffix is still too
+    # big; the result is the longest suffix that fits (weights are always positive).
+    removed = 0
+    cut = 0
+    count = len(weights)
+    while cut < count and total - removed > budget:
+        removed += weights[cut]
+        cut += 1
 
+    trimmed = messages[cut:]
     logger.info(
         f"History trimmed: {len(messages)} -> {len(trimmed)} messages "
-        f"({sum(estimate_message_tokens(m) for m in trimmed)} tokens)"
+        f"({total - removed} tokens)"
     )
     return trimmed
 
@@ -248,7 +187,7 @@ def sanitize_images_in_history(messages: List[Dict]) -> List[Dict]:
         # CRITICAL FIX: Also sanitize base64 data in string content (from tool results)
         if isinstance(new_msg.get("content"), str):
             original_content = new_msg["content"]
-            sanitized_content = _sanitize_base64_in_string(original_content)
+            sanitized_content = sanitize_base64_in_string(original_content)
 
             if len(sanitized_content) < len(original_content):
                 saved_chars = len(original_content) - len(sanitized_content)
@@ -289,73 +228,126 @@ def count_messages_for_conv(
         conn.close()
 
 
+#: Rows per query in the newest-first history loader. The loader stops as soon as the token
+#: budget is filled, so a long conversation is read from its tail instead of transferring
+#: the whole transcript on every turn.
+HISTORY_LOAD_BATCH_ROWS = 100
+
+
+def _row_to_history_message(row, conv_id: str) -> Optional[Dict]:
+    """Build one history message dict from a DB row; None when the row must be skipped."""
+    role, content, media_urls, file_contents = row
+    msg: Dict = {"role": role, "content": content or ""}
+
+    # Re-attach image paths (stored as media_urls JSON) so the
+    # agentic / normal mode can re-load them when *needed*.
+    if media_urls:
+        try:
+            paths = json.loads(media_urls)
+            if paths:
+                msg["_image_paths"] = paths
+        except (json.JSONDecodeError, TypeError):
+            logger.debug("Parse/decode error ignored at CLIENT/utils/history_manager.py:191")
+
+    # Re-attach file contents reference
+    if file_contents:
+        try:
+            fc = json.loads(file_contents)
+            if fc:
+                msg["_file_contents"] = fc
+        except (json.JSONDecodeError, TypeError):
+            logger.debug("Parse/decode error ignored at CLIENT/utils/history_manager.py:200")
+
+    # An assistant turn with no content, images or files is useless to the model and
+    # INVALID on strict backends (DeepSeek: HTTP 400 "content, tool_calls or
+    # reasoning_content must be set"). Such a row can exist when a reasoning model spent
+    # its whole output budget thinking and returned an empty answer. Drop it instead of
+    # re-sending it - provider-agnostic, so no backend ever sees a bare assistant turn.
+    if (role == "assistant" and not (content or "").strip()
+            and not media_urls and not file_contents):
+        logger.warning(
+            f"[HISTORY] dropping empty assistant message (id-less row, conv={conv_id}) "
+            "before it is sent to the provider"
+        )
+        return None
+
+    return msg
+
+
 def load_conversation_history(
     conv_id: str,
     max_tokens: Optional[int] = None,
     include_images: bool = False,
     db_path: str = None,
 ) -> List[Dict]:
-    """Load messages from the DB for *conv_id*, apply token-aware trimming,
-    and optionally strip image base64 data.
+    """Load the newest DB messages of *conv_id* that fit the history token budget.
 
-    Returns a list of dicts suitable for sending to Ollama.
+    Reads newest-first in bounded LIMIT batches (keyset-paginated on timestamp, rowid)
+    and stops at the first message that no longer fits the effective budget - the same
+    longest-suffix selection as trim_history_to_token_limit, without loading the whole
+    transcript. Returns messages oldest-first (provider order) with optional base64 strip.
     """
     if db_path is None:
         db_path = DB_PATH
 
+    budget = effective_history_budget(max_tokens)
+
     conn = get_db_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT role, content, media_urls, file_contents "
-            "FROM messages WHERE conversation_id = ? ORDER BY timestamp, rowid",
-            (conv_id,),
-        )
-        rows = cursor.fetchall()
+        kept_rev: List[Dict] = []
+        total = 0
+        scanned = 0
+        last_ts = None
+        last_rowid = None
+        while True:
+            if last_ts is None:
+                cursor.execute(
+                    "SELECT rowid, timestamp, role, content, media_urls, file_contents "
+                    "FROM messages WHERE conversation_id = ? "
+                    "ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+                    (conv_id, HISTORY_LOAD_BATCH_ROWS),
+                )
+            else:
+                cursor.execute(
+                    "SELECT rowid, timestamp, role, content, media_urls, file_contents "
+                    "FROM messages WHERE conversation_id = ? "
+                    "AND (timestamp < ? OR (timestamp = ? AND rowid < ?)) "
+                    "ORDER BY timestamp DESC, rowid DESC LIMIT ?",
+                    (conv_id, last_ts, last_ts, last_rowid, HISTORY_LOAD_BATCH_ROWS),
+                )
+            rows = cursor.fetchall()
+            if not rows:
+                break
+
+            budget_full = False
+            for rowid, ts, role, content, media_urls, file_contents in rows:
+                last_ts, last_rowid = ts, rowid
+                scanned += 1
+                msg = _row_to_history_message(
+                    (role, content, media_urls, file_contents), conv_id
+                )
+                if msg is None:
+                    continue
+                cost = estimate_message_tokens(msg)
+                if total + cost > budget:
+                    budget_full = True
+                    break
+                kept_rev.append(msg)
+                total += cost
+
+            if budget_full or len(rows) < HISTORY_LOAD_BATCH_ROWS:
+                break
     finally:
         conn.close()
 
-    messages: List[Dict] = []
-    for row in rows:
-        role, content, media_urls, file_contents = row
-        msg: Dict = {"role": role, "content": content or ""}
+    messages = list(reversed(kept_rev))
 
-        # Re-attach image paths (stored as media_urls JSON) so the
-        # agentic / normal mode can re-load them when *needed*.
-        if media_urls:
-            try:
-                paths = json.loads(media_urls)
-                if paths:
-                    msg["_image_paths"] = paths
-            except (json.JSONDecodeError, TypeError):
-                logger.debug("Parse/decode error ignored at CLIENT/utils/history_manager.py:191")
-
-        # Re-attach file contents reference
-        if file_contents:
-            try:
-                fc = json.loads(file_contents)
-                if fc:
-                    msg["_file_contents"] = fc
-            except (json.JSONDecodeError, TypeError):
-                logger.debug("Parse/decode error ignored at CLIENT/utils/history_manager.py:200")
-
-        # An assistant turn with no content, images or files is useless to the model and
-        # INVALID on strict backends (DeepSeek: HTTP 400 "content, tool_calls or
-        # reasoning_content must be set"). Such a row can exist when a reasoning model spent
-        # its whole output budget thinking and returned an empty answer. Drop it instead of
-        # re-sending it - provider-agnostic, so no backend ever sees a bare assistant turn.
-        if (role == "assistant" and not (content or "").strip()
-                and not media_urls and not file_contents):
-            logger.warning(
-                f"[HISTORY] dropping empty assistant message (id-less row, conv={conv_id}) "
-                "before it is sent to the provider"
-            )
-            continue
-
-        messages.append(msg)
-
-    # Token-aware trim
-    messages = trim_history_to_token_limit(messages, max_tokens=max_tokens)
+    if scanned > len(messages):
+        logger.info(
+            f"History trimmed: scanned {scanned} newest rows -> kept "
+            f"{len(messages)} messages ({total} tokens, budget {budget})"
+        )
 
     # Strip base64 images from history (keep only references)
     if not include_images:

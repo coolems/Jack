@@ -589,6 +589,17 @@ function handleWebSocketMessage(data, ownerConvId) {
         return;
     }
 
+    // ===== FINAL-ANSWER LANGUAGE HEADER ==========================================
+    // The model opens its final answer with [LANG:xx]. The transport strips that header
+    // and sends the language HERE, before the answer's first content chunk: for the
+    // auto-speaker this frame is the "final answer started" signal + the language.
+    if (data.type === 'lang') {
+        if (typeof VoiceUI !== 'undefined' && (!st || !st.inReplay)) {
+            VoiceUI.onStreamLang(convId, data.lang || '');
+        }
+        return;
+    }
+
     // ===== AI stream ============================================================
     // Inside a block: chunks go to that turn's AI-response strip (visible while collapsed).
     // Outside a block (a normal one-shot turn): the plain streaming answer bubble.

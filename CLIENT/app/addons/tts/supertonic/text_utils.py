@@ -1,4 +1,4 @@
-"""Text sanitization + language auto-detection for the Supertonic engine.
+"""Text sanitization for the Supertonic engine.
 
 sanitize_for_lang(text, lang) - per-language character fixes BEFORE synthesis.
   German (de) fix list (discovered by testing): eszett->ss, curly quotes->straight,
@@ -10,22 +10,10 @@ sanitize_for_lang(text, lang) - per-language character fixes BEFORE synthesis.
   Stripping the diacritics (the old code) forced plain ASCII - the "Romanian
   voices are missing their diacritics" bug.
 
-detect_language(text, fallback) - character-fingerprint scan (microseconds, no ML):
-  Romanian diacritics (ă/â/î/ș/ț, incl. legacy cedilla ş/ţ) exist ONLY in Romanian.
-  German: eszett is German-only; umlauts (ä/ö/ü) are ambiguous in the world's
-  languages (Swedish/Danish) but NEVER occur in English or Romanian, so within our
-  language set a single umlaut already means German. Cyrillic letters -> Russian.
-  Everything else -> fallback.
 """
 
 import re
 from typing import List
-
-#: Romanian diacritics (composed + legacy cedilla + uppercase). Exists ONLY in ro.
-_RO_CHARS = set("ăâîșțĂÂÎȘȚşţŞŢ")
-_DE_UMLAUTS = set("äöü")
-#: Cyrillic block (incl. Ё/ё). Marks Russian within our language set.
-_CYRILLIC = set("абвгдежзийклмнопрстуфхцчшщъыьэюяёАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯЁ")
 
 #: supertonic-2's unicode indexer has NO Romanian diacritics (verified against its
 #: unicode_indexer.json: ă/â/î/ș/ț all map to -1). supertonic-3 tokenizes them via
@@ -84,20 +72,6 @@ def sanitize_for_lang(text: str, lang: str, model: str = "supertonic-3") -> str:
     text = re.sub(r"[\r\n\t]+", " ", text)
     text = re.sub(r"[ ]{2,}", " ", text)
     return text.strip()
-
-
-def detect_language(text: str, fallback: str = "en") -> str:
-    """Character-fingerprint detection (see module docstring)."""
-    if not text:
-        return fallback
-    sample = text[:2000]  # fingerprints appear early; cap the scan
-    if any(c in _RO_CHARS for c in sample):
-        return "ro"
-    if "ß" in sample or any(c in _DE_UMLAUTS for c in sample):
-        return "de"
-    if any(c in _CYRILLIC for c in sample):
-        return "ru"
-    return fallback
 
 
 #: Hard cap on one synthesis chunk. The model raises above ~1024 tokens per chunk
@@ -164,10 +138,11 @@ _NOISE_RE = re.compile(
     "|[\U0001f000-\U0001faff]"
 )
 
-#: The loop's stop marker and the response-language tag are instructions to the
-#: client, never content to be read out. The browser strips them before speaking;
-#: the server strips them too so ANY caller of the engine (a model tool calling
-#: reg.speak with a raw final answer) gets the same clean speech.
+#: The response-language tag and the legacy completion marker (older persisted
+#: answers still carry it) are instructions to the client, never content to be read
+#: out. The browser strips them before speaking; the server strips them too so ANY
+#: caller of the engine (a model tool calling reg.speak with a raw final answer)
+#: gets the same clean speech.
 _META_RE = re.compile(
     r"(?i)Agentic AI\s*[:.]?\s*TASK DONE|\[LANG:\s*[a-z]{2}\]",
 )

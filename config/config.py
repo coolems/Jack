@@ -322,7 +322,7 @@ LLAMA_SERVER_FIT: str = "on"                 # Fit mode: 'on' adjusts unset args
 LLAMA_SERVER_TEMP: float = 0.6               # Generation temperature (single source of truth for default temp)
 LLAMA_SERVER_REPEAT_PENALTY: float = 1.1     # Repeat penalty for generation
 LLAMA_SERVER_MAX_NEW_TOKENS: int = 32768     # Max new tokens per request (CONTEXT-GUARD clamps it down when free context room is smaller)
-LLAMA_MIN_SAFE_MAX_TOKENS: int = 2048        # CONTEXT-GUARD floor: never clamp output below this. Was a hardcoded 1024, which was too small for a full multi-image answer + TASK DONE marker (2026-09-10 truncation-loop fix).
+LLAMA_MIN_SAFE_MAX_TOKENS: int = 2048        # CONTEXT-GUARD floor: never clamp output below this. Was a hardcoded 1024, which was too small for a full multi-image answer (2026-09-10 truncation-loop fix).
 
 # --- Reasoning / Thinking Mode ---
 LLAMA_SERVER_REASONING: bool = False         # Enable reasoning/thinking mode

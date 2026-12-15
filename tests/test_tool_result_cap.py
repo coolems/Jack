@@ -148,7 +148,7 @@ class ToolExecutorWiringTests(unittest.TestCase):
 
     def test_cap_runs_after_sanitize_and_before_the_error_marker_checks(self):
         src = (REPO / "CLIENT" / "logic" / "tool_executor.py").read_text(encoding="utf-8")
-        i_sanitize = src.index("result_str = _sanitize_image_result(result_str)")
+        i_sanitize = src.index("result_str = sanitize_base64_in_string(result_str)")
         i_cap = src.index("result_str = cap_tool_result(tool_name, result_str)")
         i_abort_check = src.index("result_str.startswith(PYEXEC_ABORT_RESULT_PREFIX)")
         self.assertLess(i_sanitize, i_cap)

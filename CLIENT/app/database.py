@@ -227,6 +227,13 @@ def init_db(db_path: str):
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id)"
         )
+        # (2026-12-15) the history loader walks the newest messages first
+        # (ORDER BY timestamp DESC, rowid DESC LIMIT n); this composite index serves
+        # that order directly instead of sorting the whole conversation.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_conversation_ts "
+            "ON messages(conversation_id, timestamp)"
+        )
         migrate_workspace_ids(cursor)
         conn.commit()
         logger.info("Database initialized successfully")

@@ -9,7 +9,7 @@ The tab reads/writes CLIENT/client_config/addons.json (MCP pattern):
 The services (used by the UI mic button / playback, later by model tools):
   POST /api/addons/transcribe -> multipart audio upload -> {"text": "..."}
   GET  /api/addons/speech     -> ?text=...&voice=...&lang=... -> audio bytes
-                                 (lang='' auto-detects the language from the text)
+                                 (lang='' speaks English)
 
 Security model: enabling an addon is a HUMAN decision made in this UI. Local
 providers never touch the network; the OpenAI providers send audio to OpenAI and
@@ -141,8 +141,8 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
     async def speech(text: str = "", voice: str = "", lang: str = ""):
         """Text -> audio bytes via the active TTS.
 
-        lang: '' = auto-detect the language from the text (when detect_language is
-        on), or an ISO 639-1 code ('en'/'de'/'ro'/'ru'/...) to force.
+        lang: an ISO 639-1 code ('en'/'de'/'ro'/'ru'/...) - the answer's [LANG:xx]
+        header code; '' speaks English.
         voice: '' = the configured gender's voice from config."""
         from app.addons.registry import get_registry
 

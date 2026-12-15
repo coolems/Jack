@@ -1,6 +1,7 @@
 """COOLEMS CLIENT - shared utility modules.
 
 Sub-modules:
+    base64_sanitizer - the ONE sanitizer for base64 image blobs embedded in text
     history_manager  - conversation history loading/trimming (token budgets)
     history_trimmer  - token-aware message trimming helpers
     retry            - generic retry-with-backoff decorator/helpers

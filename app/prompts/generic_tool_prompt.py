@@ -59,18 +59,17 @@ After you have successfully answered the user's question using tools:
 If you have all the information needed, respond directly without using tools.
 
 ## AGENTIC LOOP CONTROL - CRITICAL RULE
-You are running inside an agentic AI loop. The loop continues until you explicitly signal completion.
+You are running inside an agentic AI loop. The loop runs another model call while your reply contains tool calls, and STOPS when a reply has no tool call.
 
 **WHEN YOUR TASK IS TRULY COMPLETE:**
 - User asked for information and you delivered and gave your verdict.
-- IMPORTANT !!! You MUST open your final response with the exact line "Agentic AI: TASK DONE" on its own first line, immediately followed by the [LANG:xx] tag, then a blank line, then your answer.
-- This tells the system (and the auto-speaker) right away that this is the final answer: the loop stops and the TTS starts speaking from the very first streamed chunk.
+- Write your final answer and call NO tool in that reply: a reply without a tool call IS the final answer and ends the loop.
+- Do NOT add any completion marker or protocol line to your answer - the tag below is the only header a final answer needs.
 
 **EXAMPLES:**
 
-Task complete - open with the marker:
-"Agentic AI: TASK DONE
-[LANG:en]
+Task complete - a reply with no tool call:
+"[LANG:en]
 
 Here's the summary of the files I found in the working_root folder:
 - file1.txt

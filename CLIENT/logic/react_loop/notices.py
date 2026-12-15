@@ -34,7 +34,6 @@ _TTL_BY_KIND: Dict[str, Optional[int]] = {
     "context_guardian": None,   # removed when the guardian re-arms / context recovers
     "context_recovery": 3,
     "truncation_resume": 3,
-    "thinking_stall": 3,
     "same_tool_spin": 3,
     "oversized_tool_args": 2,
     "markup_invalid": 2,
@@ -160,10 +159,7 @@ def context_recovery_text() -> str:
 
 
 def truncation_resume_text(instruction: str) -> str:
-    return (
-        "[SYSTEM NOTICE] " + instruction
-        + " Begin with 'Agentic AI: TASK DONE' only when the task is finished."
-    )
+    return "[SYSTEM NOTICE] " + instruction
 
 
 def oversized_tool_args_text(names: List[str], max_chars: int) -> str:
@@ -204,27 +200,7 @@ def context_guardian_text(
         "Write a plan file (plan_<YYYYMMDD_HHMM>_continue.md - write_file with path='' puts it in .temp/plans/) that captures: "
         "(1) what is already DONE, (2) the exact remaining steps to finish the task, and "
         "(3) any context/decisions needed to continue in the next work loop. "
-        "Then begin your response with 'Agentic AI: TASK DONE' so we can resume from that plan later."
-    )
-
-
-def thinking_stall_text(
-    consecutive_replies: int,
-    pct_now: int,
-    current_tokens: int,
-    window_tokens: int,
-    free_tokens: int,
-) -> str:
-    return (
-        f"[SYSTEM NOTICE] You sent {consecutive_replies} replies in a row with no tool "
-        f"call and no completion marker, so this run is treated as stalled. This is NOT a "
-        f"context limit - the window is at {pct_now}% ({current_tokens} of {window_tokens} tokens, "
-        f"{free_tokens} still free). "
-        "If the task is finished: provide your final answer and begin with "
-        "'Agentic AI: TASK DONE'. If it is NOT finished: do NOT claim completion - write a "
-        "plan file (plan_<YYYYMMDD_HHMM>_continue.md - write_file with path='' puts it in .temp/plans/) naming what is "
-        "done and the exact remaining steps, then begin with 'Agentic AI: TASK DONE' so the "
-        "next run can resume from that plan."
+        "Then give your final response with no tool call so we can resume from that plan later."
     )
 
 

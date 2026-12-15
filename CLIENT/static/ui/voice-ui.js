@@ -18,11 +18,10 @@
  *
  *  SPEAKER (🔊) - toggle. While on, every turn that ends with a final answer is
  *    spoken via GET /api/addons/speech - tool calls in the turn do not matter.
- *    The answer's language comes from the model's [LANG:xx] tag (the system
- *    prompt makes every final answer open with it) - the TTS is FORCED to that
- *    language, never guessed from diacritics; the old fingerprint scan runs only
- *    when a tag is missing. The tag and the "Agentic AI: TASK DONE" marker are
- *    stripped before speaking. The answer is split into sentences and spoken one
+ *    The answer's language comes from the model's [LANG:xx] header: the transport
+ *    strips that header from the text and sends the language as a `lang` frame
+ *    (the signal that the final answer started streaming). A reply without the
+ *    header is spoken in English. The answer is split into sentences and spoken one
  *    after another out of a rolling buffer that keeps the next STREAM_BUFFER_SENTENCES
  *    sentences synthesized ahead of the one playing (refilled until the last sentence
  *    was spoken), so the player never waits on the TTS between sentences. A new
@@ -86,7 +85,7 @@ const VoiceUI = (() => {
     // silent: after this long without a new sentence the first one is spoken anyway.
     const STREAM_START_GRACE_MS = 1200;
 
-    let stream = null;             // streaming speech state { convId, buf, lang, active, agentic, seq,
+    let stream = null;             // streaming speech state { convId, buf, lang, active, seq,
                                    //   sentences, ready, waiters, fetchIdx, playIdx, playing,
                                    //   playChain, lastSentenceAt, done }
 
@@ -409,8 +408,7 @@ const VoiceUI = (() => {
         }
     }
 
-    /** Split a final answer into speakable sentences: strip the
-        "Agentic AI: TASK DONE" marker and the [LANG:xx] tag, terminate every
+    /** Split a final answer into speakable sentences: terminate every
         bare line end, break on . ! ?, drop empty pieces, then merge chunks
         shorter than ttsMinWords words with the NEXT one (a trailing short chunk
         joins the previous) - the mirror of the server-side split_into_sentences,
@@ -420,10 +418,7 @@ const VoiceUI = (() => {
         ~2000-char chunk that crashes the model (ONNX 500) or gets its tail cut
         at the ~23 s ceiling - and a 500 used to abort the WHOLE remaining answer. */
     function _splitSentences(text) {
-        const clean = (text || '')
-            .replace(/Agentic AI:\s*TASK DONE/gi, '')
-            .replace(/\[LANG:\s*[a-z]{2}\]/i, '')
-            .trim();
+        const clean = (text || '').trim();
         if (!clean) return [];
         const parts = _terminateLines(_speakablePunct(clean))
             .split(/(?<=[.!?])\s+/).map(s => s.trim())
@@ -566,30 +561,6 @@ const VoiceUI = (() => {
         return capped;
     }
 
-    /** The answer's language, from the model's [LANG:xx] tag (the system prompt
-        makes every final answer open with it). This is the AUTHORITATIVE source:
-        the TTS is forced to that language instead of guessing. '' when the model
-        omitted the tag - only then does the diacritic fallback below apply. */
-    function _extractLangTag(text) {
-        // The tag sits right below the "Agentic AI: TASK DONE" marker, so it is
-        // within the first ~100 chars (not necessarily at position 0).
-        const m = /\[LANG:\s*([a-z]{2})\]/i.exec((text || '').slice(0, 100));
-        return m ? m[1].toLowerCase() : '';
-    }
-
-    /** Legacy fallback (kept ONLY for answers with no [LANG:xx] tag): mirror of
-        the server fingerprint (app/addons/tts/supertonic/text_utils
-        detect_language): RO diacritics -> 'ro', ß/umlauts -> 'de', Cyrillic -> 'ru',
-        else '' (the server decides, and it falls back to English). Detected ONCE on
-        the WHOLE answer and passed to every sentence: a German sentence without
-        umlauts would be detected as English on its own and get the wrong voice. */
-    function _detectAnswerLang(text) {
-        if (/[ăâîșțĂÂÎȘȚ]/.test(text)) return 'ro';
-        if (/[ßäöüÄÖÜ]/.test(text)) return 'de';
-        if (/[а-яА-ЯёЁ]/.test(text)) return 'ru';
-        return '';
-    }
-
     /** One sentence -> an object URL. Aborts after FETCH_TIMEOUT_MS: a request that
         never settles would otherwise block the serialized speak queue FOREVER
         (only a page reload recovers - the "speaking stopped for good" bug). The
@@ -626,12 +597,10 @@ const VoiceUI = (() => {
         synthesized (prefetched), so there is no silence between sentences.
         A new answer stops the current one immediately. A sentence whose request
         fails (model 500 / 20 s timeout) is SKIPPED - the rest still plays. */
-    function speak(text) {
+    function speak(text, lang) {
         const sentences = _splitSentences(text);
         if (!sentences.length) return;
-        // The model's [LANG:xx] tag decides; the diacritic fingerprint is only
-        // the fallback for an answer that arrived without a tag.
-        const lang = _extractLangTag(text) || _detectAnswerLang(text);
+        const speakLang = lang || 'en';
         const seq = ++speakSeq;
         _stopPlayback();   // stop the currently playing answer now (also wakes its loop)
         speakQueue = speakQueue.then(async () => {
@@ -653,10 +622,10 @@ const VoiceUI = (() => {
                         } catch (e) {
                             // A failed PREFETCH is no reason to skip the sentence -
                             // fetch it now, like a sentence that had no prefetch at all.
-                            url = await _fetchSpeech(sentences[i], lang);
+                            url = await _fetchSpeech(sentences[i], speakLang);
                         }
                     } else {
-                        url = await _fetchSpeech(sentences[i], lang);
+                        url = await _fetchSpeech(sentences[i], speakLang);
                     }
                 } catch (e) {
                     if (seq !== speakSeq || !spkOn) return;   // superseded, or the user stopped
@@ -679,7 +648,7 @@ const VoiceUI = (() => {
                     const stale = pending;
                     if (stale && stale.url) URL.revokeObjectURL(stale.url);
                     const slot = { idx: i + 1, url: '', claimed: false,
-                                   promise: _fetchSpeech(sentences[i + 1], lang) };
+                                   promise: _fetchSpeech(sentences[i + 1], speakLang) };
                     pending = slot;
                     slot.promise.then(u => {
                         slot.url = u;
@@ -738,8 +707,9 @@ const VoiceUI = (() => {
 
     // ===== STREAMING SPEECH (2026-12-12) =========================================
     // Speak the final answer AS IT STREAMS, instead of waiting for the whole turn.
-    // The "Agentic AI: TASK DONE" marker OPENS the final answer, so the first
-    // streamed chunk already says "this is the answer - start talking".
+    // The transport's `lang` frame (the stripped [LANG:xx] answer header) says "this is
+    // the final answer - start talking" and carries the language, so speech begins from
+    // the answer's first streamed sentence, before the answer is complete.
     //
     // (2026-12-29) JITTER BUFFER: the speaker no longer starts on the very first
     // sentence. Playback opens once STREAM_BUFFER_SENTENCES sentences are
@@ -748,15 +718,6 @@ const VoiceUI = (() => {
     // always had, now maintained continuously instead of only once. A trailing
     // partial sentence is held back and flushed at turn end. Falls back to
     // speak() when the stream never engaged.
-
-    /** Strip the completion marker + [LANG:xx] tag from the START of a streamed
-        answer (they arrive as the answer's header). */
-    function _stripStreamMeta(text) {
-        return (text || '')
-            .replace(/Agentic AI:\s*TASK DONE/gi, '')
-            .replace(/\[LANG:\s*[a-z]{2}\]/i, '')
-            .replace(/^\s+/, '');
-    }
 
     /** Index just past the last sentence terminator (. ! ?) that is followed by
         whitespace or end-of-text; -1 when the buffer holds no complete sentence. */
@@ -938,40 +899,54 @@ const VoiceUI = (() => {
         _pumpStreamPlay();
     }
 
-    /** Live answer chunk. isAgentic=true means intermediate loop text must be
-        ignored until the marker is seen; false (normal turn) speaks immediately. */
+    /** Fresh streaming-speech state for one answer (stops the previous one). */
+    function _openStream(convId) {
+        _streamWakeAll(stream);      // the previous stream is dead - release its waits
+        const seq = ++speakSeq;
+        _stopPlayback();
+        return { convId, buf: '', lang: 'en', active: false, seq,
+                 sentences: [], ready: new Map(), waiters: new Map(),
+                 fetchIdx: 0, playIdx: 0, playing: false, playChain: Promise.resolve(),
+                 lastSentenceAt: Date.now(), done: false };
+    }
+
+    /** The transport stripped the final answer's [LANG:xx] header and sent its language:
+        the final answer starts HERE - open the stream before its first chunk arrives. */
+    function onStreamLang(convId, lang) {
+        if (!spkOn) return;
+        if (typeof COOLEMS === 'undefined') return;
+        if (convId && COOLEMS.currentConversation && convId !== COOLEMS.currentConversation) return;
+        if (!stream || stream.convId !== convId || stream.done) {
+            stream = _openStream(convId);
+        }
+        const code = String(lang || '').toLowerCase();
+        stream.lang = /^[a-z]{2}$/.test(code) ? code : 'en';
+        stream.active = true;
+        stream.lastSentenceAt = Date.now();
+    }
+
+    /** Live answer chunk. isAgentic=true means the chunk belongs to a ReAct turn: it is
+        intermediate text until the `lang` frame announces the final answer. */
     function onStreamChunk(convId, text, isAgentic) {
         if (!spkOn || !text) return;
         if (typeof COOLEMS === 'undefined') return;
         if (convId && COOLEMS.currentConversation && convId !== COOLEMS.currentConversation) return;
         if (!stream || stream.convId !== convId || stream.done) {
-            _streamWakeAll(stream);      // the previous stream is dead - release its waits
-            const seq = ++speakSeq;
-            _stopPlayback();
-            stream = { convId, buf: '', lang: '', active: false, agentic: !!isAgentic, seq,
-                       sentences: [], ready: new Map(), waiters: new Map(),
-                       fetchIdx: 0, playIdx: 0, playing: false, playChain: Promise.resolve(),
-                       lastSentenceAt: Date.now(), done: false };
-        } else if (isAgentic !== undefined) {
-            stream.agentic = !!isAgentic;
+            stream = _openStream(convId);
         }
-        stream.buf += text;
         if (!stream.active) {
-            if (stream.agentic) {
-                // The marker may be split across chunks, so test the accumulated header.
-                if (!/Agentic AI:\s*TASK DONE/i.test(stream.buf.slice(0, 80))) return;
-            }
-            stream.active = true;
-            stream.lang = _extractLangTag(stream.buf);
-            stream.buf = _stripStreamMeta(stream.buf);
+            if (isAgentic) return;      // wait for the lang frame: the final answer signal
+            stream.active = true;       // normal turn: the first chunk IS the answer
+            stream.lang = 'en';         // no header arrived -> English
             stream.lastSentenceAt = Date.now();
         }
+        stream.buf += text;
         _feedStream();
     }
 
     /** A tool call began (or a new turn started): any buffered text was
-        intermediate loop text, not the final answer - drop it so the marker is
-        detected on a fresh buffer. */
+        intermediate loop text, not the final answer - drop it so the next lang
+        frame opens a fresh stream. */
     function onStreamReset(convId) {
         if (!stream || stream.convId !== convId) return;
         _streamWakeAll(stream);
@@ -997,9 +972,6 @@ const VoiceUI = (() => {
         // stays alive until then so the prefetch/play pumps can finish the tail.
         if (stream && stream.convId === convId && stream.active) {
             const s = stream;
-            // The stream usually catches the tag in the header, but re-derive from the
-            // full final text as a fallback (a tiny first chunk may have split the tag).
-            s.lang = s.lang || _extractLangTag(finalText) || _detectAnswerLang(finalText);
             const rest = (s.buf || '').trim();
             s.buf = '';
             s.done = true;
@@ -1018,7 +990,7 @@ const VoiceUI = (() => {
         stream = null;
         const clean = (finalText || '').trim();
         if (!clean) return;
-        speak(clean);
+        speak(clean, 'en');     // no lang frame arrived -> English fallback
     }
 
     // ===== INIT =================================================================
@@ -1037,7 +1009,7 @@ const VoiceUI = (() => {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
 
-    return { onTurnDone, onStreamChunk, onStreamReset, refreshTtsState };
+    return { onTurnDone, onStreamChunk, onStreamLang, onStreamReset, refreshTtsState };
 })();
 
 window.VoiceUI = VoiceUI;

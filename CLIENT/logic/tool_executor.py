@@ -27,6 +27,7 @@ from app.turn_log import (
     tool_target as _fmt_target,
     tool_file as _fmt_file,
 )
+from utils.base64_sanitizer import sanitize_base64_in_string
 from .tool_result_cap import cap_tool_result
 
 
@@ -37,73 +38,6 @@ logger = logging.getLogger("COOLEMS.Logic.ToolExecutor")
 # LESSONS/LEARNING PIPELINE - REMOVED (2026-11-17). DNA is read-only identity
 # text: no lessons store, no per-tool lesson lookup, nothing to re-enable.
 # ============================================================
-
-
-def _sanitize_image_result(result_text: str) -> str:
-    """Replace base64 image data in a tool result with a lightweight reference.
-
-    Screenshot results carry 2-5MB base64 (~939K tokens in history). The regex matches BOTH
-    quote styles - str(dict) uses single quotes, json.dumps double - and scans manually so
-    the ENTIRE key:value pair is consumed, not just the key."""
-    BASE64_THRESHOLD = 10000
-
-    # Pattern finds: 'image_base64': ' or "image_base64": "
-    # Group 1 = key name (e.g., image_base64)
-    # Group 2 = the quote character used for values (' or ")
-    pattern = re.compile(r"""['"](\w*base64\w*)['"]\s*:\s*(["'])""")
-
-    parts = []
-    last_end = 0
-
-    for match in pattern.finditer(result_text):
-        key = match.group(1)
-        quote_char = match.group(2)  # ' or " -- the quote used for values
-
-        # Find the closing quote of the base64 value
-        value_start = match.end()  # First char AFTER opening quote
-        pos = value_start
-
-        while pos < len(result_text):
-            if result_text[pos] == '\\' and pos + 1 < len(result_text):
-                pos += 2
-                continue
-            if result_text[pos] == quote_char:
-                break
-            pos += 1
-
-        base64_value = result_text[value_start:pos]
-
-        if len(base64_value) >= BASE64_THRESHOLD:
-            # Extract filename from context using simple string search
-            import os
-            filename = "image"
-
-            for search_key in ['screenshot_path', 'filepath', 'path']:
-                idx = result_text.find(search_key)
-                if idx >= 0:
-                    colon_idx = result_text.find(':', idx)
-                    if colon_idx >= 0:
-                        val_start = colon_idx + 1
-                        while val_start < len(result_text) and result_text[val_start] in " \t'\"":
-                            val_start += 1
-                        pq = result_text[val_start - 1] if val_start > colon_idx else "'"
-                        val_end = result_text.find(pq, val_start)
-                        if val_end >= 0:
-                            path_val = result_text[val_start:val_end]
-                            filename = os.path.basename(path_val)
-                            break
-
-            # Build replacement -- replace from match.start() to pos+1 (closing quote inclusive)
-            parts.append(result_text[last_end:match.start()])
-            replacement = f"{quote_char}{key}{quote_char}: {quote_char}[image: {filename} ({len(base64_value):,} chars sanitized)]{quote_char}"
-            parts.append(replacement)
-            last_end = pos + 1
-
-    if not parts:
-        return result_text  # No replacements made
-
-    parts.append(result_text[last_end:])  # Everything after last replacement
-    return ''.join(parts)
 
 
 # ============================================================
@@ -674,11 +608,12 @@ class ToolExecutor:
         # Convert result to string for processing
         result_str = str(tool_result) if not isinstance(tool_result, str) else tool_result
 
-        # CRITICAL FIX: Sanitize image base64 data from tool results before adding to history.
+        # Sanitize image base64 data from tool results before adding to history.
         # Without this, a single screenshot (~3.75MB base64) would consume ~939K tokens,
-        # completely destroying the 131K context window.
+        # completely destroying the 131K context window. One canonical implementation
+        # (utils.base64_sanitizer) is shared with the history sanitizer.
         original_len = len(result_str)
-        result_str = _sanitize_image_result(result_str)
+        result_str = sanitize_base64_in_string(result_str)
         sanitized_savings = original_len - len(result_str)
 
         # (2026-12-15) PER-RESULT HISTORY BOUND: one tool result may put at most

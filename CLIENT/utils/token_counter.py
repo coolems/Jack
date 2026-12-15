@@ -20,7 +20,7 @@ import json
 import logging
 from typing import Optional
 
-from utils.history_manager import _sanitize_base64_in_string
+from utils.base64_sanitizer import sanitize_base64_in_string
 
 logger = logging.getLogger("COOLEMS.TokenCounter")
 
@@ -38,10 +38,7 @@ def _message_text(msg) -> str:
     parts = []
     content = msg.get("content")
     if isinstance(content, str):
-        s = content
-        if "base64" in s.lower() and len(s) > 10000:
-            s = _sanitize_base64_in_string(s)
-        parts.append(s)
+        parts.append(sanitize_base64_in_string(content))
     elif isinstance(content, list):
         for part in content:
             if isinstance(part, dict):

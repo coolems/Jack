@@ -55,12 +55,6 @@
                                     </label>
                                 </div>
                                 <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
-                                    <label style="font-size:13px; color:var(--text-secondary); display:flex; align-items:center; gap:6px;">
-                                        <input type="checkbox" id="ttsDetect" checked onchange="addonsAutoSave()" style="width:16px; height:16px;">
-                                        auto-detect language (when the answer has no [LANG:xx] tag)
-                                    </label>
-                                </div>
-                                <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center;">
                                     <label style="font-size:13px; color:var(--text-secondary);">voice gender
                                         <select id="ttsGender" onchange="addonsAutoSave()" style="padding:6px 8px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
                                             <option value="male">male</option><option value="female">female</option>
@@ -112,7 +106,7 @@
                                           style="width:100%; box-sizing:border-box; padding:8px 12px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary); resize:vertical;"></textarea>
                                 <div style="display:flex; gap:8px; align-items:center;">
                                     <select id="ttsTestLang" style="padding:6px 8px; border:1px solid var(--border-color); border-radius:6px; background:var(--bg-tertiary); color:var(--text-primary);">
-                                        <option value="">auto-detect</option><option value="en">en</option><option value="ko">ko</option><option value="ja">ja</option><option value="ar">ar</option><option value="bg">bg</option><option value="cs">cs</option><option value="da">da</option><option value="de">de</option><option value="el">el</option><option value="es">es</option><option value="et">et</option><option value="fi">fi</option><option value="fr">fr</option><option value="hi">hi</option><option value="hr">hr</option><option value="hu">hu</option><option value="id">id</option><option value="it">it</option><option value="lt">lt</option><option value="lv">lv</option><option value="nl">nl</option><option value="pl">pl</option><option value="pt">pt</option><option value="ro">ro</option><option value="ru">ru</option><option value="sk">sk</option><option value="sl">sl</option><option value="sv">sv</option><option value="tr">tr</option><option value="uk">uk</option><option value="vi">vi</option>
+                                        <option value="">English</option><option value="en">en</option><option value="ko">ko</option><option value="ja">ja</option><option value="ar">ar</option><option value="bg">bg</option><option value="cs">cs</option><option value="da">da</option><option value="de">de</option><option value="el">el</option><option value="es">es</option><option value="et">et</option><option value="fi">fi</option><option value="fr">fr</option><option value="hi">hi</option><option value="hr">hr</option><option value="hu">hu</option><option value="id">id</option><option value="it">it</option><option value="lt">lt</option><option value="lv">lv</option><option value="nl">nl</option><option value="pl">pl</option><option value="pt">pt</option><option value="ro">ro</option><option value="ru">ru</option><option value="sk">sk</option><option value="sl">sl</option><option value="sv">sv</option><option value="tr">tr</option><option value="uk">uk</option><option value="vi">vi</option>
                                     </select>
                                     <button onclick="addonsTestTts()" style="padding:6px 16px; background:var(--accent); color:white; border:none; border-radius:6px; cursor:pointer; font-size:13px;">▶ Speak</button>
                                     <span id="ttsTestStatus" style="font-size:12px; color:var(--text-secondary);"></span>

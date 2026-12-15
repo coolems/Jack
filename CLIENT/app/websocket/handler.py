@@ -39,7 +39,6 @@ from app.websocket.search_handler import handle_search_command
 from utils.history_manager import (
     load_conversation_history as load_history_from_db,
     count_messages_for_conv,
-    trim_history_to_token_limit,
     max_history_tokens,
     )
 
@@ -308,11 +307,9 @@ def create_websocket_handler(
                 except (RuntimeError, OSError, WebSocketDisconnect):
                     logger.debug("Could not deliver workspace title notification")
 
-        # --- Reload and trim history ---
-        ctx["history"] = await asyncio.to_thread(load_history_from_db, cid)
-        ctx["history"] = trim_history_to_token_limit(
-            ctx["history"],
-            max_tokens=max_history_tokens(),
+        # --- Reload history (token-trimmed once, newest-first, inside the loader) ---
+        ctx["history"] = await asyncio.to_thread(
+            load_history_from_db, cid, max_tokens=max_history_tokens()
         )
 
         # ============================================================
@@ -339,11 +336,11 @@ def create_websocket_handler(
         # No tools -> the delivered plain-chat prompt (identity only), so a normal
         # chat never pays for the tool contract. A per-request override wins.
         turn_prompt = system_prompt or (get_system_prompt() if ollama_tools else get_chat_prompt())
-        # (2026-12-01 response language tag) Every final answer must open with
-        # [LANG:xx] (ISO 639-1 code of the answer's language, any language) so the
-        # auto-speaker reads the language from that tag
-        # instead of guessing it from diacritics. Appended client-side (idempotent)
-        # so it works with any SERVER-delivered prompt, chat and agentic turns alike.
+        # (2026-12-15 response language header) The model opens every final answer with
+        # [LANG:xx] (ISO 639-1 code of the answer's language). The transport strips the
+        # header from the text and forwards the code as a `lang` frame (final answer
+        # started + TTS language). Appended client-side (idempotent) so it works with
+        # any SERVER-delivered prompt, chat and agentic turns alike.
         turn_prompt = with_response_language_tag(turn_prompt)
         # (2026-12-14 show images) The chat renders markdown images in the answer, so
         # the model must know a workspace-relative ![caption](path) is how it SHOWS a

@@ -99,7 +99,6 @@ function addonsFillPage(a) {
         setVal('ttsSpeed', a.speed);
         setVal('ttsSteps', a.total_steps);
         setVal('ttsSilence', a.silence_duration);
-        setChk('ttsDetect', a.detect_language);
         // One voice per gender; the gender's voice speaks every language.
         setSel('ttsGender', ['male', 'female'], a.gender || 'male');
         setSel('ttsVoiceMale', ['M1', 'M2', 'M3', 'M4', 'M5', 'F1', 'F2', 'F3', 'F4', 'F5'], a.voice_male || 'M1');
@@ -139,7 +138,6 @@ function addonsReadPage(a) {
         a.speed = getNum('ttsSpeed', 1.0, 0.5, 2.0);
         a.total_steps = Math.round(getNum('ttsSteps', 10, 1, 100));
         a.silence_duration = getNum('ttsSilence', 0.3, 0.0, 2.0);
-        a.detect_language = getChk('ttsDetect');
         a.gender = getVal('ttsGender', 'male');
         a.voice_male = getVal('ttsVoiceMale', 'M1');
         a.voice_female = getVal('ttsVoiceFemale', 'F1');
@@ -312,18 +310,7 @@ async function addonsTestTts() {
             langParam = '';
         } else {
             voice = genderVoice();
-            if (!langParam) {
-                // Auto-detect: mirror the server's fingerprint (RO diacritics,
-                // eszett/umlauts, Cyrillic) so the test speaks the same language
-                // the engine would pick - even if detect_language is off
-                // server-side (that was the "stuck to one language" bug).
-                const t = text.slice(0, 2000);
-                let det = 'en';
-                if (/[\u0103\u00e2\u00ee\u0219\u021b]/.test(t)) det = 'ro';
-                else if (/\u00df|[\u00e4\u00f6\u00fc]/.test(t)) det = 'de';
-                else if (/[\u0400-\u04FF]/.test(t)) det = 'ru';
-                langParam = det;
-            }
+            // '' = English (the server default; the text is never fingerprinted)
         }
         const url = '/api/addons/speech?text=' + encodeURIComponent(text)
             + '&lang=' + encodeURIComponent(langParam)
@@ -343,7 +330,7 @@ async function addonsTestTts() {
         }
         addonsAudioUrl = URL.createObjectURL(blob);
         if (player) { player.src = addonsAudioUrl; player.style.display = ''; player.play().catch(() => {}); }
-        if (status) { status.textContent = 'Done - lang: ' + (langParam || 'auto') + ', voice: ' + (voice || 'auto'); status.style.color = 'var(--success, #4caf50)'; }
+        if (status) { status.textContent = 'Done - lang: ' + (langParam || 'en') + ', voice: ' + (voice || 'auto'); status.style.color = 'var(--success, #4caf50)'; }
     } catch (e) {
         if (status) { status.textContent = 'Test failed: ' + e.message; status.style.color = 'var(--danger)'; }
     }

@@ -18,7 +18,6 @@ import os
 from typing import Any, Optional
 
 from app.addons.tts.supertonic.text_utils import (
-    detect_language,
     sanitize_for_lang,
     split_into_sentences,
 )
@@ -136,18 +135,15 @@ class SupertonicEngine:
         return buffer.getvalue()
 
     async def speak(self, text: str, voice: str = "", lang: str = "") -> bytes:
-        """Text -> WAV bytes. lang='' auto-detects the language from the text."""
+        """Text -> WAV bytes. lang='' speaks English; no language is guessed from text."""
         if not text or not text.strip():
             raise ValueError("no text to speak")
         if self._model is None:
             await self.load()
 
-        # The language comes from the tag/explicit arg; detection is the only
-        # other source and its single fallback is English - never another language.
-        lang = lang or (
-            detect_language(text, "en")
-            if self._cfg.detect_language else "en"
-        )
+        # The language is the explicit arg (the answer header's code chosen by the UI);
+        # '' means English - the single default, never a guess from the text.
+        lang = lang or "en"
         # Codes the model does not ship (e.g. 'zh' on supertonic-3) go through
         # its 'na' token so synthesis still works with the configured voice.
         model_lang = self._model_lang(lang)

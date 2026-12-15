@@ -27,12 +27,12 @@ from typing import Any, Dict, List, Optional
 # EXACT-SHAPE matching only (same discipline as logic/base_mode._TURN_STATS_LINE_RE), so prose
 # that merely mentions one of these words survives.
 #
-# THE COMPLETION MARKER IS NOT SCRUBBED (restored 2026-11-08, user request: "i want to have
-# this as it was before - i do not like code that hides it"). 'Agentic AI: TASK DONE' is the
-# loop's stop signal (logic/react_loop.py reads it from the provider text), so the user must be
-# able to SEE it in the answer: it proves why the turn ended. The scrub never touches the model
-# text or the persisted final answer - it only removes markup/notice lines from speech rows.
-# static/ui/cycle-rows.js mirrors these patterns.
+# THE LEGACY COMPLETION MARKER IS NOT SCRUBBED (restored 2026-11-08, user request: older
+# persisted answers carry 'Agentic AI: TASK DONE', the marker the loop used to complete on).
+# Completion is now structural (a reply with no tool call ends the turn), so no new answer
+# carries a marker; the scrub still never touches model text or the persisted final answer -
+# it only removes markup/notice lines from speech rows. static/ui/cycle-rows.js mirrors these
+# patterns.
 _AI_NOISE_PATTERNS = (
     re.compile(r"(?im)^[ \t]*\[LANG:\s*[a-z]{2}\][ \t]*$"),
     re.compile(r"(?m)^[ \t]*Loop stats:\s*\d+\s*/\s*\d+[^\n]*$"),

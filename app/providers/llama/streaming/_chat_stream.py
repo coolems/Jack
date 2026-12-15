@@ -239,7 +239,7 @@ async def chat_stream(
     safe_max_tokens = min(
         LLAMA_SERVER_MAX_NEW_TOKENS,
         # Floor is now configurable (was hardcoded 1024 - too small for a full
-        # multi-image answer + the TASK DONE marker; see plan_20260910_1835.md).
+        # multi-image answer + a final-answer header; see plan_20260910_1835.md).
         max(LLAMA_MIN_SAFE_MAX_TOKENS, _room),
     )
     if _reserve and _room < LLAMA_MIN_SAFE_MAX_TOKENS + _reserve:

@@ -25,6 +25,7 @@ from client_config import (
     PROVIDER_STREAM_IDLE_TIMEOUT_SEC,
 )
 from .errors import ServerUnreachableError, StreamStalledError
+from .lang_tag import LangTagGate, strip_lang_tag
 
 logger = logging.getLogger("COOLEMS.Provider.CoolemsClient")
 
@@ -87,9 +88,10 @@ async def stream_chat_request(provider, ws, *, model: str, messages: List[Dict],
     await ws.send(json.dumps(build_request_payload(
         model, messages, temperature, enable_thinking, conv_id, tools)))
 
-    response_text = ""
     final_response = None
     token_stats = TokenStats()
+    lang_gate = LangTagGate()   # the reply's leading [LANG:xx] header -> {"type": "lang"} frame
+    lang_sent = False
     stop_fired_at = None      # event-loop time the user pressed stop (persistent grace)
     loop = asyncio.get_running_loop()
     stop_task = None
@@ -199,16 +201,28 @@ async def stream_chat_request(provider, ws, *, model: str, messages: List[Dict],
                 continue  # draining after stop: nothing is kept or forwarded to the UI
 
             if t == "content":
-                chunk = msg.get("content", "")
-                response_text += chunk
-                await _emit(ui_websocket, {"type": "content", "content": chunk})
+                # The model's [LANG:xx] header opens the FINAL answer: the gate holds back
+                # at most a possible header prefix, reports the language as its own frame
+                # (BEFORE the answer text), and the header itself never reaches the UI.
+                parts = lang_gate.feed(msg.get("content", ""))
+                if lang_gate.lang and not lang_sent:
+                    lang_sent = True
+                    await _emit(ui_websocket, {"type": "lang", "lang": lang_gate.lang})
+                for part in parts:
+                    await _emit(ui_websocket, {"type": "content", "content": part})
             elif t == "thinking":
                 chunk = msg.get("content", "")
                 if chunk:
-                    response_text += chunk
                     await _emit(ui_websocket, {"type": "thinking", "content": chunk})
             elif t == "response":
-                final_response = msg.get("content", "")
+                # Flush text the gate held back (an unfinished header prefix), then strip
+                # the header from the authoritative final text.
+                for part in lang_gate.finish():
+                    await _emit(ui_websocket, {"type": "content", "content": part})
+                header_lang, final_response = strip_lang_tag(msg.get("content", ""))
+                if header_lang and not lang_sent:
+                    lang_sent = True
+                    await _emit(ui_websocket, {"type": "lang", "lang": header_lang})
                 logger.info(f"[CLIENT] Received final response via {label}")
             elif t == "token_stats":
                 # Refresh the in-memory license cache from the SERVER payload
@@ -250,6 +264,9 @@ async def stream_chat_request(provider, ws, *, model: str, messages: List[Dict],
                 await stop_task
             except (asyncio.CancelledError, Exception):
                 pass
+
+    for part in lang_gate.finish():   # reply ended on a held prefix (no response frame)
+        await _emit(ui_websocket, {"type": "content", "content": part})
 
     result = final_response if final_response is not None else ""
     return result, token_stats

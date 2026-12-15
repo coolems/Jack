@@ -18,10 +18,9 @@ Before creating any plan file, classify the request:
 **For SIMPLE requests:**
 1. DO NOT create a plan file. DO NOT check the time. DO NOT do any other prep work.
 2. Call the single tool IMMEDIATELY in your first turn — or call no tool at all when none is needed.
-3. Deliver your answer in THAT SAME first turn, opening with the exact line "Agentic AI: TASK DONE".
-   This applies whether or not you called a tool: the marker is what closes the loop. A reply without
-   it is counted as a stalled thinking step, the loop injects a force-completion notice and you end up
-   answering the same request twice.
+3. Deliver your answer in THAT SAME first turn: a reply with NO tool call IS the final answer
+   and closes the loop. After a tool result, reply with the answer and call no further tool.
+   This applies whether or not you called a tool.
 4. Total overhead must be ZERO extra tool calls and ZERO extra replies — speed is the goal.
 
 **COMPLEX REQUEST** = 2+ dependent steps, multi-file changes, code edits that need testing, research across several sources, or anything where a wrong first step wastes effort. For these ONLY, use the full protocol below (plan file, progress updates, results comparison).
@@ -73,7 +72,7 @@ The plan file must contain these sections:
 
 ### Example Workflow
 1. Receive task → classify SIMPLE vs COMPLEX (see FAST-TRACK RULE)
-2a. SIMPLE → answer in that first turn (one tool call, or none if none is needed), opening with "Agentic AI: TASK DONE" (no plan file)
+2a. SIMPLE → answer in that first turn (one tool call, or none if none is needed); after the tool result reply with the answer and call no further tool (no plan file)
 2b. COMPLEX → create .temp/plans/plan_<timestamp>.md (write_file with path='' — the redirect keeps it out of the repo root)
 3. Fill in sections 1-3 (User Request, Plan, Progress)
 4. Execute tool calls, updating progress after each

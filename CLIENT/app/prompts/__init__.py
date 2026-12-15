@@ -6,10 +6,10 @@ for plain chat. This module only stores those strings for the request path; the
 CLIENT supplies workspace context per tool turn and never writes prompts to disk.
 Empty until delivery completes.
 
-with_response_language_tag(prompt) appends the response-language rule: every final
-answer carries a [LANG:xx] tag on its own line at the very top (in tool turns,
-right below the "Agentic AI: TASK DONE" marker) so downstream consumers (the
-auto-speaker) read the language from FACTS instead of guessing it from diacritics.
+with_response_language_tag(prompt) appends the response-language rule: the model opens
+every final answer with [LANG:xx] (the ISO 639-1 code of the language it wrote the
+answer in). The transport strips that header and forwards the language as a `lang`
+frame - the signal that the final answer started streaming and which voice speaks it.
 """
 
 import logging
@@ -20,20 +20,15 @@ logger = logging.getLogger("COOLEMS.Prompts")
 _SYSTEM_PROMPT: str = ""
 _CHAT_PROMPT: str = ""
 
-#: Appended to every turn prompt (chat + agentic). The tag rides on the answer
-#: text on its own line at the very top; voice-ui.js parses it and forces that
-#: language on the TTS. In agentic/tool turns the "Agentic AI: TASK DONE" marker
-#: is the first line and the tag sits right below it.
+#: Appended to every turn prompt (chat + agentic). The model writes the tag as the
+#: header of its final answer; the transport strips it before anything downstream sees
+#: the text and emits it as the `lang` frame (answer-started + TTS language).
 RESPONSE_LANG_RULE = (
     "## RESPONSE LANGUAGE TAG\n"
-    "Put the tag [LANG:xx] on its own line at the very top of every final answer "
-    "(in agentic/tool turns, right below the 'Agentic AI: TASK DONE' marker line), "
-    "where xx is the ISO 639-1 code (two lowercase letters) of the language you "
-    "actually wrote the answer in - whatever it is (any language, no fixed "
-    "list). Pick the code that is most accurate for the answer's language; do "
-    "not worry about whether the current text-to-speech voices support it - "
-    "the tag is a fact about the answer and the voices adapt to it over time. "
-    "Use the same language as the user's message unless they ask otherwise."
+    "Start every final answer with [LANG:xx] on its own line, where xx is the "
+    "ISO 639-1 code (two lowercase letters) of the language you actually wrote the "
+    "answer in. It is a control header stripped by the client - not part of the "
+    "answer. Use the same language as the user's message unless they ask otherwise."
 )
 
 #: Appended to every turn prompt (chat + agentic): the UI renders markdown images in
@@ -92,10 +87,8 @@ def with_workspace_working_root(prompt: str, working_root: str) -> str:
 def with_response_language_tag(prompt: str) -> str:
     """Append the response-language rule (idempotent).
 
-    Applied to every turn prompt so each final answer carries [LANG:xx] on its
-    own line at the very top (in tool turns, below the "Agentic AI: TASK DONE"
-    marker); the auto-speaker reads that tag and forces the TTS voice instead of
-    guessing the language from diacritics."""
+    Applied to every turn prompt so each final answer opens with its [LANG:xx]
+    header; the transport strips it and reports the language to the UI as a frame."""
     if not prompt:
         prompt = ""
     if "## RESPONSE LANGUAGE TAG" in prompt:

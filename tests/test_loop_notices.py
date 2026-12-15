@@ -18,8 +18,9 @@ with client_import_root():
     from logic.react_loop.execution import _execute_tool_batch
     from logic.react_loop.notices import (
         LoopNotices,
+        context_guardian_text,
         notify_generation_stopped,
-        thinking_stall_text,
+        truncation_resume_text,
     )
     from logic.react_loop.state import LoopState
     from logic.repeat_guard import RepeatToolCallGuard
@@ -43,14 +44,14 @@ class LoopNoticesTests(unittest.TestCase):
         notices = LoopNotices(default_ttl=2)
         msgs = [{"role": "user", "content": "current prompt"}]
 
-        notices.emit(msgs, "thinking_stall", "first", iteration=1)
-        notices.emit(msgs, "thinking_stall", "second", iteration=2)
+        notices.emit(msgs, "context_recovery", "first", iteration=1)
+        notices.emit(msgs, "context_recovery", "second", iteration=2)
 
         contents = [m["content"] for m in msgs]
         self.assertEqual(contents, ["current prompt", "second"])
-        self.assertEqual(notices.active_kinds(), ["thinking_stall"])
-        # thinking_stall's kind TTL is 3 iterations (it survives two provider calls).
-        self.assertEqual(notices.expires_at("thinking_stall"), 5)
+        self.assertEqual(notices.active_kinds(), ["context_recovery"])
+        # context_recovery's kind TTL is 3 iterations (it survives two provider calls).
+        self.assertEqual(notices.expires_at("context_recovery"), 5)
 
     def test_default_ttl_expires_at_the_configured_iteration(self):
         notices = LoopNotices(default_ttl=2)
@@ -231,12 +232,12 @@ class LoopWiringTests(unittest.TestCase):
         self.assertIn('notices.emit(', budget_src)
         self.assertIn('"context_guardian"', budget_src)
 
-    def test_thinking_stall_builder_states_the_real_cause(self):
-        text = thinking_stall_text(2, 40, 800, 2000, 1200)
-        self.assertTrue(text.startswith("[SYSTEM NOTICE]"))
-        self.assertIn("NOT a context limit", text)
-        self.assertIn("40%", text)
-        self.assertIn("1200 still free", text)
+    def test_notice_builders_no_longer_require_a_completion_marker(self):
+        guardian = context_guardian_text(95, 950, 50, 1000, "trim could not free room")
+        self.assertIn("final response with no tool call", guardian)
+        self.assertNotIn("TASK DONE", guardian)
+        resumed = truncation_resume_text("Your previous answer was cut off.")
+        self.assertEqual(resumed, "[SYSTEM NOTICE] Your previous answer was cut off.")
 
 
 if __name__ == "__main__":
