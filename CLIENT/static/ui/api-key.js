@@ -46,18 +46,18 @@ function toggleApiKeyVisibility() {
  * POST /api/auth/set-key is reachable before a real key exists.
  */
 function applySetupModeUI() {
-    const modal = document.getElementById('settingsModal');
-    if (!modal) return;
+    const panel = document.getElementById('settingsPanel');
+    if (!panel) return;
 
     const inSetup = !getStoredApiKey();
-    modal.classList.toggle('setup-mode', inSetup);
+    panel.classList.toggle('setup-mode', inSetup);
 
     // Agent / Search tab: only meaningful once a key exists.
-    const agentTab = modal.querySelector('.settings-tab[data-pane="agent"]');
+    const agentTab = panel.querySelector('.settings-tab[data-pane="agent"]');
     if (agentTab) agentTab.style.display = inSetup ? 'none' : '';
 
     // Runtime tab: same - it configures local execution, which needs an unlocked backend.
-    const runtimeTab = modal.querySelector('.settings-tab[data-pane="runtime"]');
+    const runtimeTab = panel.querySelector('.settings-tab[data-pane="runtime"]');
     if (runtimeTab) runtimeTab.style.display = inSetup ? 'none' : '';
 
     // Force the Authentication pane while locked down.

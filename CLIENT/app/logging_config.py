@@ -11,16 +11,15 @@ Resolution order: setup_logging(mode=...) > env COOLEMS_LOG_MODE > CLI arg log=<
 > config.LOG_MODE (client_config/config.py) > "min". Legacy names are still accepted:
 `base` maps to min and `mid` maps to med.
 
-Mode is enforced in TWO places, cheapest first:
-  1. LOGGER LEVEL - min installs root=ERROR, so INFO/WARN records are never even created
-     (no formatting, no filter work). med installs INFO, full installs DEBUG.
-  2. ModeFilter on every handler - med keeps ERROR/WARN plus records tagged as lifecycle
-     (extra={"lifecycle": True} via lifecycle() below, or a message that names a connection
-     milestone); full passes everything.
+The mode filters the FILES (ModeFilter on the coolems.log handler - med keeps ERROR/WARN
+plus records tagged as lifecycle via lifecycle() below, or a message naming a connection
+milestone; full passes everything). The root logger always runs at DEBUG so the UI log
+buffer (app/ui_log_buffer.py) receives every record for the Settings > Client Logs tab.
 
-Log files (rotating, 10 MB x 3 backups each):
-    logs/coolems.log - passes the active mode filter
-    logs/errors.log  - ERROR+ only, always active whatever the mode
+Outputs (desktop shell - there is no console window):
+    logs/coolems.log - passes the active mode filter (rotating, 10 MB x 3)
+    logs/errors.log  - ERROR+ only, always active whatever the mode (rotating, 10 MB x 3)
+    UI log buffer    - every record, read by shell/bridge.py for the Client Logs tab
 
 Every handler also carries SensitiveLogFilter redaction (keys/tokens never reach disk).
 Child COOLEMS.* loggers inherit levels by propagation, so one level on the root logger
@@ -187,14 +186,14 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     """Configure logging for COOLEMS CLIENT. Returns the main COOLEMS logger.
 
     Installs rotating file handlers (coolems.log filtered by the active mode, errors.log
-    ERROR+ always), ONE colored console handler on the COOLEMS logger, the mode's level on
-    the root/COOLEMS loggers, SensitiveLogFilter redaction on every handler, and pins the
-    chatty third-party loggers so their internals never flood our files.
+    ERROR+ always), the in-memory UI log buffer for the Settings > Client Logs tab,
+    SensitiveLogFilter redaction on every handler, and pins the chatty third-party
+    loggers so their internals never flood the files. Root runs at DEBUG so the UI
+    buffer sees every record; the files stay filtered by the active mode.
     """
     global _MODE
     log_mode = _resolve_mode(mode)
     _MODE = log_mode
-    level = _MODE_LEVELS[log_mode]
     os.makedirs(_LOGS_DIR, exist_ok=True)
 
     if sys.platform == "win32":
@@ -235,29 +234,28 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     coolems_handler.addFilter(redact)
     errors_handler.addFilter(redact)
 
-    # Third-party noise pins: root runs at DEBUG in full mode, and without these every
-    # library internal lands in coolems.log (websockets dumps every WS frame - auth keys and
-    # chat content included; httpx logs every TCP connect and header exchange).
+    # Third-party noise pins: the root logger always runs at DEBUG (the UI log buffer needs
+    # every record), and without these every library internal lands in the buffer
+    # (websockets dumps every WS frame - auth keys and chat content included; httpx logs
+    # every TCP connect and header exchange).
     logging.getLogger("websockets").setLevel(logging.INFO)
-    logging.getLogger("uvicorn.error").setLevel(logging.INFO)
+    logging.getLogger("pywebview").setLevel(logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     root = logging.getLogger()
-    root.setLevel(level)
+    root.setLevel(logging.DEBUG)
     root.handlers.clear()
     root.addHandler(coolems_handler)
     root.addHandler(errors_handler)
 
-    logger = logging.getLogger("COOLEMS")
-    logger.setLevel(level)
-    logger.handlers.clear()   # idempotent: a second setup must not double the console lines
+    # The Settings > Client Logs tab: every record (the shell pushes it to the page).
+    from app.ui_log_buffer import install_ui_log_buffer
+    ui_buffer = install_ui_log_buffer()
+    ui_buffer.addFilter(redact)
 
-    console_handler = logging.StreamHandler(sys.stdout)
-    console_handler.setFormatter(ColoredFormatter(log_format))
-    console_handler.setLevel(level)
-    console_handler.addFilter(redact)
-    console_handler.addFilter(mode_filter)
-    logger.addHandler(console_handler)
+    logger = logging.getLogger("COOLEMS")
+    logger.setLevel(logging.DEBUG)
+    logger.handlers.clear()   # idempotent: a second setup must not stack handlers
 
     return logger

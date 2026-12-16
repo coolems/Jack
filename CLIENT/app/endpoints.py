@@ -421,13 +421,10 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     # must be stopped". Loopback-only on purpose - stopping every session is a local
     # owner action and must never be reachable by remote LAN clients.
     @app.post("/api/shutdown-all")
-    async def shutdown_all_sessions(request):
-        from app.auth import _is_localhost_client
+    async def shutdown_all_sessions(request: Request):
+        from app.auth import is_local_request
 
-        if not _is_localhost_client({
-                "client": (request.client.host if request.client else "", 0),
-                "headers": [(b"host", (request.headers.get("host") or "").encode())],
-            }):
+        if not is_local_request(request):
             return JSONResponse(
                 status_code=403,
                 content={"status": "error", "message": "shutdown-all is only allowed from this machine."}
@@ -466,19 +463,16 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
         return client_version.snapshot()
 
     @app.post("/api/client/update/start")
-    async def client_update_start(request):
+    async def client_update_start(request: Request):
         """User accepted the update: hand the process to the frozen updater.
 
         Loopback-only (a local owner action, same rule as /api/shutdown-all). The
         response goes out first; the handoff task then stops every live generation,
         writes pending.json, starts `python -m client_updater` and exits this process.
         """
-        from app.auth import _is_localhost_client
+        from app.auth import is_local_request
 
-        if not _is_localhost_client({
-                "client": (request.client.host if request.client else "", 0),
-                "headers": [(b"host", (request.headers.get("host") or "").encode())],
-            }):
+        if not is_local_request(request):
             return JSONResponse(
                 status_code=403,
                 content={"status": "error", "message": "update start is only allowed from this machine."}

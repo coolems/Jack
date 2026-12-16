@@ -58,8 +58,13 @@ pytz==2024.1
 requests==2.31.0
 starlette==1.6.0
 urllib3==2.6.3
-uvicorn[standard]==0.50.1
 websockets==12.0
+
+# pywebview: the desktop shell (shell/) renders the UI in the Windows WebView2 control.
+# There is NO HTTP server and NO browser tab: the page is served from memory on the
+# synthesized https origin https://coolems.local by shell/webview2_host.py, and the API
+# is called in-process. pythonnet (pulled by pywebview) is what reaches CoreWebView2.
+pywebview==6.2.1
 
 # Voice addons (Settings > Addons, app/addons/) - 2026-07. Both are OPTIONAL at
 # runtime: nothing imports them unless an addon is enabled in client_config/addons.json,

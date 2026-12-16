@@ -320,6 +320,7 @@ class ConversationManager extends WorkspaceSidebarControls {
         menu.className = 'workspace-context-menu';
         const actions = [
             ['Create workspace', this._depthOf(id) >= ConversationManager.MAX_DEPTH, 'Maximum depth is three levels', () => newChat(id)],
+            ['Duplicate', false, '', () => this.duplicateWorkspace(id)],
             ['Copy workspace ID', false, '', async () => {
                 try {
                     await copyTextToClipboard(id);
@@ -353,6 +354,31 @@ class ConversationManager extends WorkspaceSidebarControls {
         this.menu = menu;
         this.menuRow = row;
         menu.querySelector('button:not(:disabled)')?.focus();
+    }
+
+    /**
+     * Duplicate a workspace (sidebar menu "Duplicate").
+     *
+     * The server clones the workspace's settings and its full chat history under a FRESH
+     * workspace id (POST /api/conversations/{id}/duplicate); the copy then shows up in the
+     * sidebar next to its source after the list reloads.
+     *
+     * @param {string} id Workspace id to duplicate.
+     */
+    async duplicateWorkspace(id) {
+        try {
+            const response = await fetch(
+                `/api/conversations/${encodeURIComponent(id)}/duplicate`,
+                { method: 'POST' },
+            );
+            if (!response.ok) throw new Error((await response.json()).detail || `HTTP ${response.status}`);
+            const data = await response.json();
+            showNotification(`Workspace duplicated: ${data.title}`, 'success');
+            await this._reloadConversations();
+        } catch (e) {
+            showNotification(`Failed to duplicate workspace: ${e.message}`, 'error');
+            console.error('Duplicate workspace error:', e);
+        }
     }
 
     /**

@@ -290,7 +290,7 @@ class UpdaterWiringTests(unittest.TestCase):
         ep = (CLIENT / "app/endpoints.py").read_text(encoding="utf-8")
         self.assertIn('@app.post("/api/client/update/start")', ep)
         self.assertIn("begin_update_handoff(chat_bus)", ep)
-        self.assertIn("_is_localhost_client", ep)
+        self.assertIn("is_local_request", ep)
         handoff = (CLIENT / "app/updater_handoff.py").read_text(encoding="utf-8")
         self.assertIn("chat_bus.stop_all", handoff)
         self.assertIn('"-m", "client_updater"', handoff)

@@ -20,6 +20,7 @@ from app.helpers import get_client_ip
 from app.workspace_colors import VALID_COLORS
 from app.workspace_tree import allocate_workspace_id, validate_workspace_parent
 from app.workspace_access import require_workspace_access
+from app.workspace_duplicate import duplicate_workspace
 from app.db_manager import get_db_connection, close_db_connection
 from app.websocket.turn_ops import delete_conversation_rows, truncate_turn_logs, load_turn_logs
 import logging
@@ -487,6 +488,48 @@ def create_conversations_router(db_path: str, model_name: str, agent) -> APIRout
 
         logger.info(f"Client {current_ip} updated conversation {conv_id}")
         return {"status": "updated"}
+
+    @router.post("/{conv_id}/duplicate")
+    async def duplicate_conversation(conv_id: str, request: Request):
+        """Create a copy of this workspace under a FRESH workspace id.
+
+        The copy carries the workspace's settings (title marked " (copy)", model, system
+        prompt, color, working folder, info note, parent) AND its full chat history: every
+        message and turn_log row is cloned under the new id, with fresh message ids and
+        turn_ids so the two workspaces never share an identity. Ownership-guarded like
+        every other per-workspace route (404 unknown / 403 not ours).
+        """
+        current_ip = get_client_ip(request)
+
+        conn = get_db_connection()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cursor = conn.cursor()
+            _require_conversation_owner(cursor, conv_id, current_ip)
+            new_id, title, message_count, turn_log_count = duplicate_workspace(
+                cursor, conv_id, current_ip
+            )
+            conn.commit()
+        except HTTPException:
+            conn.rollback()
+            raise  # 404/403 from the ownership guard must not become a 500
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"Failed to duplicate conversation {conv_id}: {e}")
+            raise HTTPException(status_code=500, detail="Failed to duplicate workspace")
+        finally:
+            close_db_connection(conn)
+
+        logger.info(
+            f"Client {current_ip} duplicated conversation {conv_id} -> {new_id} "
+            f"(messages={message_count}, turn_logs={turn_log_count})"
+        )
+        return {
+            "id": new_id,
+            "title": title,
+            "duplicated_messages": message_count,
+            "duplicated_turn_logs": turn_log_count,
+        }
 
     @router.delete("/{conv_id}")
     async def delete_conversation(conv_id: str, request: Request):

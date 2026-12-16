@@ -1,9 +1,8 @@
 """Entry: `python -m client_updater [client args]`.
 
-No pending.json  -> start code_client.py (same console) and wait for it.
-pending.json     -> run the update, then start the NEW client in its own visible
-                    console and exit. A failure keeps pending.json so the next
-                    launch re-runs the whole update.
+No pending.json  -> start desktop.py (the desktop shell entry point) and wait for it.
+pending.json     -> run the update, then start the NEW client and exit. A failure
+                    keeps pending.json so the next launch re-runs the whole update.
 """
 
 import os
@@ -13,13 +12,13 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))          # CLIENT/client_updater
 CLIENT_ROOT = os.path.dirname(HERE)                        # CLIENT
 PENDING = os.path.join(CLIENT_ROOT, "pending.json")
-CODE_CLIENT = os.path.join(CLIENT_ROOT, "code_client.py")
+CODE_CLIENT = os.path.join(CLIENT_ROOT, "desktop.py")
 
 _NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
 
 def launch_client(args, new_console: bool = False):
-    """Start code_client.py. Returns the Popen (new console) or the exit code (waited)."""
+    """Start desktop.py. Returns the Popen (new console) or the exit code (waited)."""
     cmd = [sys.executable, CODE_CLIENT, *args]
     flags = _NEW_CONSOLE if (new_console and os.name == "nt") else 0
     child = subprocess.Popen(cmd, cwd=CLIENT_ROOT, creationflags=flags)

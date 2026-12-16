@@ -1,16 +1,12 @@
-"""Sensitive data redaction for COOLEMS CLIENT logs and stderr.
+"""Sensitive data redaction for COOLEMS CLIENT log records.
 
 Handles API keys, URL-encoded values, base64 tokens, bearer tokens, access_tokens,
 secrets, Authorization headers and email addresses - in URL-parameter form (api_key=...)
 AND JSON form ("api_key": "..."). JSON matters because websockets frame dumps leak auth
 handshakes raw to disk.
-
-Filters both Python logging output and raw stderr: uvicorn/websockets print straight to
-stderr, bypassing the logging system.
 """
 
 import re
-import sys
 import logging
 
 
@@ -95,34 +91,6 @@ def redact_email(text):
     return re.sub(rf'(?i)email={_enc}+?(?:@|%40){_dom}+', '', text)
 
 
-class SensitiveStderr:
-    """Wrapper that filters sensitive data from all stderr output.
-
-    Installed over sys.stderr before uvicorn starts, because libraries like websockets
-    print directly to stderr and bypass the Python logging system.
-    """
-
-    def __init__(self, wrapped):
-        self._wrapped = wrapped
-
-    def write(self, text):
-        if isinstance(text, str):
-            filtered = redact_sensitive_data(text)
-            filtered = redact_email(filtered)
-        else:
-            filtered = text
-        return self._wrapped.write(filtered)
-
-    def flush(self):
-        if hasattr(self._wrapped, "flush"):
-            self._wrapped.flush()
-
-    def isatty(self):
-        if hasattr(self._wrapped, "isatty"):
-            return self._wrapped.isatty()
-        return False
-
-
 class SensitiveLogFilter(logging.Filter):
     """Redact sensitive data and email from log records.
 
@@ -162,60 +130,3 @@ which still covers the common inline-URL case.
                 for a in args
             )
         return True
-
-
-def create_uvicorn_log_config():
-    """Create uvicorn logging configuration with sensitive data filtering.
-
-    Returns:
-        dict: Logging config dictionary for uvicorn.Config()
-    """
-    return {
-        "version": 1,
-        "disable_existing_loggers": False,
-        "filters": {
-            "redact_sensitive": {
-                "()": SensitiveLogFilter,
-            },
-        },
-        "formatters": {
-            "default": {
-                "()": "uvicorn.logging.DefaultFormatter",
-                "fmt": "%(levelprefix)s %(message)s",
-                "use_colors": None,
-            },
-        },
-        "handlers": {
-            "default": {
-                "formatter": "default",
-                "class": "logging.StreamHandler",
-                "stream": "ext://sys.stderr",
-                "filters": ["redact_sensitive"],
-            },
-        },
-        "loggers": {
-            # level 100 = off by default; if access logging is ever re-enabled, lines flow through
-            # the redacting "default" handler instead of bypassing it (2026-10-01).
-            "uvicorn.access": {"level": 100, "handlers": ["default"], "propagate": False}
-        },
-    }
-
-
-def wrap_stderr():
-    """Replace sys.stderr with a SensitiveStderr wrapper.
-
-    Returns:
-        tuple: (original_stderr, wrapped_stderr) for potential restoration
-    """
-    original_stderr = sys.stderr
-    sys.stderr = SensitiveStderr(original_stderr)
-    return original_stderr, sys.stderr
-
-
-def restore_stderr(original_stderr):
-    """Restore the original stderr after uvicorn shutdown.
-
-    Args:
-        original_stderr: The original sys.stderr to restore
-    """
-    sys.stderr = original_stderr

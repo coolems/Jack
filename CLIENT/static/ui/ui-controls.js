@@ -185,35 +185,24 @@ window.thinkingAvailable = thinkingAvailable;
      * one <div class="settings-pane" data-pane="x"> in index.html (no JS change needed).
      */
     function switchSettingsTab(name) {
-        const modal = document.getElementById('settingsModal');
-        if (!modal) return;
-        modal.querySelectorAll('.settings-tab').forEach(t => t.classList.toggle('active', t.dataset.pane === name));
-        modal.querySelectorAll('.settings-pane').forEach(pn => pn.classList.toggle('active', pn.dataset.pane === name));
+        const panel = document.getElementById('settingsPanel');
+        if (!panel) return;
+        panel.querySelectorAll('.settings-tab').forEach(t => t.classList.toggle('active', t.dataset.pane === name));
+        panel.querySelectorAll('.settings-pane').forEach(pn => pn.classList.toggle('active', pn.dataset.pane === name));
         try { localStorage.setItem('coolems_settings_tab', name); } catch (e) {}
     }
 
     function applyStoredSettingsTab() {
         let tab = 'auth'; // default: Authentication first
         try { tab = localStorage.getItem('coolems_settings_tab') || 'auth'; } catch (e) {}
-        const modal = document.getElementById('settingsModal');
-        if (!modal) return;
-        const has = Array.prototype.some.call(modal.querySelectorAll('.settings-tab'), t => t.dataset.pane === tab);
+        const panel = document.getElementById('settingsPanel');
+        if (!panel) return;
+        const has = Array.prototype.some.call(panel.querySelectorAll('.settings-tab'), t => t.dataset.pane === tab);
         switchSettingsTab(has ? tab : 'auth');
     }
 
-    function openSettings() { 
-        document.getElementById('settingsModal').classList.add('active'); 
-        applyStoredSettingsTab(); // restore last-used tab (default: Authentication)
-        loadSettings();
-        if (typeof loadSearchEngineSettings === 'function') loadSearchEngineSettings(); // config/search_engines.json -> Settings UI
-        if (typeof loadRuntimeSettings === 'function') loadRuntimeSettings(); // settings.json runtime keys -> Runtime tab
-        if (typeof loadMcpServers === 'function') loadMcpServers(); // config/mcp_servers.json -> MCP tab
-        if (typeof loadAddons === 'function') loadAddons(); // config/addons.json -> Addons tab
-    }
-
-function closeSettings() {
-    document.getElementById('settingsModal').classList.remove('active');
-}
+    // openSettings() / closeSettings() now live in settings-panel.js: Settings is a rail
+    // panel (sibling of Files / Training / Downloads), not a centered popup.
 
 /**
  * Format file size in human-readable format

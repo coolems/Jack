@@ -1,0 +1,32 @@
+                <!-- Tab: Client Logs (CLIENT_UPDATE desktop shell, 2026-12-15).
+                     Live view of the CLIENT log stream: app/ui_log_buffer.py (ring buffer)
+                     -> shell/bridge.py (200 ms batches) -> window event 'coolems-logs'
+                     -> static/ui/logs-tab.js. The rotating files under logs/ stay as archive. -->
+                <div id="settingsPaneLogs" class="settings-pane" data-pane="logs">
+                    <div class="form-group">
+                        <label>Client Logs</label>
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                            Live log stream of this desktop client (every level). The same lines are archived in
+                            <code style="background:var(--bg-tertiary);padding:2px 6px;border-radius:3px;font-family:monospace;">logs/coolems.log</code>
+                            (filtered by the active log mode) and errors in
+                            <code style="background:var(--bg-tertiary);padding:2px 6px;border-radius:3px;font-family:monospace;">logs/errors.log</code>.
+                        </p>
+                        <div class="log-toolbar">
+                            <select id="logLevelFilter" class="log-control" title="Minimum level" onchange="ClientLogs.setLevel(this.value)">
+                                <option value="ALL">All levels</option>
+                                <option value="DEBUG">Debug and up</option>
+                                <option value="INFO">Info and up</option>
+                                <option value="WARN">Warnings and errors</option>
+                                <option value="ERR">Errors only</option>
+                            </select>
+                            <input id="logSearch" class="log-control log-search" type="text" placeholder="Filter text..."
+                                   autocomplete="off" oninput="ClientLogs.setSearch(this.value)">
+                            <label class="log-check"><input type="checkbox" id="logFollow" checked onchange="ClientLogs.setFollow(this.checked)"> Follow</label>
+                            <button type="button" class="log-btn" id="logPauseBtn" onclick="ClientLogs.togglePause()">Pause</button>
+                            <button type="button" class="log-btn" onclick="ClientLogs.clear()">Clear</button>
+                            <button type="button" class="log-btn" onclick="ClientLogs.copy()">Copy</button>
+                        </div>
+                        <div id="logCount" class="log-count"></div>
+                        <div id="logView" class="log-view" tabindex="0"></div>
+                    </div>
+                </div>

@@ -4,10 +4,15 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>COOLEMS - AI Agent Interface</title>
+    <!-- Desktop shell transport shim (CLIENT_UPDATE): MUST be the first script on the page.
+         There is no HTTP server - window.fetch / WebSocket / window.open are routed over
+         the pywebview bridge (shell/bridge.py). api-key.js (13-script-includes) wraps the
+         fetch installed here, so this file has to run before it. -->
+    <script src="/static/ui/bridge-transport.js?v=20261215a"></script>
     <!-- Cache-bust contract: this ?v= must be bumped whenever ANY module imported by
          styles.css changes - the browser caches this URL, so a bumped @import inside
          styles.css is never fetched while this query string stays the same. -->
-    <link rel="stylesheet" href="/static/ui/styles.css?v=20270131h">
-    <!-- jsdiff library for proper diff calculations -->
-    <script src="https://cdn.jsdelivr.net/npm/diff@5.1.0/dist/diff.min.js"></script>
+    <link rel="stylesheet" href="/static/ui/styles.css?v=20261216a">
+    <!-- jsdiff library for proper diff calculations (vendored - the app is offline) -->
+    <script src="/static/vendor/diff.min.js?v=20261215a"></script>
 </head>

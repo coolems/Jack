@@ -54,6 +54,13 @@ CLIENT/client_config/settings.json
 # the shipped CLIENT/client_config/mcp_servers.example.json stays tracked as the template).
 CLIENT/client_config/mcp_servers.json
 
+# CLIENT addons config (voice TTS/STT): the live file the Settings > Addons tab
+# writes (app/addons/config.py:save_addons). It stores the OpenAI provider's
+# api key (openai_api_key) -> never commit. The shipped
+# CLIENT/client_config/addons.example.json stays tracked as the template and
+# load_addons() falls back to defaults when this file is missing.
+CLIENT/client_config/addons.json
+
 # Last-loaded model state (per-machine runtime data written by the SERVER after every
 # verified launch/switch - see app/providers/llama/model_persistence.py). Source of
 # truth for which model to load on next startup; never commit.
@@ -109,6 +116,9 @@ logs/
 # themselves create none since 2026-11-17 - git is the backup.
 *.backup
 *.bak-*
+# Soft-deleted files (file_tools/delete_file.py renames a file by appending
+# .deleted) -> local trash, never commit.
+*.deleted
 
 # Working plan files (per-session scratch notes, never commit)
 plan_*.md
@@ -180,6 +190,12 @@ config/.llama_node_state.json
 # CLIENT/app/providers/coolems_client/ocr_files.py). Never commit; it is
 # re-provisioned automatically on any other PC.
 CLIENT/providers/
+
+# CLIENT WebView2 browser profile: CLIENT/desktop.py passes
+# storage_path=<CLIENT>/webview_data to the WebView2 host, so this folder holds the
+# full browser profile - Cookies, Local Storage (session data), IndexedDB, code
+# cache, crashpad. Machine-local personal data -> never commit.
+CLIENT/webview_data/
 
 # providers/basalt (2026-12): the second runtime, one folder per engine like llama.
 # bin/ is covered by providers/*/bin/ above and models/ by providers/*/models/*.

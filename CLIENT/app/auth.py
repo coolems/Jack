@@ -161,6 +161,20 @@ def _is_localhost_client(scope: dict) -> bool:
         return False
 
 
+def is_local_request(request) -> bool:
+    """True when a FastAPI Request came from this machine and targets it.
+
+    Route-handler entry to _is_localhost_client: Request.client is an Address and
+    Request.headers a string map, so the ASGI scope shape is rebuilt here in ONE place.
+    """
+    client = getattr(request, "client", None)
+    host = request.headers.get("host") or ""
+    return _is_localhost_client({
+        "client": (client.host if client else "", 0),
+        "headers": [(b"host", host.encode())],
+    })
+
+
 # ---------- ASGI Middleware (CLIENT - minimal) ----------
 
 class APIMiddleware:

@@ -1,0 +1,83 @@
+/* Settings > Client Logs tab (CLIENT_UPDATE desktop shell, 2026-12-15).
+   Pane markup: static/main_page/16-settings-logs.html
+   Behaviour:   static/ui/logs-tab.js */
+
+.log-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+}
+
+.log-control {
+    padding: 6px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-size: 13px;
+    font-family: inherit;
+}
+
+.log-search { flex: 1; min-width: 160px; font-family: monospace; }
+
+.log-check {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.log-btn {
+    padding: 6px 12px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.log-btn:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.06); }
+
+.log-count {
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-bottom: 6px;
+}
+
+.log-view {
+    height: 46vh;
+    min-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: var(--bg-tertiary);
+    padding: 6px 8px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.log-row { display: flex; gap: 8px; padding: 1px 0; }
+
+.log-ts { color: var(--text-secondary); flex: 0 0 auto; }
+
+.log-lvl { flex: 0 0 46px; font-weight: 600; }
+
+.log-logger { flex: 0 0 auto; color: var(--text-secondary); max-width: 30%; overflow: hidden; text-overflow: ellipsis; }
+
+.log-msg { flex: 1; color: var(--text-primary); }
+
+.log-lvl-debug .log-lvl { color: var(--text-secondary); }
+.log-lvl-info .log-lvl { color: var(--accent); }
+.log-lvl-warning .log-lvl, .log-lvl-warning .log-msg { color: var(--warning); }
+.log-lvl-error .log-lvl, .log-lvl-error .log-msg { color: var(--error); }
+.log-lvl-critical .log-lvl, .log-lvl-critical .log-msg { color: var(--error); font-weight: 600; }

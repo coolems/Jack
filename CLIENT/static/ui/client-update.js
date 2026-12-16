@@ -95,7 +95,13 @@
             const res = await fetch('/api/client/update/start', { method: 'POST' });
             const body = await res.json().catch(() => ({}));
             if (!res.ok) {
-                failUpdate('Update could not start: ' + (body.message || ('HTTP ' + res.status)));
+                // Own handlers answer {"status":"error","message":...}; FastAPI request
+                // validation answers {"detail": <string> | [{msg: ...}, ...]}.
+                const detail = Array.isArray(body.detail)
+                    ? body.detail.map(d => d && d.msg).filter(Boolean).join('; ')
+                    : body.detail;
+                const reason = body.message || (typeof detail === 'string' ? detail : '');
+                failUpdate('Update could not start: ' + (reason || ('HTTP ' + res.status)));
             }
         } catch (e) {
             failUpdate('Update could not start: the CLIENT is not answering.');

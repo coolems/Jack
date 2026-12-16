@@ -206,10 +206,17 @@ class StdioTransport(_Stream):
         except Exception:
             pass
         merged.update(self.env)
+        popen_kwargs: Dict[str, Any] = {}
+        if os.name == "nt":
+            # The CLIENT runs under pythonw (no console), so Windows would give a console
+            # program such as uvx.exe / comfy-mcp.exe a NEW visible console window at start.
+            # CREATE_NO_WINDOW starts the child with a hidden console: the piped
+            # stdin/stdout/stderr work exactly the same and no window ever appears.
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         try:
             self._proc = subprocess.Popen(
                 [self.command, *self.args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, cwd=self.cwd, env=merged)
+                stderr=subprocess.PIPE, cwd=self.cwd, env=merged, **popen_kwargs)
         except OSError as e:
             raise JsonRpcError(f"could not start MCP server '{self.name}': {e}")
         self._loop = asyncio.get_running_loop()

@@ -131,5 +131,14 @@
     <script src="/static/ui/ui-controls.js?v=20261202a">
     
     </script>
+    <!-- Settings rail panel (2026-12-16): was the centered #settingsModal popup. Loads AFTER
+         ui-controls.js (switchSettingsTab) and downloads-panel.js (it wraps all three rail
+         toggles for mutual exclusion) and defines SettingsPanel + openSettings/closeSettings. -->
+    <script src="/static/ui/settings-panel.js?v=20261216a"></script>
+    
+    <!-- Settings > Client Logs tab (CLIENT_UPDATE desktop shell): listens for the
+         'coolems-logs' window event fed by the Python bridge (app/ui_log_buffer.py ->
+         shell/bridge.py -> window.__coolemsNative._deliver). -->
+    <script src="/static/ui/logs-tab.js?v=20261215a"></script>
     
     <!-- DIFF AND PREVIEW INITIALIZATION -->

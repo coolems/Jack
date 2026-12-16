@@ -17,12 +17,21 @@
         <div class="training-body" id="trainingBody"></div>
     </aside>
 
-        <div class="modal" id="settingsModal">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h2>Settings</h2>
-                <button class="icon-btn" onclick="closeSettings()">
+    <!-- Settings panel (2026-12-16): was the centered #settingsModal popup; it is now a
+         right-side rail, sibling of Files / Training / Downloads (same collapsed/tools/resize
+         layout, see static/ui/settings-panel.js). Its closing tags live at the end of
+         11-settings-addons-stt.html, after the last tab include. Inside it still holds the
+         .settings-tabs buttons + .settings-pane panes (06..11, 16) driven by
+         switchSettingsTab(), and the setup-mode class still lands on #settingsPanel. -->
+    <aside class="settings-panel collapsed" id="settingsPanel">
+        <div class="panel-resize-handle" id="settingsResizeHandle"></div>
+        <div class="settings-panel-tools" id="settingsPanelTools"></div>
+        <div class="settings-panel-header">
+            <span class="settings-panel-title">Settings</span>
+            <div class="settings-panel-actions">
+                <button class="settings-panel-btn" onclick="closeSettings()" aria-label="Close settings" title="Close">
                     <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                 </button>
             </div>
-            <div class="modal-body">
+        </div>
+        <div class="settings-panel-body">

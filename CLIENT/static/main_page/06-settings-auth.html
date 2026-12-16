@@ -9,10 +9,12 @@
                             onclick="switchSettingsTab('mcp')">MCP</button>
                     <button type="button" class="settings-tab" data-pane="addons"
                             onclick="switchSettingsTab('addons')">Addons</button>
+                    <button type="button" class="settings-tab" data-pane="logs"
+                            onclick="switchSettingsTab('logs')">Client Logs</button>
                 </div>
 
                 <!-- Tab: Authentication (server address + email + API key).
-                     SETUP MODE (2026-09-01): while no API key is stored, #settingsModal gets
+                     SETUP MODE (2026-09-01): while no API key is stored, #settingsPanel gets
                      class "setup-mode" and CSS hides everything except the API key field +
                      "Set API Key" button - nothing else is possible until a key exists. -->
                 <div id="settingsPaneAuth" class="settings-pane active" data-pane="auth">
