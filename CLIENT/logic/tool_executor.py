@@ -458,19 +458,15 @@ class ToolExecutor:
         # ============================================================
         _pyexec_abort = None
         _pyexec_timeout_s = None
+        _pyexec_abortable = False
         if tool_name == "python_exec":
-            # Register ONLY on the async-orchestrator path: that is the only dispatch that
-            # hands the event to the tool (orchestrator.execute_tool(abort_event=...)) and
-            # the only one whose finally unregisters it. Registering on any other path
-            # would leak the registry entry and show an Abort button that can never kill
-            # anything.
-            if self._is_async_orchestrator and conversation_id:
-                from app.chat_bus import pyexec_abort as _pyexec_abort_reg
-                if cancel_event is not None:
-                    _pyexec_abort = _pyexec_abort_reg.register_event(
-                        conversation_id, call_id, cancel_event)
-                else:
-                    _pyexec_abort = _pyexec_abort_reg.register(conversation_id, call_id)
+            # The registry entry is created at DISPATCH time (right next to its try/finally
+            # unregister), NOT here: an exception between this point and dispatch -- e.g. a
+            # dead socket raising from the tool_start send below -- would otherwise leak the
+            # entry forever and show an Abort button that can never kill anything. Only the
+            # async-orchestrator dispatch hands the event to the tool, so only that path is
+            # abortable; any other path would leak the registry entry.
+            _pyexec_abortable = self._is_async_orchestrator and bool(conversation_id)
             from client_config import FILE_EXEC_TIMEOUT as _PYEXEC_DEFAULT_TIMEOUT
             _tmo = (tool_args or {}).get("timeout") if isinstance(tool_args, dict) else None
             try:
@@ -504,7 +500,7 @@ class ToolExecutor:
                 # shows "elapsed / limit" on the live strip) and whether this call can be
                 # aborted (an Abort button appears while it runs).
                 "timeout_s": _pyexec_timeout_s,
-                "abortable": _pyexec_abort is not None,
+                "abortable": _pyexec_abortable,
             }))
 
         # ============================================================
@@ -548,6 +544,16 @@ class ToolExecutor:
             )
         elif self._is_async_orchestrator:
             # RemoteToolOrchestrator -- execute_tool is a coroutine (compiles from local disk on first use)
+            # python_exec abort registration lives HERE (not before the tool_start send):
+            # register -> try/finally unregister is atomic, so a dead socket raising in the
+            # send above can no longer leak a registry entry with an unkillable Abort button.
+            if _pyexec_abortable:
+                from app.chat_bus import pyexec_abort as _pyexec_abort_reg
+                if cancel_event is not None:
+                    _pyexec_abort = _pyexec_abort_reg.register_event(
+                        conversation_id, call_id, cancel_event)
+                else:
+                    _pyexec_abort = _pyexec_abort_reg.register(conversation_id, call_id)
             try:
                 tool_result = await self.orchestrator.execute_tool(
                     tool_name,

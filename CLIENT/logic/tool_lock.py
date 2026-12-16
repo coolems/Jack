@@ -110,6 +110,9 @@ class ToolExecutionLock:
         await self._lock.acquire()
         waited = time.monotonic() - wait_start
         self._owner = owner
+        # Outermost acquire owns exactly one hold; without this the count stays 0
+        # and the first release would free the lock while the holder still holds it.
+        self._hold_count = 1
         self._acquired_at = time.monotonic()
         if waited > 0.5:
             logger.info(

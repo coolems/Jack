@@ -107,6 +107,20 @@ def _jps_setup():
         except Exception:
             pass
 
+    # OUT-OF-SANDBOX DECISION MAILBOX (security fix): when the parent runs a consent relay
+    # it creates a decision dir OUTSIDE working_root (real OS temp) and passes it here. It
+    # is added to READ_ROOTS only -- every write check uses [ROOT], so sandboxed code can
+    # never create/modify/delete a decision file and self-approve a consent gate. Writes
+    # aimed at it are HARD-denied below (_fs_deny), never consent-asked.
+    _DEC_DIR = None
+    _dec_env = (_jps_os.environ.get("JACK_PYEXEC_DEC_DIR") or "").strip()
+    if _dec_env:
+        try:
+            _DEC_DIR = _norm(_dec_env)
+            READ_ROOTS.append(_DEC_DIR)
+        except Exception:
+            _DEC_DIR = None
+
     def _inside(p, roots):
         try:
             rp = _norm(p)
@@ -122,6 +136,16 @@ def _jps_setup():
             "python_exec sandbox: %s of '%s' is outside working_root (%s) -- blocked."
             % (what, p, root)
         )
+
+    def _is_dec_dir(p):
+        """True when *p* resolves inside the out-of-sandbox decision mailbox."""
+        if _DEC_DIR is None:
+            return False
+        try:
+            rp = _norm(p)
+        except Exception:
+            return False
+        return rp == _DEC_DIR or rp.startswith(_DEC_DIR + _jps_os.sep)
 
     # Stage markers (2026-09-17 round 3): the bootstrap is ~24 KB of patching that used
     # to be a BLACK BOX on Mac -- a child stalling inside _jps_setup() produced no C2 and
@@ -395,7 +419,7 @@ def _jps_setup():
             dec = None
             while True:
                 try:
-                    with open(_jps_os.path.join(_NET_REQ_DIR, rid + ".decision.json"),
+                    with open(_jps_os.path.join(_DEC_DIR_FINAL, rid + ".decision.json"),
                               "r", encoding="utf-8") as _df:
                         dec = (_jps_json.load(_df) or {}).get("decision")
                 except Exception:
@@ -459,7 +483,7 @@ def _jps_setup():
             dec = None
             while True:
                 try:
-                    with open(_jps_os.path.join(_NET_REQ_DIR, rid + ".decision.json"),
+                    with open(_jps_os.path.join(_DEC_DIR_FINAL, rid + ".decision.json"),
                               "r", encoding="utf-8") as _df:
                         dec = (_jps_json.load(_df) or {}).get("decision")
                 except Exception:
@@ -1526,6 +1550,20 @@ def _jps_setup():
     except Exception:
         _NET_REQ_DIR = None
 
+    # Decision mailbox resolution: the PARENT passes an out-of-sandbox dir via
+    # JACK_PYEXEC_DEC_DIR when a consent relay is live (resolved into _DEC_DIR above,
+    # read-only for this child). Falls back to the legacy in-root mailbox so direct
+    # test callers without the env var keep working; a missing fallback dir is created
+    # here because the parent's poller only scans it when its own relay callback exists.
+    _DEC_DIR_FINAL = _DEC_DIR
+    if _DEC_DIR_FINAL is None and _NET_CONSENT_ON:
+        _DEC_DIR_FINAL = _NET_REQ_DIR
+    if _DEC_DIR_FINAL is not None:
+        try:
+            _jps_os.makedirs(_DEC_DIR_FINAL, exist_ok=True)
+        except Exception:
+            pass
+
     import threading as _jps_th2
     _NET_LOCK = _jps_th2.Lock()
     _NET_DECIDED = {}   # (host, port) -> "allow" | "deny"  (this run only)
@@ -1566,7 +1604,7 @@ def _jps_setup():
         deadline = _jps_time.monotonic() + _NET_ASK_TIMEOUT
         while True:
             try:
-                with open(_jps_os.path.join(_NET_REQ_DIR, rid + ".decision.json"),
+                with open(_jps_os.path.join(_DEC_DIR_FINAL, rid + ".decision.json"),
                           "r", encoding="utf-8") as _df:
                     dec = (_jps_json.load(_df) or {}).get("decision")
             except Exception:
@@ -1636,6 +1674,12 @@ def _jps_setup():
     def _fs_deny(what, p):
         """File denial with the consent option: instant hard block unless a UI relay is
         live, in which case ASK THE LOCAL USER (fail-closed on timeout/error)."""
+        if _is_dec_dir(p):
+            # NEVER consent-askable: the decision mailbox must stay parent-only writable.
+            # Asking would let a friendly user re-open the self-approval hole.
+            raise PermissionError(
+                "python_exec sandbox: %s of '%s' targets the consent decision mailbox -- "
+                "blocked (only the parent process may write decisions)." % (what, p))
         if not _NET_CONSENT_ON or _NET_REQ_DIR is None:
             _deny(what, p)  # original message, byte-for-byte identical -- no waiting
         try:
@@ -1664,7 +1708,7 @@ def _jps_setup():
             dec = None
             while True:
                 try:
-                    with open(_jps_os.path.join(_NET_REQ_DIR, rid + ".decision.json"),
+                    with open(_jps_os.path.join(_DEC_DIR_FINAL, rid + ".decision.json"),
                               "r", encoding="utf-8") as _df:
                         dec = (_jps_json.load(_df) or {}).get("decision")
                 except Exception:

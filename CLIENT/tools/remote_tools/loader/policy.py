@@ -13,7 +13,10 @@ ALLOWED_TOOL_IMPORTS: dict[str, set[str]] = {
     "browser_screenshot": {"ctypes"},
     "fetch_url": {"socket"},
     # Tools that legitimately use subprocess (safe args only)
-    "python_exec": {"subprocess"},
+    # python_exec: tempfile.mkdtemp creates the per-run OUT-OF-SANDBOX consent decision
+    # mailbox (JACK_PYEXEC_DEC_DIR) so sandboxed code cannot forge its own approvals;
+    # shutil.rmtree removes it when the run ends. Both touch only this tool's own temp dir.
+    "python_exec": {"subprocess", "tempfile", "shutil"},
     "git_clone": {"subprocess"},
     "run_tests": {"subprocess", "tempfile"},
     # generate_image: subprocess runs its own venv worker; shutil (2026-09-12) does the

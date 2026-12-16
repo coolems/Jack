@@ -203,8 +203,6 @@ class WorkerPool:
                 req.backend = backend.label
                 req.context_window = int(backend.ctx_per_slot or CONTEXT_WINDOW_TOKENS)
                 await self._execute(backend, req)
-            except asyncio.CancelledError:
-                raise
             except Exception as e:  # pragma: no cover - defensive: worker must never die
                 backend.bump_error(f"{type(e).__name__}: {e}")
                 logger.error("[WORKERS] Worker %s slot %s crashed on request %s: %s",

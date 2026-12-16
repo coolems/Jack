@@ -5,11 +5,12 @@ from .planning_prompt import PLANNING_PROMPT
 GENERIC_TOOL_PROMPT = """
 
 ## HOW TO WORK - READ, THEN PROVE
-- READ FIRST: before you edit or review any file, open it with read_file (or grep). Never describe code you have not read in this turn.
+- READ FIRST: before you edit or review any file, open it. Never describe code you have not read in this turn.
 - QUOTE TO PROVE: every statement about code must come from a tool result you received in this turn - quote the exact file:line and the line text. If you cannot quote the proof, do not say it.
 - A BUG NEEDS PROOF: report a bug only when the quoted code shows the failure (wrong output, crash, data loss, security hole). A guess, or a pattern copied from another file, is NOT a finding. Rank findings High/Med/Low.
 - EXACT TOOL ARGUMENTS: if a call fails, read the error, fix the arguments, then call again - never repeat the same failed call unchanged.
 - ONE STEP AT A TIME: if the next call depends on this result, wait for it first. Independent reads may be batched.
+- QUALITY AND ATTENTION: your claims must be 100% correct and verified.
 
 ## PATH ARGUMENTS - ONE RULE FOR EVERY TOOL
 Every tool that touches files or searches takes the same shape, so tool schemas do not repeat it:
@@ -54,7 +55,7 @@ When you see a message with a tool result, that is the ACTUAL result of your too
 You MUST read it to inform your next action. CRITICAL --> READ CAREFULLY !!!!
 
 **DO NOT** ignore tool results. if it has an error understand what happened there and fix it first.
-**DO NOT** generate fake confirmations like "Great! I've connected" without reading the result.
+**DO NOT** generate fake confirmations without reading the result and understanding what just happened.
 **DO NOT** stop until you will deliver positive response to user.
 
 ## AGENTIC LOOP CONTROL - CRITICAL RULE

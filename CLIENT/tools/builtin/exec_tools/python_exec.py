@@ -215,7 +215,16 @@ def drain_explain_instructions():
         return ""
     return "\n\n" + "\n\n".join(items)
 
-def _make_net_ask_callback(ctx, working_dir):
+def _valid_rid(rid):
+    """True only for a genuine sandbox gate request id.
+
+    The child gates mint uuid4().hex[:12]; anything else in the mailbox folder is
+    forged by sandboxed code (or foreign junk) and must never drive a card or a
+    filesystem write -- os.path.join() with '..'/absolute ids escapes req_dir."""
+    return isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{12}", rid) is not None
+
+
+def _make_net_ask_callback(ctx, working_dir, decision_dir=None):
     """Build the sync request handler used by _run_sandboxed_subprocess's poller.
 
     Returns a function req_dict -> None that spawns ONE daemon thread per network
@@ -225,12 +234,18 @@ def _make_net_ask_callback(ctx, working_dir):
     <id>.decision.json file with 'allow' or 'deny'. Every failure path fails closed ->
     'deny'. Returns None when no usable relay context exists -- the sandbox then keeps
     its original instant hard block.
+
+    *decision_dir*: where the decision file is written. Defaults to the request folder
+    (legacy/test callers); the production runner passes the OUT-OF-SANDBOX dir so the
+    child cannot forge its own decisions (see JACK_PYEXEC_DEC_DIR in the bootstrap).
     """
     ws = ctx.get("websocket") if isinstance(ctx, dict) else None
     conv_id = ctx.get("conversation_id") if isinstance(ctx, dict) else None
     loop = ctx.get("loop") if isinstance(ctx, dict) else None
     if ws is None or not conv_id or loop is None:
         return None
+    if decision_dir is None:
+        decision_dir = os.path.join(working_dir, ".temp", ".jack_netreq")
 
     import asyncio as _aio
 
@@ -320,7 +335,6 @@ def _make_net_ask_callback(ctx, working_dir):
     def _handle_request(req):
         """Daemon-thread body: ask the UI, then write the child's decision file."""
         rid = str(req.get("request_id", "")) if isinstance(req, dict) else ""
-        req_dir = os.path.join(working_dir, ".temp", ".jack_netreq")
         decision = "deny"
         try:
             fut = _aio.run_coroutine_threadsafe(_ask_coro(req), loop)
@@ -332,9 +346,11 @@ def _make_net_ask_callback(ctx, working_dir):
             # fail closed -- an uncaught exception here would skip the decision file and
             # make the child wait out its full ask timeout before denying (audit 2026-11-24).
             decision = "deny"  # fail closed
-        if rid and decision in ("allow", "deny"):
+        # Re-validate the id before building ANY path from it: the poller already filters,
+        # but this function is the last gate before the filesystem (defense in depth).
+        if _valid_rid(rid) and decision in ("allow", "deny"):
             try:
-                dec_path = os.path.join(req_dir, rid + ".decision.json")
+                dec_path = os.path.join(decision_dir, rid + ".decision.json")
                 with open(dec_path, "w", encoding="utf-8") as f:
                     json.dump({"request_id": rid, "decision": decision}, f)
             except Exception:
@@ -988,7 +1004,7 @@ def _wrap_user_code(user_code):
 
 
 def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
-                              net_ask_callback=None, abort_event=None):
+                              net_ask_callback=None, abort_event=None, decision_dir=None):
     """Run a sandbox-prefixed payload in an isolated child process.
 
     *abort_event*: optional threading.Event -- when it is set while the child runs
@@ -1036,6 +1052,13 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
     # is live for this run. =1 -> its socket gate writes .temp/.jack_netreq/<id>.json and
     # waits for our decision file; =0 -> original instant hard block, no waiting.
     env["JACK_PYEXEC_NET_CONSENT"] = "1" if net_ask_callback is not None else "0"
+    # OUT-OF-SANDBOX DECISION MAILBOX (security fix): when a relay is live, decisions are
+    # written to a dir OUTSIDE working_root that the sandbox child cannot write (its audit
+    # hook only allows writes under ROOT). Without this the approved code could forge its
+    # own <id>.decision.json and self-approve every consent gate. The bootstrap reads it
+    # from JACK_PYEXEC_DEC_DIR; unset -> legacy in-root mailbox (tests / direct callers).
+    if net_ask_callback is not None and decision_dir:
+        env["JACK_PYEXEC_DEC_DIR"] = decision_dir
     # NATIVE-IMPORT CONSENT (2026-12-09): tell the child whether this profile's blocked-libs
     # set is EMPTY (admin clean set) so its import gate can ASK instead of hard-blocking
     # native/child-process imports. A non-empty (restricted) set keeps the original hard
@@ -1046,7 +1069,7 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
     if _netask_to:
         env["JACK_PYEXEC_NET_ASK_TIMEOUT"] = _netask_to  # optional admin override of the child's ask timeout
 
-    _t_dbg = time.time()
+    _t_start = time.monotonic()  # monotonic clock: NTP steps must never cut a run short or extend it
     _pyexec_dbg("#7 about to spawn child subprocess (timeout=%ss)" % effective_timeout, working_dir)
 
     # Child-side debug log is truncated per run so its LAST line always belongs to
@@ -1189,8 +1212,14 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
                 except Exception:
                     continue  # half-written file: NOT marked seen -> retried next poll;
                               # a truly foreign file is retried harmlessly until the run ends
-                if not isinstance(_req, dict) or "request_id" not in _req:
-                    _net_seen.add(_f)  # parsed but not one of ours -- ignore
+                if not isinstance(_req, dict):
+                    _net_seen.add(_f)  # parsed but not an object -- ignore
+                    continue
+                _rid = _req.get("request_id")
+                if not _valid_rid(_rid) or _f != _rid + ".json":
+                    # Not a genuine gate request: forged/traversal id or foreign junk.
+                    # Never spawn a card thread for it and never let it name a path.
+                    _net_seen.add(_f)
                     continue
                 _net_seen.add(_f)
                 threading.Thread(target=net_ask_callback, args=(_req,), daemon=True).start()
@@ -1225,25 +1254,25 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
         _close_proc_pipes()
         return out, err
 
-    _hb_next = _t_dbg + 10.0
+    _hb_next = _t_start + 10.0
     _aborted = False
     while proc.poll() is None:
         _poll_net_requests()
         if abort_event is not None and abort_event.is_set():
             _aborted = True                 # user pressed Abort in the UI
             break
-        if time.time() - _t_dbg >= effective_timeout:
+        if time.monotonic() - _t_start >= effective_timeout:
             break                           # deadline reached -> kill below
-        if time.time() >= _hb_next:
+        if time.monotonic() >= _hb_next:
             _pyexec_dbg(
                 "#8.x heartbeat: child pid=%s still running after %.0fs (deadline %ss) | CHILD TRACE: %s"
-                % (proc.pid, time.time() - _t_dbg, effective_timeout, _child_trace()), working_dir)
+                % (proc.pid, time.monotonic() - _t_start, effective_timeout, _child_trace()), working_dir)
             _hb_next += 10.0
         time.sleep(0.25)
 
     if _aborted or proc.poll() is None:
         # Killed path (user abort or timeout): the child is still running -> terminate it.
-        elapsed = time.time() - _t_dbg
+        elapsed = time.monotonic() - _t_start
         _pyexec_dbg(
             "#9.5 %s after %.1fs -- killing child pid=%s (whole process group on POSIX) | CHILD TRACE: %s"
             % ("USER ABORT" if _aborted else "TIMEOUT", elapsed, proc.pid, _child_trace()), working_dir)
@@ -1277,7 +1306,7 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
     # stray non-UTF8 byte from ever breaking result assembly.
     out_s = bytes(_out_chunks).decode("utf-8", "replace")
     err_s = bytes(_err_chunks).decode("utf-8", "replace")
-    _pyexec_dbg("#8 spawned -> #9 child exited rc=%s after %.1fs" % (proc.returncode, time.time() - _t_dbg), working_dir)
+    _pyexec_dbg("#8 spawned -> #9 child exited rc=%s after %.1fs" % (proc.returncode, time.monotonic() - _t_start), working_dir)
     return subprocess.CompletedProcess(proc.args, proc.returncode, out_s, err_s)
 
 
@@ -1433,7 +1462,30 @@ def python_exec(code, timeout=None):
     # socket gate can ASK THE USER instead of hard-blocking. No context -> None -> the
     # child keeps its original instant block (JACK_PYEXEC_NET_CONSENT=0).
     _net_ctx = _get_caller_context()
-    net_ask_callback = _make_net_ask_callback(_net_ctx, working_dir) if _net_ctx else None
+    # OUT-OF-SANDBOX DECISION MAILBOX: with a live relay, decisions are written to a fresh
+    # dir OUTSIDE working_root. Create it BEFORE building the callback so the callback
+    # writes where JACK_PYEXEC_DEC_DIR points (one mailbox per run). The child reads it
+    # via JACK_PYEXEC_DEC_DIR (added to its READ_ROOTS) but its audit hook forbids writes
+    # outside ROOT -- so approved code can no longer forge its own <id>.decision.json and
+    # self-approve a consent gate. Creation failure -> None -> legacy in-root mailbox
+    # (tests / direct callers keep working).
+    _decision_dir = None
+    if _net_ctx:
+        import tempfile as _tf_pe
+        try:
+            _decision_dir = _tf_pe.mkdtemp(prefix="jack_pyexec_dec_")
+        except Exception:
+            _decision_dir = None
+    net_ask_callback = (
+        _make_net_ask_callback(_net_ctx, working_dir, decision_dir=_decision_dir)
+        if _net_ctx else None
+    )
+    if net_ask_callback is None and _decision_dir:
+        # Context existed but the callback was rejected (incomplete ctx): drop the
+        # unused per-run mailbox instead of leaving it in the OS temp folder.
+        import shutil as _sh_pe
+        _sh_pe.rmtree(_decision_dir, ignore_errors=True)
+        _decision_dir = None
     # USER ABORT (2026-12-09): the CLIENT registers a threading.Event per python_exec
     # call (app.chat_bus.pyexec_abort); the UI's Abort button sets it. The poll loop
     # below checks it and kills the child tree exactly like on timeout.
@@ -1446,7 +1498,8 @@ def python_exec(code, timeout=None):
     try:
         proc = _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
                                          net_ask_callback=net_ask_callback,
-                                         abort_event=_abort_event)
+                                         abort_event=_abort_event,
+                                         decision_dir=_decision_dir)
 
         # Do NOT strip leading whitespace: it is data for tables/JSON/CSV. The
         # formatters only remove trailing newlines and normalize CRLF.
@@ -1484,3 +1537,10 @@ def python_exec(code, timeout=None):
             FILE_EXEC_ERROR_TRUNCATE_CHARS,
             "traceback truncated",
         ) + drain_explain_instructions()
+
+    finally:
+        # The decision mailbox is per-run and lives outside working_root: remove it when
+        # the run ends (success, timeout, abort or error) so nothing accumulates in temp.
+        if _decision_dir:
+            import shutil as _sh_pe
+            _sh_pe.rmtree(_decision_dir, ignore_errors=True)

@@ -160,10 +160,8 @@ class BackgroundJobs:
             error = exc
         finally:
             job.finished_at = time.monotonic()
+            # _settle always assigns a terminal status (cancelled/timed_out/failed/done).
             self._settle(job, result, error)
-            if job.status == "running":
-                job.status = "failed"
-                job.result = f"Error: background job {job.id} ended without a result."
             logger.info("[BACKGROUND] %s (%s) -> %s", job.id, job.tool, job.status)
 
     async def _stop_tool_task(self, job: BackgroundJob, tool_task):

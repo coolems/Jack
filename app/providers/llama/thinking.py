@@ -8,7 +8,10 @@ would 400 every request. R1-style models emit reasoning unconditionally with no 
 knob at all.
 
 So the capability is read from /props: the endpoint's own chat_template text plus
-chat_template_caps. The UI and the wire only ever carry the canonical levels
+chat_template_caps. An endpoint whose chat_template is a dialect LABEL rather than template
+text (Basalt Qwen4: "qwen4 encoder (...)") reports its effort tiers in the `reasoning` block
+of its /v1/models row instead, and from_reasoning() reads that (the caller fetches it).
+The UI and the wire only ever carry the canonical levels
 none / low / medium / high; a policy translates them into the model's own spellings and
 produces chat_template_kwargs. An operator can pin the truth with a `thinking` block on a
 server entry in config/llama_servers.json or config/strata_servers.json (from_override);
@@ -36,7 +39,11 @@ _ALIASES = {
 }
 
 # Ranking of known effort spellings, cheapest first. Unknown spellings keep template order.
-_EFFORT_RANK = ("none", "low", "medium", "high", "xhigh")
+_EFFORT_RANK = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+# Endpoint tier names (/v1/models `reasoning.supported_efforts`) that differ from our ladder
+# word: Basalt's "max" is Qwen4's own top tier, spelled "xhigh" by the encoder.
+_TIER_SPELLING = {"max": "xhigh", "maximum": "xhigh", "highest": "xhigh"}
 
 _IN_TUPLE_RE = re.compile(
     r"(?:resolved_)?reasoning_effort\s+not\s+in\s*\(\s*([^)]*?)\)", re.IGNORECASE)
@@ -102,7 +109,7 @@ class ThinkingPolicy:
         # False when the template declares a knob known not to be honored
         # (Gemma 4 + some llama.cpp builds ignore enable_thinking:false).
         self.enforced = bool(enforced)
-        # "template" | "caps" | "override" | "merged" | "emit" | "none"
+        # "template" | "models" | "caps" | "override" | "merged" | "emit" | "none"
         self.source = source
         self.hint = hint
 
@@ -146,20 +153,24 @@ class ThinkingPolicy:
         return out
 
     def map(self, mode: str) -> Optional[str]:
-        """This model's spelling for a canonical level, or None when it has none."""
+        """This model's spelling for a canonical level, or None when it has none.
+
+        'high' is the top of the canonical scale, so it names the model's STRONGEST effort
+        (Qwen4 low/high/xhigh -> xhigh; Qwen3.8 without 'high' -> xhigh) - otherwise a model
+        offering both 'high' and 'xhigh' could never be asked for xhigh. 'low' and 'medium'
+        keep their own spelling when the model has it, else the closest rank.
+        """
         mode = normalize_mode(mode)
         if not mode or mode == "none" or not self.efforts:
             return None
-        if mode in self.efforts:
-            return mode
-        if mode == "high" and "xhigh" in self.efforts:
-            return "xhigh"          # Qwen3.8: 'high' is not a template value
         ranked = [e for e in _EFFORT_RANK if e in self.efforts and e != "none"]
         ranked += [e for e in self.efforts if e not in ranked and e != "none"]
         if not ranked:
             return None
         if mode == "high":
             return ranked[-1]
+        if mode in ranked:
+            return mode
         want = {"low": 0, "medium": 1}[mode]
         return min(ranked, key=lambda e: abs(ranked.index(e) - want))
 
@@ -351,12 +362,56 @@ class ThinkingPolicy:
                    source=source, hint=hint)
 
     @classmethod
-    def from_props(cls, props: dict, model_name: str = "") -> "ThinkingPolicy":
+    def from_reasoning(cls, reasoning: dict, *, caps: Optional[dict] = None) -> "ThinkingPolicy":
+        """Build from the endpoint's `reasoning` block of its /v1/models row.
+
+        A dialect with no Jinja template (Basalt Qwen4: /props chat_template is only the label
+        "qwen4 encoder (...)") reports the ladder it probed from its own encoder here:
+        supported_efforts ("max"/"xhigh"/"high"/"medium"/"low"/"minimal", plus "none" when
+        thinking can be turned off) and default_effort. "none" becomes the toggle (the request
+        switch), the rest the efforts; anything unreadable yields none().
+        """
+        caps = caps or {}
+        if not isinstance(reasoning, dict):
+            return cls.none()
+        raw = reasoning.get("supported_efforts")
+        if not isinstance(raw, list):
+            return cls.none()
+        efforts: List[str] = []
+        toggle = False
+        for value in raw:
+            word = str(value).strip().lower()
+            if not word:
+                continue
+            if word == "none":
+                toggle = True
+                continue
+            word = _TIER_SPELLING.get(word, word)
+            if word not in efforts:
+                efforts.append(word)
+        ordered = [e for e in _EFFORT_RANK if e in efforts and e != "none"]
+        ordered += [e for e in efforts if e not in ordered and e != "none"]
+        if not ordered and not toggle:
+            return cls.none()
+        default = str(reasoning.get("default_effort") or "").strip().lower()
+        default = _TIER_SPELLING.get(default, default)
+        return cls(toggle=toggle, efforts=ordered, default=default,
+                   preserve=bool(caps.get("supports_preserve_reasoning")),
+                   budget=False, source="models", hint="")
+
+    @classmethod
+    def from_props(cls, props: dict, model_name: str = "",
+                   reasoning: Optional[dict] = None) -> "ThinkingPolicy":
         """Build from a /props response ({chat_template, chat_template_caps, ...}).
 
         No template text means nothing was learned (no /props, a build that does not expose it, a
         node still loading): returns none() - send no keys, offer no levels. Guessing a kwarg
         here is the mistake this class exists to prevent.
+
+        reasoning: the model's `reasoning` block from the endpoint's /v1/models row. An endpoint
+        whose /props chat_template is a dialect LABEL instead of template text declares no
+        knob there; its effort tiers live in that block only, so it is used when the template
+        text yielded no request control.
         """
         if not isinstance(props, dict):
             return cls.none()
@@ -365,9 +420,13 @@ class ThinkingPolicy:
             return cls.none()
         name = model_name or str(props.get("model_alias")
                                  or props.get("model_path") or "")
-        return cls.from_template(template,
-                                 caps=props.get("chat_template_caps") or {},
-                                 model_name=name)
+        caps = props.get("chat_template_caps") or {}
+        policy = cls.from_template(template, caps=caps, model_name=name)
+        if not policy.supported and reasoning:
+            announced = cls.from_reasoning(reasoning, caps=caps)
+            if announced.supported:
+                return announced
+        return policy
 
     @classmethod
     def from_override(cls, cfg, base: Optional["ThinkingPolicy"] = None) -> "ThinkingPolicy":

@@ -44,7 +44,15 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
             if not server_provider._running:
                 break
 
-            msg = json.loads(raw_msg)
+            try:
+                msg = json.loads(raw_msg)
+            except json.JSONDecodeError as e:
+                # One malformed frame must not kill the session - skip it and keep going.
+                logger.error(f"[SERVER] Invalid JSON from direct WS client {peer}: {e}")
+                continue
+            if not isinstance(msg, dict):
+                logger.error(f"[SERVER] Non-object JSON frame from {peer}: {type(msg).__name__}")
+                continue
             t = msg.get("type", "")
             # DEBUG: one line per frame - every handler below already logs the meaningful
             # ones with details; this generic trace was pure duplication ('full' mode sees it).
@@ -332,7 +340,5 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
 
     except websockets.exceptions.ConnectionClosed as e:
         logger.info(f"[SERVER] Direct WS client {peer} connection closed: {e}")
-    except json.JSONDecodeError as e:
-        logger.error(f"[SERVER] Invalid JSON from direct WS client {peer}: {e}")
     except Exception as e:
         logger.error(f"[SERVER] Error handling direct WS client {peer}: {e}", exc_info=True)

@@ -291,12 +291,19 @@ class LlmBackend:
             # 'thinking' block overrides that: pinning it states the controls really work.
             demoted = self.thinking if self.thinking.source == "runtime" else None
             policy = ThinkingPolicy.from_props(data, model_name=self.model_label or raw_model)
+            if not policy.supported:
+                # A dialect-label chat_template (Basalt Qwen4) names no template words; its
+                # effort tiers are in the /v1/models row's `reasoning` block instead.
+                reasoning = await self._models_reasoning(client, data, raw_model)
+                if reasoning:
+                    policy = ThinkingPolicy.from_props(
+                        data, model_name=self.model_label or raw_model, reasoning=reasoning)
             resolved = ThinkingPolicy.from_override(self.thinking_override, policy)
             if demoted is not None and self.thinking_override is None:
                 self.thinking = demoted
             else:
                 self.thinking = resolved
-                if resolved.source == "template" and not self._warned_thinking:
+                if resolved.source in ("template", "models") and not self._warned_thinking:
                     self._warned_thinking = True
                     logger.info(
                         "[REGISTRY] %s thinking controls: %s%s (model values %s)",
@@ -347,6 +354,37 @@ class LlmBackend:
                 self.label, self.ctx_per_slot, CONTEXT_WINDOW_TOKENS,
             )
         return True
+
+    async def _models_reasoning(self, client, props: dict, raw_model: str) -> Optional[dict]:
+        """The model's `reasoning` block from this endpoint's /v1/models row.
+
+        An endpoint whose /props chat_template is a dialect label (Basalt Qwen4: "qwen4
+        encoder (...)") states its effort tiers only here (supported_efforts/default_effort,
+        probed by the endpoint against its own encoder). Only asked when /props advertises
+        reasoning-effort support, and best-effort: None (no block, HTTP error, ambiguous rows)
+        leaves the /props policy as it was.
+        """
+        caps = props.get("chat_template_caps")
+        if not isinstance(caps, dict) or not caps.get("supports_reasoning_effort"):
+            return None
+        try:
+            resp = await client.get(f"{self.api_url}/v1/models", timeout=5.0,
+                                    headers=self.headers)
+            if resp.status_code != 200:
+                return None
+            rows = resp.json().get("data") or []
+        except Exception as e:  # never fail the /props discovery over this probe
+            logger.debug("[REGISTRY] %s /v1/models reasoning probe failed: %s", self.label, e)
+            return None
+        wanted = {str(props.get("model_alias") or ""), str(raw_model or ""),
+                  str(self.model_label or "")} - {""}
+        candidates = [(str(row.get("id") or ""), row["reasoning"])
+                      for row in rows
+                      if isinstance(row, dict) and isinstance(row.get("reasoning"), dict)]
+        for row_id, reasoning in candidates:
+            if row_id in wanted:
+                return reasoning
+        return candidates[0][1] if len(candidates) == 1 else None
 
     # --- health ---------------------------------------------------------------
 

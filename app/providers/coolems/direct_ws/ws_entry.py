@@ -35,11 +35,8 @@ async def handle_direct_ws_client(ws, server_provider):
     authenticated_api_key: str | None = None
 
     # --- Auth handshake: first message MUST be auth ---
-    result = await _authenticate_direct_client(ws, server_provider, peer)
-    if result is None:
-        return  # Client rejected or disconnected during auth
-
-    user_info, authenticated_api_key, conn_id = result
+    # _authenticate_direct_client always returns a 3-tuple; failures carry None values.
+    user_info, authenticated_api_key, conn_id = await _authenticate_direct_client(ws, server_provider, peer)
 
     # Guard against partial auth failure - defensive check (Fix #2-d)
     if not user_info or not authenticated_api_key:
