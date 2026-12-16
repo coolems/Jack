@@ -9,7 +9,8 @@ lazily so the module imports on a bare interpreter. Config keys:
                     when present, adapter export is rejected and merged/gguf use it directly
     method        "adapter" | "merged" | "gguf"  (default "gguf")
     quant         for method=gguf: q8_0 | q6_k | q5_k_m | q4_k_m | q3_k_m (default q6_k)
-    output_dir    where the result is written (default <job>/export)
+    output_dir    where the result is written (relative -> training root, absolute
+                  allowed; default <job>/export)
 
 Output forms:
     adapter   copy the LoRA adapter folder as-is (small, re-usable, needs the base model)
@@ -36,12 +37,8 @@ def _missing_deps() -> list:
 
 
 def _resolve_adapter(adapter_dir: str) -> str:
-    if not adapter_dir:
-        return ""
-    if os.path.isabs(adapter_dir):
-        return adapter_dir
-    from ..config import TRAINING_ROOT
-    return os.path.join(TRAINING_ROOT, adapter_dir)
+    from ..storage import resolve_path
+    return resolve_path(adapter_dir or "") or ""
 
 
 def _export_adapter(adapter_dir: str, output_dir: str) -> str:
@@ -100,6 +97,14 @@ def run(job_id: str, cfg: dict) -> int:
         return common.fail(job_id, f"{method} export requires a valid {'full_model_dir' if is_full else 'adapter_dir'}")
     if not is_full and not base_model:
         return common.fail(job_id, f"{method} export requires base_model for a LoRA adapter")
+
+    try:
+        from .. import runtime as training_runtime
+        training_runtime.ensure_job_requirements(
+            common.job_dir(job_id),
+            on_event=lambda msg: common.emit(job_id, "log", message=msg))
+    except Exception as exc:
+        return common.fail(job_id, f"Export requirements install failed: {exc}")
 
     missing = _missing_deps()
     if missing:

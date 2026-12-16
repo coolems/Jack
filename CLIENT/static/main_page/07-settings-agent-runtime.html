@@ -20,6 +20,23 @@
 
                 <!-- Tab: Runtime (2026-10-02) - how local execution behaves. -->
                 <div id="settingsPaneRuntime" class="settings-pane" data-pane="runtime">
+                    <!-- UI refresh (2026-12-16): the desktop shell is a WebView2 window with no
+                         browser reload keys. Reloads the page from the client files on disk
+                         (index.html and /static/* are read fresh on every request, cache-control
+                         no-cache) without restarting the app. -->
+                    <div class="form-group">
+                        <label>&#128260; Interface Refresh</label>
+                        <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">
+                            Reloads the interface from the client files on disk (HTML, CSS, JS) - use it after a UI
+                            update instead of restarting the app. Open panels close and the page returns to its start view.
+                        </p>
+                        <button type="button" id="uiRefreshBtn" onclick="refreshClientUI()"
+                                style="padding: 6px 12px; background: var(--bg-tertiary); color: var(--text-secondary);
+                                       border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 13px;">
+                            Refresh UI
+                        </button>
+                    </div>
+
                     <div class="form-group">
                         <label>Python Dialog Behavior</label>
                         <p style="color: var(--text-secondary); font-size: 13px; margin-bottom: 10px;">

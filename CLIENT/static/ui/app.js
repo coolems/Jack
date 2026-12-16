@@ -263,8 +263,14 @@ document.addEventListener('DOMContentLoaded', () => {
     document.body.addEventListener('dragenter', (e) => {
         if (!hasDraggedFiles(e)) return;
         dragCounter++;
-        dragOverlay.classList.add('active');
-        if (inputWrapper) inputWrapper.classList.add('drag-over');
+        // The training panel handles its own file drops (tree folder rows / upload zone):
+        // keep the full-screen "drop for the prompt" overlay off there so the panel stays
+        // visible while dragging (training-panel.js hides it too when entering from outside).
+        const inTraining = e.target && e.target.closest && e.target.closest('#trainingPanel');
+        if (!inTraining) {
+            dragOverlay.classList.add('active');
+            if (inputWrapper) inputWrapper.classList.add('drag-over');
+        }
     });
 
     document.body.addEventListener('dragleave', (e) => {
@@ -292,6 +298,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const target = e.target;
         if (inputWrapper && inputWrapper.contains(target)) {
             log('[DROP] Drop inside input area - skipping global handler to prevent double processing');
+            return;
+        }
+
+        // Training panel: a file dropped on a training-tree folder row is uploaded INTO that
+        // folder by training-panel.js's own drop handler (and the panel's upload zone uploads
+        // to the training root) - never forward those files to the prompt uploader.
+        if (target && target.closest && target.closest('#trainingPanel')) {
+            log('[DROP] Drop inside training panel - skipping global prompt uploader');
             return;
         }
         

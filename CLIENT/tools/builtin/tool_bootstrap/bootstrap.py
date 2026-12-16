@@ -118,6 +118,7 @@ def ensure_tool_runtime(manifest: dict, worker_source: str = None,
             progress.set_stage("venv", status="error",
                                detail=f"venv python missing after creation: {venv_py}")
             raise RuntimeError(f"venv python missing after creation: {venv_py}")
+        progress.set_stage("venv", status="done")
         venv_created = True
     else:
         # venv already exists from a previous run -> NO work performed this call, so NO

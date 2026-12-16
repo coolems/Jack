@@ -21,6 +21,10 @@
  *   --question-accent / --question-accent-soft, so the pick recolours the question cards
  *   already on screen without any restart.
  *
+ * Interface Refresh button: reloads the page from the client files on disk
+ * (window.location.reload) so edited HTML / CSS / JS is picked up without restarting
+ * the desktop app.
+ *
  * Values live in settings.json via GET/POST /api/settings (keys: python_exec_auto_approve,
  * python_exec_auto_approve_seconds, image_gen_tier, image_gen_width, image_gen_height,
  * question_dialog_color) and are read LIVE by websocket.js / generate_image() on every
@@ -262,6 +266,23 @@ async function loadRuntimeSettings() {
     // (2026-12-08) the Chat Display group (text size / reading width / code theme) is stored in
     // localStorage, not in settings.json, so it fills itself from the client-side preference.
     if (typeof chatDisplayFill === 'function') chatDisplayFill();
+}
+
+/**
+ * (2026-12-16) Reload the interface from the client files on disk (Settings > Runtime >
+ * Interface Refresh). The desktop shell is a WebView2 window on https://coolems.local with
+ * no browser reload keys: the page HTML and /static/* are read fresh on every request
+ * (cache-control: no-cache), so a plain page reload picks up edited HTML / CSS / JS
+ * without restarting the app. The button is disabled first so a double click cannot queue
+ * a second reload.
+ */
+function refreshClientUI() {
+    const btn = document.getElementById('uiRefreshBtn');
+    if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Refreshing...';
+    }
+    window.location.reload();
 }
 
 // (2026-10-03) Check the ONE image-tier radio matching *tier* and uncheck the rest, so the

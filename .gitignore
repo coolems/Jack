@@ -86,17 +86,6 @@ CLIENT/tools/runtimes/
 # never committed (same rule as CLIENT/tools/runtimes/).
 tools/search_tool/
 
-# Server-side training runtime (auto-built by utils/training/runtime.py): dedicated venv
-# with torch/unsloth/trl - several GB, machine-specific, never committed.
-tools/train_tool/
-
-# Server-side training artefacts (utils/training writes jobs/, uploads/, datasets/ under
-# the package dir by default): multi-GB runtime data (adapters, checkpoints, uploads),
-# never committed.
-utils/training/jobs/
-utils/training/uploads/
-utils/training/datasets/
-
 # OS files
 .DS_Store
 Thumbs.db
@@ -163,6 +152,13 @@ providers/*/models/*/*
 # code lands here -- the folder itself stays tracked via .gitkeep, its contents never.
 .temp/*
 !.temp/.gitkeep
+
+# AI training home (2026-12-16): <repo>/.temp/ai_training holds every training job
+# (jobs/<date>_<job_name>_<id>/), shared datasets/, uploads/, the shared venv/ and the
+# model/download cache/ (see utils/training/config.py). Covered by .temp/* above; listed
+# here so the layout is discoverable.
+.temp/ai_training/
+unsloth_compiled_cache/
 
 # CLIENT scratch space: MCP payload spills (.temp/mcp/*.txt|*.bin) and other runtime
 # scratch written under CLIENT/ are per-machine and never committed.

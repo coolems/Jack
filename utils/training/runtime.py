@@ -1,21 +1,22 @@
-"""Automatic detection + self-install of the training runtime (SERVER side).
+"""Shared training venv + per-job requirements (SERVER side).
 
-The server interpreter normally has no torch/unsloth/trl, so a training job would fail
-with "missing: torch, ...". This module detects that and builds a dedicated venv ONCE,
-reusing the proven self-unpacking bootstrap of tools/tool_bootstrap (the exact
-machinery the image tool uses): dedicated venv, streamed pip install with live
-per-package progress, idempotent reuse via a .deps_installed marker.
+Every training job runs on ONE shared venv at <TRAINING_ROOT>/venv (TRAINING_ROOT is
+<repo>/.temp/ai_training unless COOLEMS_TRAINING_ROOT overrides it). Each job folder
+carries its own requirements.txt (the base manifest + job extras); a requirements set is
+installed once per venv and recorded as venv/.job_reqs/<hash>.done. The markers live
+inside the venv, so a lost venv is rebuilt by the next job start, which then installs its
+own requirements again.
 
-Layout (server process, via resolve_runtime_dir): <working_root>/tools/train_tool/
-    venv/                  the training interpreter (auto-detected by resolve_training_python)
-    requirements.txt       generated from RUNTIME_MANIFEST - edit for other platforms,
-                           the install marker invalidates automatically
-    .deps_installed        requirements hash of the last successful install
-    .setup_progress.json   live venv/pip stage state (runtime_status() surfaces it)
+Layout:
+    <TRAINING_ROOT>/venv/                  shared interpreter (resolve_training_python)
+    <TRAINING_ROOT>/venv/.job_reqs/        <hash>.done marker per installed requirements set
+    <TRAINING_ROOT>/requirements.txt       base manifest requirements (auto-setup)
+    <TRAINING_ROOT>/.setup_progress.json   live venv/pip stage state (status()['stages'])
+    <TRAINING_ROOT>/cache/                 HF/torch/xdg/triton/pip caches (cache_env())
 
-COOLEMS_TRAINING_PYTHON still wins over the auto runtime (manual override), and the
-whole auto-setup is best-effort: a failure is recorded in runtime_status() and never
-breaks the WS health/job traffic that triggered it.
+COOLEMS_TRAINING_PYTHON still wins over the shared venv (manual override), and the whole
+auto-setup is best-effort: a failure is recorded in status() and never breaks the WS
+health/job traffic that triggered it.
 """
 
 import logging
@@ -24,19 +25,16 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger("COOLEMS.Training.Runtime")
 
-RUNTIME_NAME = "train_tool"
-
 #: Single source of truth for what a working training runtime needs. torch is pinned
-#: to the same cu128 build the image tool uses (shared pip wheel cache on this machine);
-#: unsloth pulls transformers/accelerate and installs its prebuilt CUDA kernels itself.
+#: to the same cu128 build the image tool uses; unsloth pulls transformers/accelerate
+#: and installs its prebuilt CUDA kernels itself.
 RUNTIME_MANIFEST: Dict[str, Any] = {
     "name": "training",
-    "version": 1,
-    "runtime_name": RUNTIME_NAME,
+    "version": 2,
     "requirements": [
         "torch==2.9.1+cu128",
         "unsloth",
@@ -48,13 +46,17 @@ RUNTIME_MANIFEST: Dict[str, Any] = {
     "extra_index_urls": [
         "https://download.pytorch.org/whl/cu128",
     ],
-    "notes": "Self-unpacking training runtime: first use creates tools/train_tool/venv "
-             "and pip-installs the requirements below (multi-GB, one-time). Edit "
-             "requirements.txt in the runtime folder for other CUDA versions.",
+    "notes": "Shared training venv at <repo>/.temp/ai_training/venv: created on first use, "
+             "then each job's requirements.txt (base manifest + job extras) is installed "
+             "once and marked under venv/.job_reqs/.",
 }
 
 #: Packages whose absence means "cannot train yet".
 REQUIRED_PACKAGES = ("torch", "datasets", "trl", "peft", "unsloth")
+
+_PIP_TIMEOUT_SEC = 10800            # multi-GB first install
+_BASE_REQS_FILENAME = "requirements.txt"
+_MARKER_DIR = ".job_reqs"
 
 _PROBE_TTL_SEC = 30.0
 _probe_cache: Dict[str, Any] = {"ts": 0.0, "python": None, "missing": None}
@@ -64,20 +66,25 @@ _setup_state: Dict[str, Any] = {"thread": None, "started_at": None, "error": Non
                                 "finished_at": None, "trigger": None}
 
 
+def _cfg():
+    """utils.training.config, imported lazily (config imports runtime at module load)."""
+    from . import config
+    return config
+
+
 def _client_builtin_dir() -> str:
-    """CLIENT-owned builtin tools folder (the self-unpacking bootstrap lives there)."""
+    """CLIENT-owned builtin tools folder (the shared bootstrap helpers live there)."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return os.path.join(root, "CLIENT", "tools", "builtin")
 
 
 def _tb():
-    """Import the CLIENT-owned tool_bootstrap package (shared self-unpacking machinery).
+    """Import the CLIENT-owned tool_bootstrap package (shared pip/progress helpers).
 
     The SERVER has no top-level tools/ package: the builtin folder is registered on the
     'tools' namespace package so the existing 'tools.tool_bootstrap' imports resolve here.
     """
     import importlib
-    import sys
     import types
 
     builtin = _client_builtin_dir()
@@ -104,26 +111,80 @@ def _tb_sub(name: str):
 # --- paths -------------------------------------------------------------------
 
 def runtime_dir() -> str:
-    """This runtime's folder (same resolution rule as every self-unpacking tool)."""
-    return _tb_sub("runtime_paths").resolve_runtime_dir(RUNTIME_NAME)
+    """The training root (all training artefacts live under it)."""
+    return _cfg().TRAINING_ROOT
 
 
-def runtime_python() -> Optional[str]:
-    """The auto-runtime's venv python, or None when it does not (fully) exist."""
-    try:
-        py = _tb_sub("runtime_paths")._venv_python(runtime_dir())
-    except Exception:
-        return None
+def venv_dir() -> str:
+    """The shared training venv folder."""
+    return _cfg().TRAINING_VENV_DIR
+
+
+def _venv_python_path() -> str:
+    base = venv_dir()
+    if os.name == "nt":
+        return os.path.join(base, "Scripts", "python.exe")
+    return os.path.join(base, "bin", "python")
+
+
+def venv_python() -> Optional[str]:
+    """The shared venv's python executable, or None when the venv does not exist."""
+    py = _venv_python_path()
     return py if os.path.isfile(py) else None
 
 
+def cache_env() -> Dict[str, str]:
+    """Env overrides placing every model/download cache inside TRAINING_CACHE_DIR."""
+    cfg = _cfg()
+    out: Dict[str, str] = {}
+    for sub, var in cfg.TRAINING_CACHE_ENV.items():
+        path = os.path.join(cfg.TRAINING_CACHE_DIR, sub)
+        os.makedirs(path, exist_ok=True)
+        out[var] = path
+    return out
+
+
 def resolve_training_python() -> str:
-    """Interpreter training jobs must run on: manual override > auto venv > server python."""
+    """Interpreter training jobs run on: manual override > shared venv > server python."""
     override = os.environ.get("COOLEMS_TRAINING_PYTHON", "").strip()
     if override:
         return override
-    auto = runtime_python()
-    return auto or sys.executable
+    return venv_python() or sys.executable
+
+
+# --- requirements ------------------------------------------------------------
+
+def job_requirements(job_dir: str) -> List[str]:
+    """Requirements lines of a job (its requirements.txt), or [] when missing."""
+    path = os.path.join(job_dir, "requirements.txt")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+    except OSError:
+        return []
+
+
+def requirements_hash(reqs: List[str]) -> str:
+    """Marker key for a requirements set (16 hex chars)."""
+    return _tb_sub("setup_progress").sha256_prefix("\n".join(reqs) + "\n")
+
+
+def _marker_path(reqs: List[str]) -> str:
+    return os.path.join(venv_dir(), _MARKER_DIR, requirements_hash(reqs) + ".done")
+
+
+def is_requirements_installed(reqs: List[str]) -> bool:
+    """True when this venv exists and already has this exact requirements set installed."""
+    if not reqs or venv_python() is None:
+        return False
+    return os.path.isfile(_marker_path(reqs))
+
+
+def mark_installed(reqs: List[str]) -> None:
+    marker = _marker_path(reqs)
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w", encoding="utf-8") as f:
+        f.write(str(int(time.time())) + "\n")
 
 
 # --- probing ------------------------------------------------------------------
@@ -154,29 +215,56 @@ def probe_missing(python: Optional[str] = None) -> List[str]:
     return missing
 
 
-# --- auto setup ----------------------------------------------------------------
+# --- progress + requirement install (implementation in venv_build.py) ----------
 
 def _progress_state() -> Dict[str, Any]:
-    """Live stage state written by the bootstrap (.setup_progress.json), or {}."""
+    """Live stage state written to .setup_progress.json, or {}."""
     try:
         return _tb().SetupProgress(runtime_dir()).load().get("stages") or {}
     except Exception:
         return {}
 
 
+def _progress():
+    return _tb().SetupProgress(runtime_dir())
+
+
+def ensure_requirements(reqs: List[str], requirements_path: str,
+                        on_event: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+    """Install a requirements set into the shared venv (see venv_build.ensure_requirements)."""
+    from .venv_build import ensure_requirements as _impl
+    return _impl(reqs, requirements_path, on_event=on_event)
+
+
+def ensure_job_requirements(job_dir: str,
+                            on_event: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+    """Install a job's requirements.txt into the shared venv (see venv_build)."""
+    from .venv_build import ensure_job_requirements as _impl
+    return _impl(job_dir, on_event=on_event)
+
+
+# --- setup (base manifest) ----------------------------------------------------
+
+def _base_requirements_path() -> str:
+    return os.path.join(runtime_dir(), _BASE_REQS_FILENAME)
+
+
 def _setup_worker(trigger: str) -> None:
-    """Background body: run the shared bootstrap, record the outcome in _setup_state."""
+    """Background body: create the shared venv + install the base requirements."""
     try:
-        ensure_tool_runtime = _tb().ensure_tool_runtime
-        logger.info("[training-runtime] building runtime (trigger=%s) - first run "
+        logger.info("[training-runtime] building shared venv (trigger=%s) - the first run "
                     "downloads several GB, this can take a while", trigger)
-        result = ensure_tool_runtime(RUNTIME_MANIFEST, bootstrap_timeout=10800)
-        _probe_cache.update(ts=0.0)  # force a fresh probe next time
+        os.makedirs(runtime_dir(), exist_ok=True)
+        reqs = list(RUNTIME_MANIFEST["requirements"])
+        path = _base_requirements_path()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(reqs) + "\n")
+        result = ensure_requirements(reqs, path)
         with _setup_lock:
             _setup_state["error"] = None
             _setup_state["finished_at"] = time.time()
-        logger.info("[training-runtime] runtime ready at %s (python=%s)",
-                    result.get("runtime_dir"), result.get("python_exe"))
+        logger.info("[training-runtime] shared venv ready at %s (python=%s, installed=%s)",
+                    venv_dir(), venv_python(), result.get("installed"))
     except Exception as exc:
         logger.exception("[training-runtime] setup failed")
         with _setup_lock:
@@ -185,7 +273,7 @@ def _setup_worker(trigger: str) -> None:
 
 
 def ensure_setup(auto: bool = False) -> Dict[str, Any]:
-    """Start the one-time runtime build in a background thread (idempotent).
+    """Start the base runtime build in a background thread (idempotent).
 
     auto=True marks a detection-triggered start (from /health); the lock makes both
     paths share one in-flight build. Returns the current setup snapshot.
@@ -216,14 +304,13 @@ def status() -> Dict[str, Any]:
             "finished_at": _setup_state["finished_at"],
             "error": _setup_state["error"],
         }
-    try:
-        rd = runtime_dir()
-    except Exception:
-        rd = ""
+    cfg = _cfg()
     return {
         "python": python,
-        "auto_venv": runtime_python() is not None,
-        "runtime_dir": rd,
+        "auto_venv": venv_python() is not None,
+        "runtime_dir": runtime_dir(),
+        "venv_dir": venv_dir(),
+        "cache_dir": cfg.TRAINING_CACHE_DIR,
         "available": not missing,
         "missing": missing,
         "setup": setup,
@@ -255,6 +342,8 @@ def maybe_autostart(missing: Optional[List[str]] = None) -> None:
         logger.exception("[training-runtime] auto-setup trigger failed (ignored)")
 
 
-__all__ = ["RUNTIME_NAME", "RUNTIME_MANIFEST", "REQUIRED_PACKAGES", "runtime_dir",
-           "runtime_python", "resolve_training_python", "probe_missing", "ensure_setup",
-           "status", "maybe_autostart"]
+__all__ = ["RUNTIME_MANIFEST", "REQUIRED_PACKAGES", "runtime_dir", "venv_dir", "venv_python",
+           "cache_env", "resolve_training_python", "job_requirements", "requirements_hash",
+           "is_requirements_installed", "mark_installed", "probe_missing",
+           "ensure_requirements", "ensure_job_requirements", "ensure_setup", "status",
+           "maybe_autostart"]

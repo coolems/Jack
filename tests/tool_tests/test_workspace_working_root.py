@@ -269,3 +269,18 @@ def test_tools_utils_fallback_uses_client_start_folder_not_repo_root(monkeypatch
     finally:
         utils.set_current_working_root(None)
 
+
+def test_tools_utils_fallback_on_server_is_repo_root(monkeypatch):
+    """Without COOLEMS_CLIENT_ROOT (pure SERVER) the fallback is <repo>, the parent of
+    CLIENT/ - not <repo>/CLIENT/tools (which created a stray CLIENT/tools/tools/ runtime)."""
+    utils = load_shared("utils", "path_guard")["utils"]
+    monkeypatch.delenv("COOLEMS_CLIENT_ROOT", raising=False)
+    try:
+        utils.set_current_working_root(None)
+        here = os.path.dirname(os.path.abspath(utils.__file__))
+        repo_root = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+        assert os.path.basename(here) == "builtin" and os.path.basename(repo_root) != "CLIENT"
+        assert utils.get_working_root() == repo_root
+        assert not utils.get_working_root().endswith(os.path.join("CLIENT", "tools"))
+    finally:
+        utils.set_current_working_root(None)

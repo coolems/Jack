@@ -210,7 +210,8 @@ def _working_root_fallback() -> str:
     client_root = os.environ.get("COOLEMS_CLIENT_ROOT", "").strip()
     if client_root:
         return os.path.normpath(client_root)
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    # This file lives at <repo>/CLIENT/tools/builtin/utils.py: four levels up is <repo>.
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 _working_root_ctx = contextvars.ContextVar("_current_working_root", default=None)
 

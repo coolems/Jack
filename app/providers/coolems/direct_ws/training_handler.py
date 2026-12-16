@@ -15,8 +15,9 @@ Wire format (text frames, JSON - same as every other COOLEMS message):
               {"type":"training_response","req_id"?,"error":"..."}
 
   download (SERVER -> CLIENT):
-    CLIENT -> {"type":"training_download","folder":"...","filename":"...","req_id"?}
-    SERVER -> {"type":"training_download_begin","req_id"?,"filename","total_size"}
+    CLIENT -> {"type":"training_download","folder":"...","filename":"...",
+               "offset"?,"limit"?,"req_id"?}       (offset/limit = byte slice for HTTP Range)
+    SERVER -> {"type":"training_download_begin","req_id"?,"filename","total_size","file_size"}
     SERVER -> {"type":"training_chunk","req_id"?,"data"(b64)}   xN
     SERVER -> {"type":"training_download_end","req_id"?}
               (or {"type":"training_error","req_id"?,"message"} on failure)
@@ -78,7 +79,10 @@ def _run_action(action: str, params: dict):
     from utils.training.manager import get_manager
     from utils.training.presets import list_presets
     from utils.training.methods import list_methods
-    from utils.training.storage import list_folder_files, list_datasets, dataset_stats
+    from utils.training.storage import (
+        list_folder_files, list_datasets, dataset_stats, list_tree, make_folder,
+        delete_entry, rename_entry, move_entry, move_entries, media_overview,
+    )
 
     params = params or {}
     action = (action or "").strip()
@@ -141,6 +145,11 @@ def _run_action(action: str, params: dict):
             after=int(params.get("after", 0) or 0),
             limit=params.get("limit"),
         )
+    if action == "jobs_log":
+        try:
+            return get_manager().get_log(params.get("job_id", ""), tail=params.get("tail"))
+        except (ValueError, TypeError) as e:
+            return {"_error": str(e) or "Job not found", "status": 404}
     if action == "jobs_result":
         from utils.training.jobs import job_dir
         import json as _json
@@ -158,6 +167,38 @@ def _run_action(action: str, params: dict):
             return {"_error": "Could not read results", "status": 500}
     if action == "files_list":
         return {"folder": params.get("folder", ""), "files": list_folder_files(params.get("folder", ""))}
+    if action == "tree_list":
+        tree = list_tree(params.get("path", "") or "")
+        if tree is None:
+            return {"_error": "Folder not found", "status": 404}
+        return tree
+    if action == "tree_mkdir":
+        try:
+            return {"path": make_folder(params.get("path", "") or "")}
+        except ValueError as e:
+            return {"_error": str(e), "status": 400}
+    if action == "tree_delete":
+        try:
+            return delete_entry(params.get("path", "") or "")
+        except ValueError as e:
+            return {"_error": str(e), "status": 400}
+    if action == "tree_rename":
+        try:
+            return rename_entry(params.get("path", "") or "", params.get("new_name", "") or "")
+        except ValueError as e:
+            return {"_error": str(e), "status": 400}
+    if action == "tree_move":
+        try:
+            return move_entry(params.get("path", "") or "", params.get("dest_folder", "") or "")
+        except ValueError as e:
+            return {"_error": str(e), "status": 400}
+    if action == "tree_move_many":
+        try:
+            return move_entries(params.get("paths") or [], params.get("dest_folder", "") or "")
+        except ValueError as e:
+            return {"_error": str(e), "status": 400}
+    if action == "tree_media":
+        return media_overview()
 
     return {"_error": f"Unknown training action '{action}'", "status": 400}
 
@@ -209,15 +250,30 @@ async def _handle_training_download(ws, msg, user_info=None):
 
     filename = os.path.basename(path)
     size = os.path.getsize(path)
+    try:
+        offset = int(msg.get("offset") or 0)
+        limit = msg.get("limit")
+        limit = int(limit) if limit is not None else None
+    except (TypeError, ValueError):
+        await _safe_send(ws, {"type": "training_error", "req_id": msg.get("req_id"),
+                              "message": "Invalid byte range"})
+        return
+    if offset < 0 or offset > size or (limit is not None and limit < 0):
+        await _safe_send(ws, {"type": "training_error", "req_id": msg.get("req_id"),
+                              "message": "Range not satisfiable"})
+        return
+    remaining = (size - offset) if limit is None else min(limit, size - offset)
     if not await _safe_send(ws, {"type": "training_download_begin", "req_id": msg.get("req_id"),
-                                 "filename": filename, "total_size": size}):
+                                 "filename": filename, "total_size": remaining, "file_size": size}):
         return
     try:
         with open(path, "rb") as f:
-            while True:
-                chunk = f.read(CHUNK_BYTES)
+            f.seek(offset)
+            while remaining > 0:
+                chunk = f.read(min(CHUNK_BYTES, remaining))
                 if not chunk:
                     break
+                remaining -= len(chunk)
                 if not await _safe_send(ws, {"type": "training_chunk", "req_id": msg.get("req_id"),
                                              "data": base64.b64encode(chunk).decode("ascii")}):
                     return
@@ -225,7 +281,7 @@ async def _handle_training_download(ws, msg, user_info=None):
         await _safe_send(ws, {"type": "training_error", "req_id": msg.get("req_id"), "message": str(e)})
         return
     await _safe_send(ws, {"type": "training_download_end", "req_id": msg.get("req_id")})
-    logger.info("[SERVER->CLIENT] training file sent: %s (%d bytes)", filename, size)
+    logger.info("[SERVER->CLIENT] training file sent: %s (%d bytes, offset %d)", filename, size, offset)
 
 
 # --- file upload (CLIENT -> SERVER) ------------------------------------------
@@ -235,7 +291,7 @@ class Upload:
 
     def __init__(self, msg):
         from utils.training.storage import resolve_upload_path
-        self.dest = resolve_upload_path(msg.get("filename", ""))
+        self.dest = resolve_upload_path(msg.get("filename", ""), msg.get("folder"))
         if self.dest is None:
             raise ValueError("Invalid file name")
         self.expected = msg.get("total_size")

@@ -17,7 +17,8 @@ No torch/unsloth required: only ``requests`` (a hard server dependency). Config 
     grade               grade band string (e.g. "1-8")
     max_tokens          completion cap (default 512)
     temperature         sampling temperature (default 0.7)
-    output_file         relative path under the training root (default datasets/generated.jsonl)
+    output_file         output .jsonl path (relative -> training root, absolute allowed;
+                        default datasets/generated.jsonl)
     resume              reuse existing lines and skip duplicates (default True)
     dedupe              hash assistant answers and drop repeats (default True)
 """
@@ -68,11 +69,11 @@ def _ask(endpoint: str, api_key: str, model: str, messages, max_tokens, temperat
 
 
 def _resolve_output(job_id: str, output_file: str) -> str:
-    from ..storage import resolve_dataset_path
+    from ..storage import resolve_output_path
     rel = (output_file or "datasets/generated.jsonl").replace("\\", "/")
-    path = resolve_dataset_path(rel)
+    path = resolve_output_path(rel)
     if path is None:
-        raise ValueError(f"output_file must stay under the training root: {output_file!r}")
+        raise ValueError(f"Invalid output_file: {output_file!r}")
     return path
 
 
@@ -160,7 +161,8 @@ def run(job_id: str, cfg: dict) -> int:
             if produced % 10 == 0 or produced == total:
                 common.emit(job_id, "progress",
                             message=f"Generated {produced}/{total} (skipped {skipped})",
-                            produced=produced, total=total, skipped=skipped)
+                            produced=produced, total=total, skipped=skipped,
+                            percent=round(100.0 * produced / total, 1) if total else None)
 
     common.emit(job_id, "log", message=f"Done: {produced} new samples -> {output_path}")
     common.emit(job_id, "result", produced=produced, total=total, skipped=skipped)

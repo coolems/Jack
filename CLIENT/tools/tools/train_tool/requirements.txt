@@ -1,6 +1,0 @@
-torch==2.9.1+cu128
-unsloth
-trl
-datasets
-peft
-bitsandbytes

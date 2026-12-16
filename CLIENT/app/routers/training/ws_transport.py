@@ -79,16 +79,25 @@ async def _open_ws(provider):
 
 # --- file download (SERVER -> CLIENT) ----------------------------------------
 
-async def training_download(provider, folder: str, filename: str):
+async def training_download(provider, folder: str, filename: str, offset: int = 0,
+                            limit: int = None, meta: dict = None):
     """Stream one training-roots file from the SERVER. Yields bytes chunks.
 
-    Raises RuntimeError when the SERVER refuses or the stream is interrupted.
+    ``offset`` / ``limit`` ask the SERVER for a byte slice (HTTP Range support). When
+    ``meta`` is given it is filled from the begin frame with ``total_size`` (bytes being
+    sent) and ``file_size`` (the whole file). Raises RuntimeError when the SERVER refuses
+    or the stream is interrupted.
     """
     ws = await _open_ws(provider)
     req_id = uuid.uuid4().hex
     try:
-        await ws.send(json.dumps({"type": "training_download", "req_id": req_id,
-                                  "folder": folder or "", "filename": filename}))
+        request = {"type": "training_download", "req_id": req_id,
+                   "folder": folder or "", "filename": filename}
+        if offset:
+            request["offset"] = int(offset)
+        if limit is not None:
+            request["limit"] = int(limit)
+        await ws.send(json.dumps(request))
 
         total = None
         received = 0
@@ -112,6 +121,9 @@ async def training_download(provider, folder: str, filename: str):
                 raise RuntimeError(msg.get("message", "SERVER aborted the download"))
             elif t == "training_download_begin":
                 total = int(msg["total_size"])
+                if meta is not None:
+                    meta["total_size"] = total
+                    meta["file_size"] = int(msg.get("file_size") or total)
             else:
                 logger.debug("[Training] ignoring frame type=%s during download", t)
     finally:
@@ -123,13 +135,19 @@ async def training_download(provider, folder: str, filename: str):
 
 # --- file upload (CLIENT -> SERVER) ------------------------------------------
 
-async def training_upload(provider, filename: str, chunks, total_size=None):
-    """Stream *chunks* (async iterable of bytes) to the SERVER. Returns (path, error)."""
+async def training_upload(provider, filename: str, chunks, total_size=None, folder=None):
+    """Stream *chunks* (async iterable of bytes) to the SERVER. Returns (path, error).
+
+    ``folder`` is an optional training-root-relative destination folder (default uploads/).
+    """
     ws = await _open_ws(provider)
     req_id = uuid.uuid4().hex
     try:
-        await ws.send(json.dumps({"type": "training_upload_begin", "req_id": req_id,
-                                  "filename": filename, "total_size": total_size}))
+        begin = {"type": "training_upload_begin", "req_id": req_id,
+                 "filename": filename, "total_size": total_size}
+        if folder:
+            begin["folder"] = folder
+        await ws.send(json.dumps(begin))
         async for chunk in chunks:
             if chunk:
                 await ws.send(json.dumps({"type": "training_chunk", "req_id": req_id,

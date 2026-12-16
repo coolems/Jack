@@ -9,7 +9,8 @@ Config keys consumed (see utils/training/presets.py for defaults):
     target_modules, learning_rate, epochs, per_device_train_batch_size,
     gradient_accumulation_steps, max_seq_length, optim, lr_scheduler_type,
     warmup_steps, packing, seed, use_gradient_checkpointing, weight_decay, dataset_path,
-    dataset_format, max_samples, output_dir.
+    dataset_format, max_samples, output_dir (dataset_path: relative -> training root,
+    absolute allowed; job_name is stored in config.json for the folder name).
 
 method=fft loads the base in bf16 with ``full_finetuning=True`` (no LoRA adapter) and
 saves a full merged model instead of an adapter; LoRA-specific keys (r, lora_alpha,
@@ -34,13 +35,8 @@ def _missing_deps() -> list:
 
 
 def _resolve_dataset(dataset_path: str) -> str:
-    if not dataset_path:
-        return ""
-    if os.path.isabs(dataset_path):
-        return dataset_path
-    # relative -> resolve against the training root
-    from ..config import TRAINING_ROOT
-    return os.path.join(TRAINING_ROOT, dataset_path)
+    from ..storage import resolve_path
+    return resolve_path(dataset_path or "") or ""
 
 
 def _load_dataset(dataset_path: str, fmt: str, max_samples: int):
@@ -169,17 +165,41 @@ def run(job_id: str, cfg: dict) -> int:
     from transformers import TrainerCallback
 
     class Progress(TrainerCallback):
+        def _emit(self, state, logs, started=False):
+            step = int(getattr(state, "global_step", 0) or 0)
+            total = int(getattr(state, "max_steps", 0) or 0)
+            percent = round(100.0 * step / total, 1) if total > 0 else None
+            logs = logs or {}
+            parts = [f"Step {step}/{total}" if total else f"Step {step}"]
+            if percent is not None:
+                parts[0] += f" ({percent}%)"
+            fields = {"step": step, "total_steps": total or None, "percent": percent}
+            if logs.get("loss") is not None:
+                fields["loss"] = logs["loss"]
+                parts.append(f"loss {float(logs['loss']):.4g}")
+            if logs.get("learning_rate") is not None:
+                fields["learning_rate"] = logs["learning_rate"]
+                parts.append(f"lr {float(logs['learning_rate']):.2g}")
+            for key in ("grad_norm", "epoch"):
+                if logs.get(key) is not None:
+                    fields[key] = logs[key]
+            message = " · ".join(parts) + (" - training started" if started else "")
+            common.emit(job_id, "progress", message=message, **fields)
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            self._emit(state, None, started=True)
+
         def on_log(self, args, state, control, logs=None, **kwargs):
-            common.emit(job_id, "progress", message=f"Step {state.global_step}: {logs}")
+            self._emit(state, logs)
 
     trainer.add_callback(Progress())
 
     resume_from = cfg.get("resume_from")
     if resume_from in (True, "true", "auto", "latest"):
         resume_from = True  # HF Trainer auto-detects the latest checkpoint in output_dir
-    elif resume_from and not os.path.isabs(str(resume_from)):
-        from ..config import TRAINING_ROOT
-        resume_from = os.path.join(TRAINING_ROOT, str(resume_from))
+    elif resume_from:
+        from ..storage import resolve_path
+        resume_from = resolve_path(str(resume_from))
     trainer.train(resume_from_checkpoint=resume_from or None)
 
     default_output = os.path.join(common.job_dir(job_id), "model" if is_fft else "adapter")
@@ -203,6 +223,13 @@ def main() -> int:
 
     common.mark_running(job_id, os.getpid())
     common.emit(job_id, "log", message="Training worker started")
+
+    try:
+        from .. import runtime as training_runtime
+        training_runtime.ensure_job_requirements(
+            job_dir_path, on_event=lambda msg: common.emit(job_id, "log", message=msg))
+    except Exception as exc:
+        return common.fail(job_id, f"Training requirements install failed: {exc}")
 
     try:
         code = run(job_id, cfg)

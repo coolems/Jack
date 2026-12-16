@@ -47,8 +47,10 @@ def open_log(job_dir_path: str, name: str):
 
 
 def fail(job_id: str, message: str, code: int = 1) -> int:
-    """Record a failure and return the process exit code."""
-    update_status(job_id, state="failed", error=message)
+    """Record a failure (with finish time + exit code) and return the process exit code."""
+    import time
+    update_status(job_id, state="failed", error=message, finished_at=time.time(),
+                  exit_code=code)
     append_event(job_id, {"type": "error", "message": message})
     return code
 
@@ -61,7 +63,7 @@ def mark_running(job_id: str, pid: int) -> None:
 def mark_done(job_id: str, output_dir: str = None) -> None:
     import time
     update_status(job_id, state="done", finished_at=time.time(), error=None,
-                  output_dir=output_dir)
+                  output_dir=output_dir, exit_code=0)
 
 
 def emit(job_id: str, type_: str, **fields) -> None:
@@ -74,7 +76,7 @@ def should_stop(job_id: str) -> bool:
 
 def mark_stopped(job_id: str) -> None:
     import time
-    update_status(job_id, state="stopped", finished_at=time.time())
+    update_status(job_id, state="stopped", finished_at=time.time(), exit_code=STOPPED_EXIT)
     emit(job_id, "stopped")
 
 

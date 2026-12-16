@@ -8,7 +8,8 @@ them without another endpoint.
 Config keys:
     models        [{name, endpoint, api_key, model}]  (>= 1, usually 2)
     prompt        single prompt (used when testset_path is empty)
-    testset_path  optional .jsonl of {"prompt","expected"} lines
+    testset_path  optional .jsonl of {"prompt","expected"} lines (relative -> training
+                  root, absolute allowed)
     temperature / max_tokens / seed   shared across all models (fair comparison)
 """
 
@@ -122,9 +123,14 @@ def run(job_id: str, cfg: dict) -> int:
                 "error": err,
                 "scores": _scores(text, item.get("expected")) if not err else None,
             })
+            overall = len(models) * len(prompts)
             common.emit(job_id, "progress",
                         message=f"model {mi + 1}/{len(models)} · prompt {pi + 1}/{len(prompts)}",
-                        model=model.get("name"), prompt=pi + 1, total=len(prompts))
+                        model=model.get("name"), prompt=pi + 1, total=len(prompts),
+                        model_index=mi + 1, models=len(models),
+                        prompt_index=pi + 1, prompts=len(prompts),
+                        percent=round(100.0 * (mi * len(prompts) + pi + 1) / overall, 1)
+                        if overall else None)
 
         scored = [e for e in entries if e.get("scores")]
         results["models"].append({
