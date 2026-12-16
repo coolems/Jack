@@ -36,7 +36,7 @@
         var actions = _getHeaderActions();
         var tools = _getDownloadsTools();
         if (!actions || !tools) return;
-        actions.classList.remove('in-files-panel', 'in-training-panel');
+        actions.classList.remove('in-files-panel', 'in-training-panel', 'in-settings-panel', 'in-console-panel');
         actions.classList.add('in-downloads-panel');
         tools.appendChild(actions);
         var slot = _getInputSideBar();
@@ -48,7 +48,8 @@
         var slot = _getInputSideBar();
         if (!actions || !slot) return;
         actions.classList.remove('in-downloads-panel');
-        slot.appendChild(actions);
+        // Before #consoleMini (the console dock) - the icons stay above the console.
+        slot.insertBefore(actions, document.getElementById('consoleMini'));
         slot.classList.remove('is-empty');
     }
 

@@ -79,6 +79,12 @@ logger = setup_logging()
 from shell.stdio_redirect import install_stdio_logging
 install_stdio_logging()
 
+# Windowless children (2026-12-16): without a console, every console child spawned
+# without CREATE_NO_WINDOW opens its own window and steals focus. Patch Popen once for
+# the whole process (tools, endpoints, background workers all inherit it).
+from app.console_windows import suppress_child_console_windows
+suppress_child_console_windows()
+
 DB_PATH = CONFIG_DB_PATH
 MODEL_NAME = CONFIG_MODEL_NAME
 PROVIDER_DEFAULT_TIMEOUT = CONFIG_PROVIDER_DEFAULT_TIMEOUT

@@ -113,6 +113,25 @@ except ImportError:
 logger = logging.getLogger("COOLEMS.Tools.Exec")
 
 
+def _console_python_exe():
+    """Python launcher for the sandbox child: pythonw*.exe -> console sibling on Windows.
+
+    Mirrors app.console_windows.console_python_exe (kept local: tool code must not import
+    the CLIENT app package). A pythonw.exe child owns no console, so any console program
+    the user code spawns (node, git, ...) gets a NEW visible console window; the
+    console-subsystem sibling python.exe started with CREATE_NO_WINDOW owns a WINDOWLESS
+    console inherited by the whole descendant tree.
+    """
+    exe = sys.executable or "python"
+    if os.name != "nt":
+        return exe
+    base = os.path.basename(exe).lower()
+    if not base.startswith("pythonw"):
+        return exe
+    candidate = os.path.join(os.path.dirname(exe), "python" + base[len("pythonw"):])
+    return candidate if os.path.isfile(candidate) else exe
+
+
 class AbortedByUserError(Exception):
     """The user pressed Abort on the running python_exec call (UI Abort button).
 
@@ -1052,7 +1071,10 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
     # The -c command is _CHILD_ENTRY: it reads the payload from stdin and CLOSES fd 0
     # in the child before exec'ing it -- spawned tools then inherit EOF on stdin, not a
     # live pipe (the macOS git-hang fix).
-    _cmd = [sys.executable, "-c", _CHILD_ENTRY]
+    # Console-subsystem python.exe on Windows (never pythonw.exe): the CREATE_NO_WINDOW
+    # child then owns a windowless console its descendants inherit, so an approved
+    # subprocess (node, git, ...) can never pop a console window over the UI.
+    _cmd = [_console_python_exe(), "-c", _CHILD_ENTRY]
     proc = subprocess.Popen(
         _cmd,
         cwd=working_dir,

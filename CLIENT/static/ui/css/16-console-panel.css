@@ -1,0 +1,358 @@
+/* =====================================================================
+   16-console-panel.css — Console dock (default view) + full console rail panel.
+   (2026-12-17 user request) Default view: the slot beside the prompt frame IS the
+   console frame - it encloses the icon row (with the working-root chip on that same
+   line) and the live console (scrollable log + one-line prompt, Enter runs), starting
+   and ending at the prompt frame's own top and bottom edges. The rail panel prints the
+   working root as the first line of its scrollback (.con-root). Opening the console rail
+   moves the console into the panel
+   (body.console-panel-open hides the dock's console) and relocates the icon row into
+   the panel's tools slot at the top (same as Files/Training/Downloads/Settings, so the
+   icons stay up on every rail); opening any other rail flags the slot .is-empty, so
+   those panels look exactly as before the console existed. The rail panel's prompt is
+   the same plain console line as the dock's (no box, no Run button).
+   Logic: static/ui/console-panel.js, static/ui/console/console-log.js.
+   ===================================================================== */
+
+/* ===== DEFAULT VIEW: console dock frame around the icons ================= */
+body:not(.console-panel-open) .input-container { align-items: stretch; }
+
+.input-side-bar.console-docked:not(.is-empty) {
+    /* Every vertical pixel saved on the chrome (padding / gaps / rows) goes to the
+       console output below: the frame's height is fixed by the prompt frame. */
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 2px;
+    padding: 3px 6px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 12px;   /* same frame look as .input-wrapper */
+}
+.input-side-bar.console-docked:not(.is-empty) .header-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;   /* icons + working root always share ONE line */
+    justify-content: flex-start;
+    align-items: center;
+    gap: 2px;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+}
+/* Compact icon buttons / chip inside the dock: the frame's height is the prompt
+   frame's, so every pixel saved here goes to the console log below. The icons keep
+   their size; the working-root chip is the only item that gives way. */
+.input-side-bar.console-docked:not(.is-empty) .settings-btn,
+.input-side-bar.console-docked:not(.is-empty) .files-toggle-btn { padding: 1px 5px; flex: 0 0 auto; }
+
+/* (2026-12-18 user request) The working root sits on the icons' line, right after the
+   Console button. It is the shared chip (last 20 chars, full path in the title, click
+   edits) and only shrinks/ellipsises to fit the dock - the scrollback does not repeat
+   it there (.console-mini .con-root is hidden below). */
+.input-side-bar.console-docked:not(.is-empty) .working-root-chip {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    padding: 1px 5px;
+    border-radius: 4px;
+}
+.input-side-bar.console-docked:not(.is-empty) .working-root-chip-label {
+    font-size: 11px;
+    line-height: 15px;
+    max-width: none;
+    min-width: 0;
+}
+.input-side-bar.console-docked:not(.is-empty) .working-root-chip-input {
+    min-width: 0;
+    padding: 1px 4px;
+    font-size: 11px;
+}
+
+/* The console part of the dock: scrollable terminal log + prompt row.
+   flex-basis 0 + min-height 0 + height 0: long history NEVER stretches the dock
+   (and with it the prompt frame) - the log scrolls inside the leftover space. */
+.input-side-bar .console-mini {
+    flex: 1 1 0;
+    height: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border: none;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg-primary);
+}
+body.console-panel-open .console-mini { display: none; }
+
+.input-side-bar .console-mini-body { padding: 3px 5px; font-size: 10.5px; line-height: 1.3; }
+.console-mini .console-empty { padding: 1px; font-size: 10.5px; }
+.console-mini .con-entry { margin-bottom: 2px; }
+.console-mini .con-prompt { line-height: 1.3; }
+.console-mini .con-out {
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    margin: 0;
+    padding: 0;
+}
+.console-mini .con-int { line-height: 1.3; }
+.console-mini .con-caret { width: 6px; height: 10px; }
+.console-mini .con-stop { font-size: 9px; line-height: 13px; padding: 0 4px; margin-left: 4px; }
+
+/* The dock's input line is one more line of the console output - no box, no bar:
+   "<dir>> command" in the log's own font and colours, with a blinking block cursor at
+   the typing position. Click it, type, Enter runs (no Run button there). */
+.console-mini .console-prompt {
+    padding: 0 5px 2px;
+    gap: 0;
+    border-top: none;
+    background: transparent;
+    font-family: 'Cascadia Mono', 'Consolas', 'Monaco', 'Courier New', monospace;
+    font-size: 10.5px;
+    line-height: 1.3;
+}
+.console-mini .console-prompt-cwd {
+    font-size: inherit;
+    max-width: none;
+    overflow: visible;
+    color: var(--accent);
+}
+.console-mini .console-prompt-sign {
+    color: var(--accent);
+    font-family: inherit;
+    font-size: inherit;
+    margin-left: 0;
+}
+.console-mini .console-prompt-input {
+    flex: 0 1 auto;
+    min-width: 1ch;
+    max-width: 100%;
+    field-sizing: content;   /* the input is as wide as the typed text */
+    padding: 0 0 0 1px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    font: inherit;
+    color: var(--text-primary);
+    outline: none;
+}
+.console-mini .console-prompt-input:focus { border: none; }
+.console-mini .console-prompt-caret { width: 6px; height: 10px; margin-left: 1px; flex: 0 0 auto; }
+/* The dock shows the working root on the icons' line (chip above), so the scrollback
+   banner is not repeated here - the space goes to the command output. */
+.console-mini .con-root { display: none; }
+
+/* Other rails: #headerActions is relocated into the panel, so the console icon is
+   no longer the active view - it loses the accent fill there (the panel's own icon
+   keeps it). The button keeps its .active class so the dock view stays highlighted. */
+.header-actions.in-files-panel #consoleToggleBtn.active,
+.header-actions.in-training-panel #consoleToggleBtn.active,
+.header-actions.in-downloads-panel #consoleToggleBtn.active,
+.header-actions.in-settings-panel #consoleToggleBtn.active {
+    background: none;
+    color: var(--text-secondary);
+}
+
+/* Narrow layout tiers (css/06): the slot is a full-width row above the prompt frame,
+   so it cannot be a same-height console frame - keep it as it was before the console
+   (icons + working-root chip only; the console rail is still one click away). */
+@container (max-width: 1000px) {
+    body:not(.console-panel-open) .input-container { align-items: flex-start; }
+    .input-side-bar.console-docked:not(.is-empty) {
+        flex-direction: row;
+        align-items: flex-start;
+        justify-content: flex-end;
+        gap: 0;
+        padding: 0;
+        background: none;
+        border: none;
+        border-radius: 0;
+    }
+    .input-side-bar.console-docked:not(.is-empty) .header-actions {
+        width: auto;
+        max-width: none;
+        flex-wrap: nowrap;
+        justify-content: flex-end;
+    }
+    .input-side-bar.console-docked:not(.is-empty) .working-root-chip {
+        display: flex;
+        flex: 0 1 340px;
+        max-width: 340px;
+        padding: 5px 10px;
+        background: var(--bg-secondary);
+        border-color: var(--border);
+    }
+    /* The narrow tier keeps the chip's normal (13px) size. */
+    .input-side-bar.console-docked:not(.is-empty) .working-root-chip-label { font-size: 13px; line-height: normal; }
+    .input-side-bar .console-mini { display: none; }
+}
+
+/* ===== FULL CONSOLE RAIL PANEL (console only - whole panel is history + prompt) === */
+.console-panel {
+    position: relative;
+    width: min(100vw, var(--console-panel-width, 420px));
+    background: var(--bg-secondary);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    transition: transform 0.3s ease, width 0.3s ease;
+    flex-shrink: 0;
+}
+.console-panel.collapsed { width: 0; border-left: none; overflow: hidden; }
+
+/* While the console rail is open the shared icon row (#headerActions) is relocated into
+   this tools slot at the very top of the panel - the same place it has in the
+   Files/Training/Downloads/Settings rails, so the icons stay up on every rail. The
+   working-root chip stays hidden here: the scrollback already prints the root as its
+   first line (.con-root). */
+.console-panel-tools { display: none; }
+.console-panel-tools:not(:empty) {
+    display: block;
+    border-bottom: 1px solid var(--border);
+}
+.header-actions.in-console-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 10px 16px;
+    background: var(--bg-secondary);
+}
+.header-actions.in-console-panel .working-root-chip { display: none; }
+
+.console-panel-header {
+    padding: 14px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.console-panel-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.console-panel-actions { display: flex; gap: 8px; align-items: center; }
+.console-panel-btn {
+    background: none; border: none;
+    color: var(--text-secondary); cursor: pointer;
+    padding: 6px; border-radius: 4px;
+    transition: all 0.2s;
+    display: flex; align-items: center; justify-content: center;
+}
+.console-panel-btn:hover { background: var(--bg-tertiary); color: var(--text-primary); }
+
+/* --- Terminal scrollback ------------------------------------------------ */
+.console-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px 14px;
+    background: var(--bg-primary);
+    font-family: 'Cascadia Mono', 'Consolas', 'Monaco', 'Courier New', monospace;
+    font-size: 12.5px;
+    line-height: 1.45;
+    cursor: text;
+}
+
+.con-entry { margin: 0; padding: 0; }
+.con-prompt { color: var(--text-primary); white-space: pre-wrap; word-break: break-word; }
+.con-cwd { color: var(--accent); }
+.con-cmd { color: var(--text-primary); font-weight: 600; margin-left: 4px; }
+.con-entry[data-status="error"] > .con-prompt,
+.con-entry[data-status="timeout"] > .con-prompt,
+.con-entry[data-status="stopped"] > .con-prompt { color: #ef4444; }
+.con-entry[data-status="error"] > .con-prompt .con-cmd,
+.con-entry[data-status="timeout"] > .con-prompt .con-cmd,
+.con-entry[data-status="stopped"] > .con-prompt .con-cmd { color: #ef4444; }
+
+/* Stop button of a still-running command (the console's Ctrl+C) */
+.con-stop {
+    margin-left: 8px;
+    padding: 0 6px;
+    border: 1px solid var(--border); border-radius: 4px;
+    background: var(--bg-tertiary); color: var(--text-secondary);
+    font-size: 10px; line-height: 16px; cursor: pointer;
+    vertical-align: middle;
+}
+.con-stop:hover { color: #ef4444; border-color: #ef4444; }
+
+.con-out {
+    margin: 0;
+    font: inherit;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.con-int { color: var(--text-muted); font: inherit; white-space: pre-wrap; }
+.con-root {
+    margin: 0 0 4px;
+    font: inherit;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.con-caret {
+    display: inline-block;
+    width: 7px; height: 13px;
+    vertical-align: text-bottom;
+    background: var(--text-primary);
+    animation: con-blink 1s steps(1) infinite;
+}
+@keyframes con-blink { 50% { opacity: 0; } }
+
+/* The prompt line is one more line of the console output - no box, no bar, no Run
+   button: "<dir>> command" in the terminal's own font and colours, on the terminal's
+   own background, with a blinking block cursor at the typing position. Click it,
+   type, Enter runs. Shared by the rail panel and the dock (.console-mini overrides
+   only the smaller font / padding). */
+.console-prompt {
+    display: flex; align-items: center; gap: 0;
+    padding: 0 12px 10px;
+    border-top: none;
+    background: var(--bg-primary);
+    font-family: 'Cascadia Mono', 'Consolas', 'Monaco', 'Courier New', monospace;
+    font-size: 12.5px;
+    line-height: 1.45;
+    cursor: text;
+}
+.console-prompt-sign { color: var(--accent); font-family: inherit; font-size: inherit; margin-left: 0; }
+.console-prompt-cwd {
+    color: var(--accent);
+    font-size: inherit;
+    max-width: none;
+    overflow: visible;
+    white-space: nowrap;
+}
+.console-prompt-input {
+    flex: 0 1 auto;
+    min-width: 1ch;
+    max-width: 100%;
+    field-sizing: content;   /* the input is as wide as the typed text */
+    padding: 0 0 0 1px;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    font: inherit;
+    color: var(--text-primary);
+    /* ONE cursor: the blinking block (.console-prompt-caret) right after the text is the
+       console cursor - the input's own text caret is hidden so two never blink together. */
+    caret-color: transparent;
+    outline: none;
+}
+.console-prompt-input:focus { border: none; }
+.console-prompt-caret { width: 7px; height: 13px; margin-left: 1px; flex: 0 0 auto; }
+
+/* Toggle-icon badge (count of running console entries on the header icon) */
+#consoleToggleBtn { position: relative; }
+.console-badge {
+    position: absolute;
+    top: -3px; right: -3px;
+    min-width: 15px; height: 15px;
+    padding: 0 3px;
+    border-radius: 8px;
+    background: var(--accent, #3b82f6);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 15px;
+    text-align: center;
+    box-sizing: border-box;
+}

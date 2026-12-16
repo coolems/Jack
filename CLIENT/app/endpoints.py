@@ -90,12 +90,19 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     from app.routers.agent import create_agent_router
     from app.routers.downloads import create_downloads_router
     from app.routers.download_jobs import create_download_jobs_router
+    from app.routers.console import create_console_router
     from app.routers.training import create_training_router
     from app.websocket import create_websocket_handler
 
     # ===== Initialize database manager (WAL mode, safe defaults) =====
     from app.db_manager import init_db_manager
     init_db_manager(db_path)
+
+    # Windowless children (2026-12-16): idempotent (desktop.py already calls it on the
+    # desktop shell); called here too so any other entry point (tests, headless host)
+    # gets the same no-popup behaviour for every subprocess the CLIENT spawns.
+    from app.console_windows import suppress_child_console_windows
+    suppress_child_console_windows()
 
     # ===== (2026-09-08 multi-chat) ChatBus: per-chat background sessions =====
     # One channel per conversation; generation runs as a background task, so switching
@@ -495,6 +502,7 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     app.include_router(create_security_router())  # /api/security/events (admin review)
     app.include_router(create_downloads_router())  # /api/setup/status (2026-09-21)
     app.include_router(create_download_jobs_router())  # /api/downloads/* background download jobs (2026-12-08)
+    app.include_router(create_console_router())  # /api/console/* workspace console history + prompt (2026-12-16)
     app.include_router(create_training_router(provider=provider))  # /api/training/* -> SERVER training over the existing WS
     app.include_router(create_agent_router(
         provider=provider,

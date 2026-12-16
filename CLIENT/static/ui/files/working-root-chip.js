@@ -39,7 +39,16 @@
 
         label.textContent = workingRootDisplayText(currentWorkingRoot);
 
-        label.title = currentWorkingRoot || 'No working folder set';
+        // Hover hint: says what the chip does + the full folder in hand. It rides on
+        // data-wr-tip (drawn as the yellow ::after bubble in css/01) - no native title,
+        // so the browser's own grey tooltip never shows next to it.
+        const tip = 'Here you can change your Workspace working_root : ' + (currentWorkingRoot || 'No working folder set');
+        label.title = '';
+        const chip = document.getElementById('workingRootChip');
+        if (chip) {
+            chip.title = '';
+            chip.dataset.wrTip = tip;
+        }
 
     }
 
@@ -47,13 +56,13 @@
 
     async function loadWorkingRoot() {
 
-        // File access is scoped to ONE workspace: without an open workspace there is no
-        // folder to report, and the backend refuses unscoped requests (400 + security
-        // event). The chip fills in once a workspace is activated (_activateWorkingRoot
-        // and the working-root POST both refresh it from the scoped response).
+        // File access is scoped to ONE workspace: without an open workspace the backend
+        // refuses unscoped requests (400 + security event), so there is nothing to fetch.
+        // The value already in hand is KEPT: on a page-load restore the workspace opens
+        // asynchronously and _activateWorkingRoot() sets the folder BEFORE
+        // COOLEMS.currentConversation flips, so clearing it here left the chip on '…'
+        // (and the console's "Working root :" line empty) for the whole session.
         if (typeof currentConvId !== 'function' || !currentConvId()) {
-
-            currentWorkingRoot = null;
 
             updateWorkingRootChip();
 

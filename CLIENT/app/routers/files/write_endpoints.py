@@ -18,6 +18,7 @@ from app.utils.common import (
 from .middleware import _safe_relative_path, _is_working_root_base, _get_working_root_dir, logger
 
 from app.keys import is_subprocess_allowed  # subprocess permission gate driven by the SERVER policy
+from app.console_windows import console_python_exe  # pythonw.exe -> python.exe for child launchers
 
 # Windows device names cannot be used as a file or folder name (with or without an
 # extension): 'nul.txt' still addresses the NUL device.
@@ -371,7 +372,7 @@ def register_write_endpoints(router: APIRouter):
             # BEFORE any spawn (e.g. working_root resolution failure) - a local import inside
             # the try block left that name unbound in such cases and evaluating the except-chain
             # raised NameError instead of returning the real 500 with the actual cause.
-            python_exe = sys.executable or "python"
+            python_exe = console_python_exe(sys.executable or "python")
             if sys.platform == "win32":
                 startup_info = subprocess.STARTUPINFO()
                 startup_info.dwFlags |= subprocess.STARTF_USESHOWWINDOW

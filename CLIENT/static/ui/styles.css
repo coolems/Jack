@@ -10,7 +10,7 @@
    Pre-split original kept at styles.css.bak-20260918 for reference/revert.
    ===================================================================== */
 
-@import url("css/01-base-layout.css?v=20270131a");
+@import url("css/01-base-layout.css?v=20261218b");
 @import url("css/02-tree-preview-editor.css?v=20270131h");
 @import url("css/03-diff-view-core.css");
 @import url("css/04-chat-messages.css?v=20261209a");
@@ -25,4 +25,5 @@
 @import url("css/13-markdown.css?v=20261209a");
 @import url("css/14-logs-tab.css?v=20261215a");
 @import url("css/15-settings-panel.css?v=20261216a");
+@import url("css/16-console-panel.css?v=20261218a");
 @import url("css/client-update-banner.css?v=20261215a");

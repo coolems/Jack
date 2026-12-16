@@ -105,7 +105,7 @@
     <script src="/static/ui/files/file-actions.js?v=20270131a"></script>
     <script src="/static/ui/files/drop-to-folder.js?v=20270131a"></script>
     <script src="/static/ui/files/run-python.js?v=20260918a"></script>
-    <script src="/static/ui/files/working-root-chip.js?v=20260918a"></script>
+    <script src="/static/ui/files/working-root-chip.js?v=20261218c"></script>
     <!-- Row context menu (2026-11-28, extended 2026-11-29): right click on ANY Files panel
          row -> Rename / Move to folder... / Copy name / Copy full path / Show in explorer.
          Delegated on #filesList, so re-renders and expanded folders are covered. After
@@ -135,6 +135,12 @@
          ui-controls.js (switchSettingsTab) and downloads-panel.js (it wraps all three rail
          toggles for mutual exclusion) and defines SettingsPanel + openSettings/closeSettings. -->
     <script src="/static/ui/settings-panel.js?v=20261216a"></script>
+    <!-- Console (2026-12-16, 2026-12-17): console-log.js holds the shared terminal rendering
+         (loaded first); console-panel.js is the console dock in the default view + the console
+         rail. Loads AFTER settings-panel.js so it can wrap all four rail toggles
+         (files / training / downloads / settings) for mutual exclusion. -->
+    <script src="/static/ui/console/console-log.js?v=20261217a"></script>
+    <script src="/static/ui/console-panel.js?v=20261217b"></script>
     
     <!-- Settings > Client Logs tab (CLIENT_UPDATE desktop shell): listens for the
          'coolems-logs' window event fed by the Python bridge (app/ui_log_buffer.py ->

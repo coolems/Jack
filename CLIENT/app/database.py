@@ -93,6 +93,34 @@ DOWNLOAD_JOB_COLUMNS = (
     "started_at", "finished_at",
 )
 
+# Console-panel history store (2026-12-16): one row per shell command the USER typed in
+# the Console prompt (source = 'command'), keyed by workspace (conversation_id).
+# working_root = directory the command RAN in (shown in the prompt line);
+# cwd_after    = directory the shell was left in when it finished (NULL when unknown),
+#                which is where the NEXT console command starts.
+CONSOLE_LOG_SCHEMA = """
+                CREATE TABLE IF NOT EXISTS console_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conversation_id TEXT NOT NULL DEFAULT '',
+                    working_root TEXT,
+                    cwd_after TEXT,
+                    source TEXT NOT NULL DEFAULT 'command',
+                    command TEXT,
+                    output TEXT,
+                    status TEXT NOT NULL DEFAULT 'running',
+                    exit_code INTEGER,
+                    started_at REAL,
+                    finished_at REAL
+                )
+            """
+CONSOLE_LOG_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_console_log_conv ON console_log (conversation_id, id)"
+)
+CONSOLE_LOG_COLUMNS = (
+    "id", "conversation_id", "working_root", "cwd_after", "source", "command", "output",
+    "status", "exit_code", "started_at", "finished_at",
+)
+
 
 def _create_download_jobs_table(cursor) -> None:
     """Create the background-download tables and their recency index (idempotent).
@@ -108,6 +136,60 @@ def _create_download_jobs_table(cursor) -> None:
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_download_jobs_created ON download_jobs (created_at)"
     )
+
+
+def _rebuild_console_log_table(cursor, existing_columns) -> None:
+    """Rebuild a console_log table whose columns predate the current schema (2026-12-16).
+
+    An earlier build created console_log as (id TEXT, conversation_id, kind, command,
+    output, status, created_at, finished_at, duration_s). CREATE TABLE IF NOT EXISTS
+    silently kept that table, so every console_store statement failed ("no such column:
+    working_root") -> the panel showed "Console history store is unavailable" and an empty
+    log. The rows are copied into the current table (id gets a new AUTOINCREMENT value,
+    created_at -> started_at, kind -> source; columns the old table never had stay NULL).
+    """
+    cursor.execute("DROP INDEX IF EXISTS idx_console_log_conv")
+    cursor.execute("DROP INDEX IF EXISTS idx_console_log_conversation")
+    cursor.execute("ALTER TABLE console_log RENAME TO console_log_legacy")
+    cursor.execute(CONSOLE_LOG_SCHEMA)
+    select_exprs = [
+        "conversation_id" if "conversation_id" in existing_columns else "''",
+        "working_root" if "working_root" in existing_columns else "NULL",
+        "cwd_after" if "cwd_after" in existing_columns else "NULL",
+        "kind" if "kind" in existing_columns
+        else ("source" if "source" in existing_columns else "'command'"),
+        "command" if "command" in existing_columns else "''",
+        "output" if "output" in existing_columns else "''",
+        "status" if "status" in existing_columns else "'done'",
+        "exit_code" if "exit_code" in existing_columns else "NULL",
+        "created_at" if "created_at" in existing_columns
+        else ("started_at" if "started_at" in existing_columns else "NULL"),
+        "finished_at" if "finished_at" in existing_columns else "NULL",
+    ]
+    cursor.execute(
+        "INSERT INTO console_log (conversation_id, working_root, cwd_after, source, command, "
+        "output, status, exit_code, started_at, finished_at) SELECT " + ", ".join(select_exprs)
+        + " FROM console_log_legacy ORDER BY rowid"
+    )
+    cursor.execute("DROP TABLE console_log_legacy")
+    logger.info("Rebuilt legacy console_log table in the current schema")
+
+
+def _create_console_log_table(cursor) -> None:
+    """Create (or migrate) the Console-panel history table (idempotent, 2026-12-16).
+
+    One row per console command, keyed by conversation_id so the UI shows the history of
+    the workspace it is working in. No foreign key: rows are cleaned up with the workspace
+    by turn_ops, and an orphan row must never block a workspace delete. An existing table
+    with an older column set is rebuilt by _rebuild_console_log_table before the index is
+    (re)created.
+    """
+    cursor.execute("PRAGMA table_info(console_log)")
+    existing_columns = {row[1] for row in cursor.fetchall()}
+    if existing_columns and existing_columns != set(CONSOLE_LOG_COLUMNS):
+        _rebuild_console_log_table(cursor, existing_columns)
+    cursor.execute(CONSOLE_LOG_SCHEMA)
+    cursor.execute(CONSOLE_LOG_INDEX)
 
 
 def init_db(db_path: str):
@@ -157,6 +239,7 @@ def init_db(db_path: str):
             """)
             _create_turn_log_table(cursor)
             _create_download_jobs_table(cursor)
+            _create_console_log_table(cursor)   # Console panel history (2026-12-16)
             logger.info("Created fresh database tables")
         else:
             cursor.execute("PRAGMA table_info(messages)")
@@ -195,6 +278,8 @@ def init_db(db_path: str):
             # by the downloads router so the panel serves live data from the database and
             # history survives restarts. Idempotent - safe on existing databases.
             _create_download_jobs_table(cursor)
+            # Console panel history (2026-12-16): idempotent, safe on existing databases.
+            _create_console_log_table(cursor)
             if "parent_id" not in conv_cols:
                 cursor.execute(
                     "ALTER TABLE conversations ADD COLUMN parent_id TEXT "

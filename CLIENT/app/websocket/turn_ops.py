@@ -91,6 +91,14 @@ def delete_conversation_rows(cursor, conv_id: str) -> Dict[str, int]:
     cursor.execute("DELETE FROM turn_log WHERE conversation_id = ?", (conv_id,))
     counts["turn_log"] = cursor.rowcount
 
+    # (2026-12-16) Console-panel history of this workspace goes with it. Best-effort:
+    # a database created before the console_log table existed must still delete cleanly.
+    try:
+        cursor.execute("DELETE FROM console_log WHERE conversation_id = ?", (conv_id,))
+        counts["console_log"] = cursor.rowcount
+    except Exception:
+        counts["console_log"] = 0
+
     cursor.execute("DELETE FROM messages WHERE conversation_id = ?", (conv_id,))
     counts["messages"] = cursor.rowcount
 

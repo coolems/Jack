@@ -915,6 +915,19 @@ def _jps_setup():
                                   if isinstance(executable, bytes) else str(executable)),
                     "executable=" + repr(str(executable))[:60],
                 )
+            # WINDOWLESS SPAWN (2026-12-16): this child process has no console (the
+            # desktop CLIENT runs under pythonw.exe and python_exec starts it with
+            # CREATE_NO_WINDOW), so an approved grandchild started WITHOUT the flag
+            # allocates its own console window, pops over the UI and steals focus.
+            # Force CREATE_NO_WINDOW on Windows unless the caller explicitly asked for
+            # a new console / detached process. Pipes are unaffected.
+            if _IS_WIN:
+                _nw = getattr(_jps_subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                _keep = (getattr(_jps_subprocess, "DETACHED_PROCESS", 0x00000008)
+                         | getattr(_jps_subprocess, "CREATE_NEW_CONSOLE", 0x00000010))
+                _cf = k.get("creationflags", 0) or 0
+                if not (_cf & _keep):
+                    k["creationflags"] = _cf | _nw
             return _orig_popen_init(
                 self, args, bufsize=bufsize, executable=executable,
                 stdin=stdin, stdout=stdout, stderr=stderr, *a, **k
@@ -943,6 +956,17 @@ def _jps_setup():
                         _exec_gate("shell operator in command (token %r)" % tok, cmd)
                     toks = _jps_tokens(cmd)
                     _check_prog_base(_jps_basename(toks[0]) if toks else "", cmd)
+                    # WINDOWLESS (2026-12-16): os.system() spawns cmd.exe in a NEW console
+                    # window when this process has none (pythonw.exe desktop shell) and
+                    # steals focus. On Windows run the same command through subprocess
+                    # (patched above to carry CREATE_NO_WINDOW); std handles are inherited,
+                    # so output still lands in python_exec's captured stdout/stderr.
+                    if _IS_WIN:
+                        try:
+                            import subprocess as _jps_sp
+                            return _jps_sp.call(cmd, shell=True)
+                        except Exception as _sys_exc:
+                            _jps_log_exc("windowless os.system fallback: %s" % repr(_sys_exc))
                 return _orig_system(cmd)
             _real_os2.system = _system
 

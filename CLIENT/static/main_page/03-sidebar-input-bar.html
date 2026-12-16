@@ -128,7 +128,13 @@
                  ever covering them. Files panel open -> files-panel.js moves this whole group
                  into #filesPanelTools (top of the panel) so the file tree keeps the room below;
                  closing it puts the group back here. -->
-            <div class="input-side-bar" id="inputSideBar">
+            <!-- (2026-12-17 user request) Default view: this slot IS the console frame - it
+                 encloses the icon row (settings / Files / Training / Downloads / Console) with
+                 the working-root chip on that same line, and the live console below them, top
+                 and bottom aligned with the prompt frame. The console icon is the active one by default. While
+                 the full Console rail is open the frame's console hides (body.console-panel-open);
+                 while another rail is open the whole slot is flagged .is-empty and hidden. -->
+            <div class="input-side-bar console-docked" id="inputSideBar">
                 <div class="header-actions" id="headerActions">
                     <!-- (2026-12-16) Settings is a rail panel like Files/Training/Downloads:
                          click toggles it (settings-panel.js). -->
@@ -149,13 +155,49 @@
                         <span class="dl-badge" id="downloadsBadge" hidden></span>
                         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                     </button>
+                    <!-- (2026-12-16 console panel, 2026-12-17 default view) the console is the
+                         active view unless another rail is open - the dock below the icons is
+                         its console. Opening the big rail moves the whole history into the
+                         panel. Logic: static/ui/console-panel.js, styles: css/16-console-panel.css. -->
+                    <button class="files-toggle-btn active" id="consoleToggleBtn" onclick="toggleConsolePanel()" title="Console">
+                        <span class="console-badge" id="consoleBadge" hidden></span>
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                    </button>
 
                     <!-- Working folder chip: always visible next to the prompt frame (moved out
                          of the Files tab 2026-08-29, out of the top row 2026-12-01). Shows the
-                         last 20 chars of working_root; click to edit the full path inline. -->
-                    <div class="working-root-chip" id="workingRootChip" title="Working folder - click to change">
+                         last 20 chars of working_root; click to edit the full path inline.
+                         (2026-12-18) In the console dock it sits on the icons' line after the
+                         Console button (full path on hover); the open console rail hides it
+                         because the rail's scrollback prints the root as its first line. -->
+                    <div class="working-root-chip" id="workingRootChip" data-wr-tip="Here you can change your Workspace working_root : &hellip;">
                         <span class="working-root-chip-label" id="workingRootChipLabel">&hellip;</span>
                         <input type="text" class="working-root-chip-input" id="workingRootInput" autocomplete="off" spellcheck="false">
+                    </div>
+                </div>
+
+                <!-- (2026-12-17 user request) The console part of the default frame, a SIBLING
+                     of #headerActions (not inside it): the other rails relocate #headerActions
+                     into themselves, so the console must stay behind and vanish with the slot
+                     (.is-empty). Scrollable terminal log of the user's commands + a one-line
+                     prompt: click, type, Enter runs (no Run button there). The working root is
+                     on the icons' line above (the dock does not repeat the scrollback banner).
+                     Rendered by console-panel.js; styles: css/16-console-panel.css. -->
+                <div class="console-mini" id="consoleMini">
+                    <div class="console-body console-mini-body" id="consoleMiniBody">
+                        <div class="console-empty">No commands yet - type one below and press Enter.</div>
+                    </div>
+                    <!-- The input line is NOT a separate box: it is rendered as one more line of
+                         the console output ("<dir>> command") with a blinking block cursor at the
+                         typing position. Click it, type, Enter runs. -->
+                    <div class="console-prompt console-mini-prompt">
+                        <span class="console-prompt-cwd" id="consoleMiniCwd" title=""></span>
+                        <span class="console-prompt-sign">&gt;</span>
+                        <input type="text" class="console-prompt-input" id="consoleMiniInput"
+                               autocomplete="off" spellcheck="false"
+                               aria-label="Console command"
+                               onkeydown="if (event.key === 'Enter') { event.preventDefault(); ConsolePanel.runCommand('consoleMiniInput'); }">
+                        <span class="con-caret console-prompt-caret" aria-hidden="true"></span>
                     </div>
                 </div>
             </div>

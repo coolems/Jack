@@ -303,6 +303,30 @@ body {
 
     .working-root-chip:hover .working-root-chip-label { color: var(--text-primary); }
 
+    /* Yellow hover hint (2026-12-18 user request): the chip is the one editable field in the
+       row, so hovering it shows WHAT it does + the full folder in a yellow bubble above it.
+       Content comes from data-wr-tip (set by updateWorkingRootChip), never from title, so
+       the browser's grey tooltip cannot double up. Hidden while the inline editor is open. */
+    .working-root-chip { position: relative; }
+    .working-root-chip[data-wr-tip]:hover::after {
+        content: attr(data-wr-tip);
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 8px);
+        z-index: 10000;
+        padding: 5px 9px;
+        border-radius: 4px;
+        border: 1px solid rgba(250, 204, 21, 0.6);
+        background: var(--bg-secondary);
+        color: #facc15;
+        font-size: 11px;
+        line-height: 1.35;
+        white-space: nowrap;
+        pointer-events: none;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+    }
+    .working-root-chip.editing[data-wr-tip]:hover::after { display: none; }
+
     /* Inline editor (full path) - visible only while editing */
     .working-root-chip-input {
         display: none;

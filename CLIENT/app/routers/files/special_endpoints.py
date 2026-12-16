@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from .middleware import _safe_relative_path, _get_working_root_dir, logger
 
 from app.keys import is_subprocess_allowed  # subprocess permission gate driven by the SERVER policy
+from app.console_windows import console_python_exe  # pythonw.exe -> python.exe for child launchers
 
 
 def register_special_endpoints(router: APIRouter):
@@ -159,7 +160,7 @@ def register_special_endpoints(router: APIRouter):
                 raise HTTPException(status_code=400, detail="Invalid path")
             if not os.path.isfile(safe_path):
                 raise HTTPException(status_code=404, detail="File not found")
-            python_exe = sys.executable or "python"
+            python_exe = console_python_exe(sys.executable or "python")
             try:
                 with open(safe_path, "r", encoding="utf-8", errors="ignore") as fcheck:
                     file_content = fcheck.read(4096)

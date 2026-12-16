@@ -1,0 +1,36 @@
+    <!-- Console panel (2026-12-16, 2026-12-17): terminal for the shell commands the USER runs
+         (workspace-scoped history, raw output, nothing added). A right-side rail sibling of
+         Files / Training / Downloads / Settings: while it is open the shared #headerActions
+         group (settings / Files / Training / Downloads / Console icons) is relocated into the
+         tools slot at the very top of this panel, exactly like in the other rails. The panel
+         body is the whole terminal: scrollback + the prompt line rendered INSIDE the console
+         (same line as the dock, no Run button, blinking block cursor). Rendered by
+         static/ui/console-panel.js from GET /api/console/history;
+         styles: css/16-console-panel.css. -->
+    <aside class="console-panel collapsed" id="consolePanel">
+        <div class="panel-resize-handle" id="consoleResizeHandle"></div>
+        <div class="console-panel-tools" id="consolePanelTools"></div>
+        <div class="console-panel-header">
+            <span class="console-panel-title">Console</span>
+            <div class="console-panel-actions">
+                <button class="console-panel-btn" onclick="ConsolePanel.clearHistory()" title="Clear this workspace's console history">🧹</button>
+                <button class="console-panel-btn" onclick="ConsolePanel.refresh()" title="Refresh">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16"></path></svg>
+                </button>
+                <button class="console-panel-btn" onclick="ConsolePanel.close()" aria-label="Close console" title="Close">×</button>
+            </div>
+        </div>
+        <div class="console-body" id="consoleBody"></div>
+        <!-- Same console line as the dock prompt: the directory (last 7 chars, full path on
+             hover), ">", transparent input + blinking block cursor. No Run button - click,
+             type, Enter runs. -->
+        <div class="console-prompt">
+            <span class="console-prompt-cwd" id="consolePromptCwd" title=""></span>
+            <span class="console-prompt-sign">&gt;</span>
+            <input type="text" class="console-prompt-input" id="consoleCommandInput"
+                   autocomplete="off" spellcheck="false"
+                   aria-label="Console command"
+                   onkeydown="if (event.key === 'Enter') { event.preventDefault(); ConsolePanel.runCommand(); }">
+            <span class="con-caret console-prompt-caret" aria-hidden="true"></span>
+        </div>
+    </aside>

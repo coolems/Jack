@@ -10,8 +10,9 @@ Pins mirror CLIENT/requirements.txt (the "Voice addons" block). Keep them in syn
 
 import logging
 import subprocess
-import sys
 from typing import Dict, List
+
+from app.console_windows import console_python_exe  # pythonw.exe -> python.exe for child launchers
 
 logger = logging.getLogger("COOLEMS")
 
@@ -36,7 +37,7 @@ def install(specs: List[str]) -> None:
     Raises RuntimeError with the pip stderr tail when the install fails."""
     if not specs:
         return
-    cmd = [sys.executable, "-m", "pip", "install",
+    cmd = [console_python_exe(), "-m", "pip", "install",
            "--disable-pip-version-check", "--quiet", *specs]
     logger.info("[Addons] auto-installing: %s", " ".join(specs))
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)

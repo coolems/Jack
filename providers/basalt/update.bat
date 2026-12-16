@@ -21,6 +21,8 @@ rem    4. asks first; on yes it copies bin\ serve\ tools\ data\ docs\ to
 rem       _backup\, downloads the release archive, checks its size and sha256,
 rem       unpacks it and mirrors those five folders in, then re-syncs .venv
 rem       from requirements.txt (a missing .venv is created with Python 3.12+).
+rem       pyproject.toml and uv.lock are copied in too: `basalt serve` checks
+rem       the packages .venv holds against uv.lock and refuses a tree without it.
 rem
 rem  Never touched by an update: models\ (the packs), .venv\, cli\ (run
 rem  configs), basalt_config.json and these .bat files.
@@ -167,6 +169,8 @@ for %%d in (bin serve tools data docs) do (
     )
 )
 copy /y "%ROOT%requirements.txt" "%BK%\" >nul 2>nul
+copy /y "%ROOT%pyproject.toml" "%BK%\" >nul 2>nul
+copy /y "%ROOT%uv.lock" "%BK%\" >nul 2>nul
 echo         backup done.
 goto :backup_done
 :backup_skip
@@ -237,8 +241,11 @@ for %%d in (bin serve tools data docs) do (
         if errorlevel 8 goto :install_failed
     )
 )
-for %%f in (requirements.txt LICENSE THIRD_PARTY_LICENSES README.md) do (
+for %%f in (requirements.txt pyproject.toml uv.lock LICENSE THIRD_PARTY_LICENSES README.md) do (
     if exist "!SRC!\%%f" copy /y "!SRC!\%%f" "%ROOT%%%f" >nul
+)
+for %%f in (pyproject.toml uv.lock) do (
+    if not exist "%ROOT%%%f" echo  [X] %ASSET% carries no %%f - basalt serve refuses a tree without it
 )
 > "%ROOT%.basalt_version" echo %NEWVER%
 echo         files in place.

@@ -21,6 +21,7 @@ function relocateHeaderActionsIntoPanel() {
     const actions = _getHeaderActions();
     const tools = _getFilesPanelTools();
     if (!actions || !tools) return;
+    actions.classList.remove('in-training-panel', 'in-downloads-panel', 'in-settings-panel', 'in-console-panel');
     actions.classList.add('in-files-panel');
     tools.appendChild(actions);
     const slot = _getInputSideBar();
@@ -33,7 +34,9 @@ function relocateHeaderActionsToInputArea() {
     const slot = _getInputSideBar();
     if (!actions || !slot) return;
     actions.classList.remove('in-files-panel');
-    slot.appendChild(actions);
+    // Insert BEFORE #consoleMini: the console dock is the slot's other child and must stay
+    // below the icons (appendChild would put the icons under the console).
+    slot.insertBefore(actions, document.getElementById('consoleMini'));
     slot.classList.remove('is-empty');
 }
 

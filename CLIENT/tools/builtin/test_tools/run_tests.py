@@ -29,6 +29,25 @@ import time
 import re
 from typing import Optional, Tuple
 
+
+def _console_python_exe() -> str:
+    """Python launcher for child processes: pythonw*.exe -> console sibling on Windows.
+
+    Mirrors app.console_windows.console_python_exe (kept local: tool code must not import
+    the CLIENT app package). pytest started with pythonw.exe owns no console, so every
+    test that spawns a console program (node, git, ...) opened a NEW visible console
+    window over the UI; the console sibling python.exe started with CREATE_NO_WINDOW owns
+    a windowless console the whole descendant tree inherits.
+    """
+    exe = sys.executable or "python"
+    if os.name != "nt":
+        return exe
+    base = os.path.basename(exe).lower()
+    if not base.startswith("pythonw"):
+        return exe
+    candidate = os.path.join(os.path.dirname(exe), "python" + base[len("pythonw"):])
+    return candidate if os.path.isfile(candidate) else exe
+
 # Tool definition for auto-discovery
 __tool_description__ = {
     "type": "function",
@@ -147,7 +166,7 @@ def _ruff_candidates(root: str) -> list:
             if os.path.isfile(py):
                 out.append([py, "-m", "ruff", "check"])
     if sys.executable:
-        out.append([sys.executable, "-m", "ruff", "check"])
+        out.append([_console_python_exe(), "-m", "ruff", "check"])
     out.append(["ruff", "check"])
     return out
 
@@ -552,7 +571,7 @@ def run_tests(test_file: Optional[str] = None, project_root: Optional[str] = Non
                      f" (lint: {lint_status}, tests: {'pass' if tests_ok else 'fail'})")
         return "\n".join(parts)
 
-    python_exe = sys.executable if sys.executable else "python"
+    python_exe = _console_python_exe() if sys.executable else "python"
     start_time = time.time()
     try:
         # Preferred runner: pytest (collects both plain functions and TestCase).

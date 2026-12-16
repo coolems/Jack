@@ -21,6 +21,23 @@ from .runtime_paths import (_migrate_legacy_runtime, _run_checked, _venv_python,
 from .setup_progress import PROGRESS_FILENAME, SetupProgress, sha256_prefix  # noqa: F401 - PROGRESS_FILENAME is re-exported for callers
 from .streaming import run_streaming
 
+
+def _console_python_exe() -> str:
+    """Python launcher for child processes: pythonw*.exe -> console sibling on Windows.
+
+    Mirrors app.console_windows.console_python_exe (kept local: tool code must not import
+    the CLIENT app package). `python -m venv` spawns ensurepip, a console child: from a
+    pythonw.exe parent (no console) that child would pop a visible console window.
+    """
+    exe = sys.executable or "python"
+    if os.name != "nt":
+        return exe
+    base = os.path.basename(exe).lower()
+    if not base.startswith("pythonw"):
+        return exe
+    candidate = os.path.join(os.path.dirname(exe), "python" + base[len("pythonw"):])
+    return candidate if os.path.isfile(candidate) else exe
+
 def ensure_tool_runtime(manifest: dict, worker_source: str = None,
                         worker_filename: str = "worker.py",
                         bootstrap_timeout: int = 10800) -> dict:
@@ -109,7 +126,7 @@ def ensure_tool_runtime(manifest: dict, worker_source: str = None,
         progress.reset(stages=["venv"])  # drop the previous attempt's state first
         progress.set_stage("venv", status="running")
         try:
-            _run_checked([sys.executable, "-m", "venv", os.path.join(runtime_dir, "venv")],
+            _run_checked([_console_python_exe(), "-m", "venv", os.path.join(runtime_dir, "venv")],
                          timeout=600, label="venv creation")
         except Exception as e:
             progress.set_stage("venv", status="error", detail=str(e)[:300])
