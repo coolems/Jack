@@ -108,8 +108,8 @@ class LlmBackend:
 
         # --- discovered via /props (2026-10 fleet) --------------------------------
         self.total_slots: Optional[int] = None   # what llama.cpp reports (--parallel N)
-        # n_ctx of ONE slot. A configured value on the instance
-        # (strata_servers.json 'ctx_per_slot') is the starting point; /props overwrites it
+        # n_ctx of ONE slot. A configured value on the instance (llama_node.json /
+        # strata_servers.json 'ctx_per_slot') is the starting point; /props overwrites it
         # with what the node actually reports.
         self.ctx_per_slot: Optional[int] = getattr(instance, "ctx_per_slot", None)
         self.model_key: str = ""                 # canonical routing key (see model_identity)
@@ -610,6 +610,40 @@ class LlmBackend:
         """
         if not self.spawnable:
             return await self.probe_health()
+
+        # (2026-10-25) Node-launcher reconcile when a VALID node config describes THIS port.
+        # When it does, its verdict is FINAL: auto_start=false must never be overridden by a
+        # legacy spawn, and a failed reconcile (foreign process on the port, model missing...)
+        # must not be papered over by spawning with generic defaults - the health poller
+        # keeps probing so a manually-fixed node comes back without a SERVER restart.
+        from .. import node_launcher
+        cfg = None
+        try:
+            if node_launcher.load_raw_config() is not None:
+                cfg = node_launcher.load_config()
+        except RuntimeError as e:
+            logger.warning("[REGISTRY] %s unreadable/invalid (%s) - using the legacy spawn path",
+                           self.label, e)
+
+        use_node_cfg = (cfg is not None and int(cfg["port"]) == self.instance.port)
+        if use_node_cfg:
+            try:
+                spawned, ok = await node_launcher.ensure_local_node(self.instance)
+            except Exception as e:  # pragma: no cover - defensive (ensure never raises)
+                logger.error("[REGISTRY] %s node-launcher reconcile failed: %s", self.label, e)
+                spawned, ok = False, False
+            self.spawned_by_us = bool(spawned and ok)
+            if not ok:
+                self.healthy = False
+                return False
+            # Same ordering rule as probe_health: discovery BEFORE workers can wake.
+            props_ok = await self.refresh_props()
+            self.healthy = bool(props_ok)
+            if self.healthy:
+                self._healthy_event.set()
+            else:
+                self._healthy_event.clear()
+            return bool(self.healthy)
 
         from ..server import start_server
         launch_slots = self.configured_capacity or LLAMA_SERVER_PARALLEL

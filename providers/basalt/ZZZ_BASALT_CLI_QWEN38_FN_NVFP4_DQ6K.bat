@@ -1,0 +1,215 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+chcp 65001 >nul
+title Basalt CLI - Qwen3.8-Flash-Next NVFP4-DQ6_K (port 8081)
+
+rem  ZZZ_BASALT_CLI_QWEN38_FN_NVFP4_DQ6K.bat - Basalt serve for Qwen3.8-FN-NVFP4-DQ6_K.basalt.
+rem  Usage:  <this file>          write config, start the server
+rem          <this file> check    write config, print the GPU plan, exit
+rem  Env:    BASALT_ROOT=<dir>   run another checkout   BASALT_API_KEY=<key>   Bearer key on /v1/*
+rem  Pack:   E:\AI\Models\Qwen3.8-FN-NVFP4-DQ6_K.basalt (.basalt v2, 122.64 GiB)
+rem  Docs:   docs\models\qwen38-flash-next.md, docs\configuration\index.md,
+rem          docs\configuration\sampling.md, docs\configuration\gpus.md
+
+set "ROOT=%~dp0"
+if defined BASALT_ROOT ( set "ROOT=%BASALT_ROOT%" & if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\%" )
+set "MODE=%~1"
+
+rem ---- pack ----------------------------------------------------------------
+set "PACKJSON=E:/AI/Models/Qwen3.8-FN-NVFP4-DQ6_K.basalt"
+set "PACK=E:\AI\Models\Qwen3.8-FN-NVFP4-DQ6_K.basalt"
+set "PACK_BYTES=131681979197"
+set "PACK_GIB=122.64"
+
+rem ---- knobs ---------------------------------------------------------------
+set "PORT=8081"
+set "HOST=0.0.0.0"
+set "ALIAS=qwen3.8-flash-next-nvfp4-dq6-k"
+set "MAX_RUNNING=1"
+rem 262,144 native ceiling; past it needs --rope-scaling yarn (not set here).
+set "MAX_CONTEXT=262144"
+set "KV=int8"
+set "GPU=0"
+set "GPU_MODE="
+set "VISION=dynamic"
+set "VRAM_RESERVE=512"
+set "RAM_RESERVE=8192"
+set "SPEC=8"
+set "TEMPERATURE=1"
+rem answer-room: auto (engine default) keeps a quarter of the request's output cap
+rem for the answer and cuts thinking early; 0 = no reserve, N = fixed reserve.
+set "ANSWER_ROOM=0"
+rem GiB of experts page-locked in RAM, hottest first. Without it --gpu-plan says
+rem no ("the experts need 63 GiB of RAM, 56 GiB is available"); 21 gives verdict ram.
+set "RESIDENT_BUDGET_GIB=21"
+rem = budget 21504 + host.pinned 644 + 2048 host memory after start + RAM_RESERVE
+rem 8192, rounded up. The plan's host.total ignores resident-budget-gib.
+set "NEED_FREE_MIB=32768"
+
+set "EXE=%ROOT%bin\basalt.exe"
+set "PY=%ROOT%.venv\Scripts\python.exe"
+set "CLI=%ROOT%cli"
+set "CFG=%CLI%\basalt-cli-qwen3.8-flash-next-nvfp4-dq6-k.json"
+set "ENGINEV=?"
+if exist "%ROOT%.basalt_version" for /f "usebackq delims=" %%v in ("%ROOT%.basalt_version") do set "ENGINEV=%%v"
+
+rem ---- preflight ------------------------------------------------------------
+if not exist "%EXE%" ( echo  [x] Engine missing: %EXE% & pause & exit /b 2 )
+if not exist "%PY%" call :make_venv
+if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% and it could not be created - see above. & pause & exit /b 2 )
+if not exist "%PACK%" (
+    echo  [x] Model pack missing: %PACK%
+    echo      Download: https://huggingface.co/jesdga/Qwen3.8-Flash-Next-Basalt/tree/main
+    pause
+    exit /b 2
+)
+set "GOT_BYTES=0"
+for %%f in ("%PACK%") do set "GOT_BYTES=%%~zf"
+if not "%GOT_BYTES%"=="%PACK_BYTES%" echo  [warn] %PACK% is %GOT_BYTES% bytes, this file expects %PACK_BYTES% ^(%PACK_GIB% GiB^) - starting anyway.
+
+rem CUDA 13 cuBLAS: the runtime is linked into basalt.exe since 0.8.0; cuBLAS is
+rem loaded on first use, so these two DLLs must be on PATH.
+where cublas64_13.dll >nul 2>nul || (
+    echo  [x] cublas64_13.dll not found on PATH. Basalt needs CUDA 13 cuBLAS.
+    echo      Add C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin\x64 to PATH.
+    pause
+    exit /b 2
+)
+where cublasLt64_13.dll >nul 2>nul || (
+    echo  [x] cublasLt64_13.dll not found on PATH. Basalt needs CUDA 13 cuBLASLt.
+    echo      Add C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin\x64 to PATH.
+    pause
+    exit /b 2
+)
+
+rem ---- the run config (JSON, written fresh on every start) ------------------
+rem answer-room is "auto" or a whole number: quote it only when it is auto.
+set "ANSWER_ROOM_JSON=%ANSWER_ROOM%"
+if /i "%ANSWER_ROOM%"=="auto" set "ANSWER_ROOM_JSON="auto""
+if not exist "%CLI%" mkdir "%CLI%"
+
+> "%CFG%" echo {
+>> "%CFG%" echo   "version": 2,
+>> "%CFG%" echo   "models": [{
+>> "%CFG%" echo     "model": "%PACKJSON%",
+>> "%CFG%" echo     "alias": "%ALIAS%",
+>> "%CFG%" echo     "gpu": "%GPU%",
+if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
+>> "%CFG%" echo     "kv": "%KV%",
+>> "%CFG%" echo     "max-context": %MAX_CONTEXT%,
+>> "%CFG%" echo     "vision": "%VISION%",
+>> "%CFG%" echo     "fit-max-tokens": true,
+>> "%CFG%" echo     "max-running": %MAX_RUNNING%,
+>> "%CFG%" echo     "temperature": %TEMPERATURE%,
+>> "%CFG%" echo     "answer-room": %ANSWER_ROOM_JSON%
+>> "%CFG%" echo   }],
+>> "%CFG%" echo   "engine": {
+>> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
+>> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
+>> "%CFG%" echo     "resident-budget-gib": %RESIDENT_BUDGET_GIB%,
+>> "%CFG%" echo     "spec": %SPEC%
+>> "%CFG%" echo   },
+>> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
+>> "%CFG%" echo }
+"%PY%" -c "import json,sys; json.load(open(sys.argv[1], encoding='utf-8-sig')); print('[OK] run config valid JSON:', sys.argv[1])" "%CFG%" 2>nul
+if errorlevel 1 ( echo  [x] The run config written to %CFG% is not valid JSON - fix it before starting. & pause & exit /b 4 )
+
+rem ---- enough free RAM for the pack's RAM side? -----------------------------
+set "FREE_MIB="
+for /f "tokens=1 delims=" %%a in ('powershell -NoProfile -Command "[int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1024)"') do set "FREE_MIB=%%a"
+if defined FREE_MIB if %FREE_MIB% LSS %NEED_FREE_MIB% (
+    echo  [x] Only %FREE_MIB% MiB of RAM free - this endpoint wants ~%NEED_FREE_MIB% MiB.
+    echo      Close the other model servers ^(other Basalt CLIs, Strata^) first.
+    pause
+    exit /b 6
+)
+
+rem ---- is the port free? ----------------------------------------------------
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr LISTENING ^| findstr ":%PORT% "') do (
+    echo  [x] Port %PORT% is already taken by PID %%a. Stop that server first.
+    pause
+    exit /b 5
+)
+
+set "LANIP="
+for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /i "IPv4"') do if not defined LANIP set "LANIP=%%a"
+if defined LANIP set "LANIP=!LANIP: =!"
+
+echo.
+echo  ====  %ALIAS%  ====
+echo   engine   v%ENGINEV%  %EXE%
+echo   pack     %PACK%  ^(%PACK_GIB% GiB^)
+echo   cards    %GPU%  mode %GPU_MODE%  context %MAX_CONTEXT%  max-running %MAX_RUNNING%
+echo   kv %KV%  spec %SPEC%  vision %VISION%
+echo   sampling temp %TEMPERATURE%  answer-room %ANSWER_ROOM%
+echo   reserves vram %VRAM_RESERVE% MiB  ram %RAM_RESERVE% MiB  experts in ram %RESIDENT_BUDGET_GIB% GiB  need free %NEED_FREE_MIB% MiB
+echo   api key  %BASALT_API_KEY%
+echo   listen   http://%HOST%:%PORT%   LAN http://%LANIP%:%PORT%   ^(OpenAI + Anthropic^)
+echo   config   %CFG%   log %USERPROFILE%\.cache\basalt\^<id^>\engine.log
+echo.
+
+if /i "%MODE%"=="check" (
+    set "PLAN_ARGS=--gpu-plan --model "%PACK%" --gpu %GPU% --max-context %MAX_CONTEXT% --kv %KV% --vram-reserve-mib %VRAM_RESERVE% --ram-reserve-mib %RAM_RESERVE% --resident-budget-gib %RESIDENT_BUDGET_GIB%"
+    if defined GPU_MODE set "PLAN_ARGS=!PLAN_ARGS! --gpu-mode %GPU_MODE%"
+    echo  [check] config written and validated - engine probe:
+    "%EXE%" !PLAN_ARGS!
+    if errorlevel 1 ( echo  [x] gpu-plan probe failed ^(exit !ERRORLEVEL!^) - see the message above. & pause & exit /b 7 )
+    echo  [check] done - nothing started.
+    exit /b 0
+)
+
+rem ---- the CLI call (foreground; the server runs as a child of basalt.exe) --
+set "PYTHONUTF8=1"
+set "PYTHONNOUSERSITE=1"
+set "PYTHONHOME="
+set "PYTHONPATH="
+cd /d "%ROOT%"
+if defined BASALT_API_KEY ( "%EXE%" serve --config "%CFG%" --python "%PY%" --api-key "%BASALT_API_KEY%" ) else ( "%EXE%" serve --config "%CFG%" --python "%PY%" )
+echo.
+echo  Basalt server exited (code %ERRORLEVEL%).
+pause
+endlocal
+exit /b 0
+
+rem ---- helpers ------------------------------------------------------------
+:make_venv
+rem Creates %ROOT%.venv when it is missing: `uv sync --frozen` from uv.lock when uv is
+rem installed, else python -m venv with Python 3.12+ + pip install -r requirements.txt.
+echo.
+echo  creating .venv in %ROOT% ...
+if not exist "%ROOT%uv.lock" goto :make_venv_pip
+where uv >nul 2>nul
+if errorlevel 1 goto :make_venv_pip
+set "VIRTUAL_ENV="
+pushd "%ROOT%"
+uv sync --frozen
+popd
+if exist "%ROOT%.venv\Scripts\python.exe" (
+    echo         .venv created with uv sync.
+    goto :eof
+)
+echo  [warn] uv sync failed - falling back to python -m venv + pip.
+:make_venv_pip
+set "PYC="
+py -3.12 --version >nul 2>nul
+if not errorlevel 1 set "PYC=py -3.12"
+if defined PYC goto :make_venv_pip_run
+python -c "import sys; sys.exit(0 if sys.version_info>=(3,12) else 1)" >nul 2>nul
+if not errorlevel 1 set "PYC=python"
+:make_venv_pip_run
+if not defined PYC (
+    echo  [x] No uv and no Python 3.12+ found - install Python 3.12+ ^(or uv^) and run this file again.
+    goto :eof
+)
+%PYC% -m venv "%ROOT%.venv"
+if errorlevel 1 (
+    echo  [x] python -m venv failed.
+    goto :eof
+)
+"%ROOT%.venv\Scripts\python.exe" -m pip install --disable-pip-version-check --quiet -r "%ROOT%requirements.txt"
+if errorlevel 1 (
+    echo  [x] pip install -r requirements.txt failed - the .venv is incomplete.
+    goto :eof
+)
+echo         .venv created with %PYC% and requirements.txt.
+goto :eof

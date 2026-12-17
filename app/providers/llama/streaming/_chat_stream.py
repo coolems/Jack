@@ -342,7 +342,7 @@ async def chat_stream(
                         _backend.label,
                         "STRATA" if _backend.kind == "strata" else "REMOTE",
                         "Start/restart Strata and check its API key (config/strata_servers.json)."
-                        if _backend.kind == "strata" else "Check the node machine (llama-server log).",
+                        if _backend.kind == "strata" else "Check the node machine (llama-node log).",
                     )
                 elif _backend is not None:
                     # Serialize restarts between slots of the same local node.

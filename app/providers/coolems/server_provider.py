@@ -1,8 +1,8 @@
 """CoolemsServerProvider - the gateway WebSocket server.
 
 Accepts encrypted WebSocket connections, authenticates by API key + profile, filters
-models/tools by user role, and relays to the LLM engine chosen by config.SERVER_BACKEND
-(local | deepseek | openai | dynamic). With USE_WEB_SERVER set it connects to the web
+models/tools by user role, and relays to the local LLM backend chosen by
+config.SERVER_BACKEND (llama or strata). With USE_WEB_SERVER set it connects to the web
 relay as a "brain" instead of listening locally. Pure asyncio: every server task is an
 asyncio.Task on the main event loop.
 
@@ -17,6 +17,7 @@ from typing import List, Dict, Any, Tuple, Optional
 from config import (
     PROVIDER_DEFAULT_TIMEOUT,
     COOLEMS_SERVER_HOST,
+    USE_WEB_SERVER,
     HEALTH_CHECK_INTERVAL_SEC,
 )
 from ..base import BaseProvider
@@ -88,16 +89,22 @@ class CoolemsServerProvider(BaseProvider):
     def _get_local_provider(self):
         """The local inference backend this relay talks to, chosen by config.SERVER_BACKEND.
 
+        "strata" -> StrataProvider (same wire format, Bearer key, attach-only),
         "deepseek" -> DeepSeekProvider, "openai" -> OpenAIProvider (hosted APIs, own
-        payload/response transform, attach-only). "local" (and legacy "llama"/"strata") and
-        "dynamic" map to LlamaProvider: chat routing goes through the registry + worker pool
-        (local = llama + strata entries, dynamic = local + hosted), so this handle only does
-        the local GGUF disk scan and OCR.
+        payload/response transform, attach-only), "llama" -> LlamaProvider. "dynamic" also
+        maps to LlamaProvider: chat
+        routing goes through the mixed registry + worker pool, so this handle only does the
+        local GGUF disk scan and OCR.
         """
         if self._local_provider is None:
             import config
-            backend = config.normalize_server_backend(getattr(config, "SERVER_BACKEND", "local"))
-            if backend == "deepseek":
+            backend = getattr(config, "SERVER_BACKEND", "llama")
+            if backend == "strata":
+                from ..strata.provider import StrataProvider
+                self._local_provider = StrataProvider(self._api_url, self._timeout)
+                logger.info(f"[SERVER] Local StrataProvider initialized at {self._api_url} "
+                            f"(attach-only; auth={'Bearer key' if self._local_provider.headers else 'none'})")
+            elif backend == "deepseek":
                 from ..deepseek.provider import DeepSeekProvider
                 self._local_provider = DeepSeekProvider(self._api_url, self._timeout)
                 logger.info(f"[SERVER] Local DeepSeekProvider initialized at {self._api_url} "
@@ -208,11 +215,8 @@ class CoolemsServerProvider(BaseProvider):
         started later by provider.start_all_servers().
         """
         import config
-        backend = config.normalize_server_backend(getattr(config, "SERVER_BACKEND", "local"))
-        if backend == "dynamic":
+        if getattr(config, "SERVER_BACKEND", "llama") == "dynamic":
             return await self._ensure_dynamic_backend_healthy()
-        if backend == "local":
-            return await self._ensure_local_backend_healthy()
 
         local = self._get_local_provider()
         ok = await local.start_server()
@@ -231,28 +235,6 @@ class CoolemsServerProvider(BaseProvider):
         # health loop never saw a healthy backend, callers must know (they treat
         # True as "ready").
         return ok and healthy
-
-    async def _ensure_local_backend_healthy(self) -> bool:
-        """Start/attach the LOCAL fleet (llama + strata entries + basalt providers) and return
-        its readiness.
-
-        SERVER_BACKEND="local" enumerates only the local endpoints (config/local_servers.json
-        when it holds entries, else llama_servers.json + strata_servers.json) plus the basalt
-        provider configs (<providers>/<name>/provider.json type = "basalt"). Local llama
-        entries are spawned/attached like the old llama backend did; Strata and Basalt
-        endpoints are attach-only (the provider supervisor owns the basalt process). Same
-        registry the chat queue and the worker pool use afterwards.
-        """
-        from ..llama.backend_registry import LlmBackendRegistry, set_registry
-
-        reg = LlmBackendRegistry.from_config(kind="local")
-        set_registry(reg)
-        ok = await reg.start_all()
-        if ok:
-            reg.start_health_poller(interval_sec=HEALTH_CHECK_INTERVAL_SEC)
-        lifecycle(logger, "[SERVER] Local fleet started (%d node(s), %d healthy)",
-                  len(reg.backends), len(reg.healthy_backends()))
-        return ok
 
     async def _ensure_dynamic_backend_healthy(self) -> bool:
         """Publish the mixed llama+strata+deepseek+openai registry WITHOUT probing it.
@@ -380,8 +362,7 @@ class CoolemsServerProvider(BaseProvider):
         OUT to the relay - so _listening_event is never set and the caller would sit out
         the whole timeout on every boot. There is nothing to wait for: return at once.
         """
-        import config as _cfg
-        if getattr(_cfg, "USE_WEB_SERVER", None):
+        if USE_WEB_SERVER:
             return True
         try:
             await asyncio.wait_for(self._listening_event.wait(), timeout=timeout)
@@ -411,14 +392,9 @@ class CoolemsServerProvider(BaseProvider):
         # 1. Set running flag and create WebSocket tasks
         self._running = True
 
-        # Read the relay address off the config MODULE (not an import-time snapshot) so a
-        # web-relay setting saved from the SERVER UI applies on the next runtime start.
-        import config as _cfg
-        use_web_relay = getattr(_cfg, "USE_WEB_SERVER", None)
-
-        if use_web_relay:
+        if USE_WEB_SERVER:
             # Connect to external web relay as brain server
-            lifecycle(logger, "[SERVER] Connecting to the external web relay: %s", use_web_relay)
+            lifecycle(logger, "[SERVER] Connecting to the external web relay: %s", USE_WEB_SERVER)
             self._relay_brain_task = asyncio.create_task(
                 self._connect_to_web_relay(), name="coolems-ws-brain"
             )
@@ -593,12 +569,12 @@ class CoolemsServerProvider(BaseProvider):
 
     async def health_check(self, force: bool = False) -> Tuple[bool, str, List[str]]:
         import config
-        if config.normalize_server_backend(getattr(config, "SERVER_BACKEND", "local")) not in ("local", "dynamic"):
+        if getattr(config, "SERVER_BACKEND", "llama") != "dynamic":
             return await self._get_local_provider().health_check(force=force)
         from ..llama.backend_registry import get_registry
         reg = get_registry()
         if reg is None:
-            return False, "backend registry not initialized", []
+            return False, "dynamic backend registry not initialized", []
         if reg.healthy_backends():
             names = sorted({
                 b.model_label or b.model_key for b in reg.backends.values() if b.healthy
@@ -612,7 +588,7 @@ class CoolemsServerProvider(BaseProvider):
         model is reported (routing picks a node per request; nothing is globally "loaded").
         """
         import config
-        if config.normalize_server_backend(getattr(config, "SERVER_BACKEND", "local")) not in ("local", "dynamic"):
+        if getattr(config, "SERVER_BACKEND", "llama") != "dynamic":
             return await self._get_local_provider().get_current_model(force=force)
         from ..llama.backend_registry import get_registry
         reg = get_registry()

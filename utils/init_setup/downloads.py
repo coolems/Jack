@@ -148,8 +148,7 @@ def _handle_net_error(e: Exception, label: str, part: str, attempts: int) -> Non
     time.sleep(wait_s)
 
 
-def download_file(url: str, dest_path: str, expected_size: int | None = None, label: str = "",
-                  progress=None) -> None:
+def download_file(url: str, dest_path: str, expected_size: int | None = None, label: str = "") -> None:
     """Download *url* to *dest_path*. Resumable via <dest>.part; verifies final size.
 
     Safe to re-run after a network drop - it continues where it left off.
@@ -160,11 +159,6 @@ def download_file(url: str, dest_path: str, expected_size: int | None = None, la
     if os.path.exists(dest_path):
         if expected_size is not None and os.path.getsize(dest_path) == expected_size:
             ok(f"{label or os.path.basename(dest_path)} already present ({human(expected_size)}) - skipped")
-            if progress is not None:
-                try:
-                    progress(expected_size, expected_size, label or os.path.basename(dest_path))
-                except Exception:
-                    pass
             return
         warn(f"Existing {os.path.basename(dest_path)} has wrong size "
              f"({human(os.path.getsize(dest_path))}) - re-downloading from scratch")
@@ -214,7 +208,6 @@ def download_file(url: str, dest_path: str, expected_size: int | None = None, la
                     raise InitError(f"{label}: HTTP {status} from server - cannot download")
 
                 last_draw = 0.0
-                last_prog = 0.0
                 with open(part, mode) as f:
                     while True:
                         chunk = resp.read(1 << 20)   # 1 MiB
@@ -235,12 +228,6 @@ def download_file(url: str, dest_path: str, expected_size: int | None = None, la
                             else:
                                 print(f"\r  [DL] {label[:34]:<34} {human(got)}  "
                                       f"{human(got / max(now - t0, 0.001))}/s", end="", flush=True)
-                        if progress is not None and (now - last_prog > 0.3 or (size and got >= size)):
-                            last_prog = now
-                            try:
-                                progress(got, size or expected_size, label)
-                            except Exception:
-                                pass
                 if response_end is not None and got > response_end:
                     os.remove(part)
                     raise OSError("Response exceeded its advertised size; restarting download")
@@ -264,11 +251,6 @@ def download_file(url: str, dest_path: str, expected_size: int | None = None, la
             )
         os.replace(part, dest_path)
         ok(f"{label}: {human(final_size)} in {time.time() - t0:.0f}s")
-        if progress is not None:
-            try:
-                progress(final_size, final_size, label)
-            except Exception:
-                pass
         return
 
 
@@ -294,43 +276,5 @@ def extract_flat(zip_path: str, target_dir: str) -> int:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with zf.open(item) as src, open(dest, "wb") as out:
                 shutil.copyfileobj(src, out)
-            count += 1
-    return count
-
-
-def extract_flat_tar(tar_path: str, target_dir: str) -> int:
-    """Extract a .tar.gz FLAT into *target_dir* (strips one shared top-level folder).
-
-    Linux llama.cpp release archives wrap every file in one folder
-    (llama-b10441-bin-ubuntu-x64/...). Same rule as extract_flat(): strip that level so
-    the llama-server binary sits DIRECTLY in target_dir. Refuses path escapes; regular
-    files only (links are skipped). Returns the number of files written.
-    """
-    import tarfile
-
-    os.makedirs(target_dir, exist_ok=True)
-    count = 0
-    with tarfile.open(tar_path, "r:*") as tf:
-        members = [m for m in tf.getmembers() if m.isfile()]
-        names = [m.name.replace("\\", "/") for m in members]
-        tops = {n.split("/")[0] for n in names if "/" in n}
-        strip = len(tops) == 1 and all("/" in n for n in names if n)
-        for m, name in zip(members, names):
-            parts = [p for p in name.split("/") if p not in ("", ".", "..")]
-            if strip:
-                parts = parts[1:]
-            if not parts:
-                continue
-            dest = os.path.join(target_dir, *parts)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            src = tf.extractfile(m)
-            if src is None:
-                continue
-            with src, open(dest, "wb") as out:
-                shutil.copyfileobj(src, out)
-            try:
-                os.chmod(dest, m.mode & 0o777)
-            except OSError:
-                pass
             count += 1
     return count

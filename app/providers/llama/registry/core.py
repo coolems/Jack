@@ -14,7 +14,6 @@ from config import (
     LlamaServerInstance,
     get_llama_server_instances,
     get_strata_server_instances,
-    get_basalt_server_instances,
     get_deepseek_server_instances,
     get_openai_server_instances,
     CONTEXT_WINDOW_TOKENS,
@@ -77,45 +76,29 @@ class LlmBackendRegistry:
     def from_config(cls, kind: str = "llama") -> "LlmBackendRegistry":
         """Build the registry from a fresh read of the backend's config file.
 
-        ``kind`` selects the source of truth: "local" -> config/llama_servers.json +
-        config/strata_servers.json + the Basalt provider configs merged into one LOCAL fleet
-        (llama entries spawn-or-attach, strata and basalt entries attach-only), "llama" ->
-        config/llama_servers.json, "strata" -> config/strata_servers.json, "basalt" -> the
-        Basalt provider configs, "deepseek" -> config/deepseek_servers.json, "openai" ->
+        ``kind`` selects the source of truth: "llama" -> config/llama_servers.json
+        (spawn-or-attach llama-server instances), "strata" -> config/strata_servers.json
+        (attach-only endpoints), "deepseek" -> config/deepseek_servers.json, "openai" ->
         config/openai_servers.json (attach-only hosted endpoints, expanded per served model
-        id), "dynamic" -> all of them merged into one mixed fleet (local + deepseek +
-        openai; the picker lists every model any endpoint serves). The dynamic fleet is
-        ATTACH-ONLY even for local llama nodes: it never spawns a service, it only uses what
-        is already available (a down node stays down and its models gray out in the picker).
+        id), "dynamic" -> all four files merged into one mixed fleet (llama + strata +
+        deepseek + openai; the picker lists every model any endpoint serves). The dynamic
+        fleet is ATTACH-ONLY even for local llama nodes: it never spawns a service, it only
+        uses what is already available (a down node stays down and its models gray out in
+        the picker).
         """
         if kind == "strata":
             instances = get_strata_server_instances()
-        elif kind == "basalt":
-            instances = get_basalt_server_instances()
         elif kind == "deepseek":
             instances = get_deepseek_server_instances()
         elif kind == "openai":
             instances = get_openai_server_instances()
-        elif kind in ("local", "dynamic"):
-            # Basalt endpoints come from the provider configs and keep their own kind.
-            # Their host:port is also listed in local_servers.json (added when the provider
-            # config was created) - dropping those entries from the llama/strata lists keeps
-            # the basalt instance as the one the registry attaches to instead of a spawnable
-            # llama node on the same port.
-            basalt_instances = list(get_basalt_server_instances())
-            basalt_keys = {(i.host.lower(), i.port) for i in basalt_instances}
-            instances = basalt_instances + [
-                i for i in get_llama_server_instances()
-                if (i.host.lower(), i.port) not in basalt_keys
-            ] + [
-                i for i in get_strata_server_instances()
-                if (i.host.lower(), i.port) not in basalt_keys
-            ]
-            if kind == "dynamic":
-                instances += (
-                    list(get_deepseek_server_instances())
-                    + list(get_openai_server_instances())
-                )
+        elif kind == "dynamic":
+            instances = (
+                list(get_llama_server_instances())
+                + list(get_strata_server_instances())
+                + list(get_deepseek_server_instances())
+                + list(get_openai_server_instances())
+            )
         else:
             instances = get_llama_server_instances()
         reg = cls(instances, spawn_enabled=(kind != "dynamic"))
@@ -440,8 +423,6 @@ class LlmBackendRegistry:
         kinds = self._kinds()
         if kinds == {"strata"}:
             return "STRATA BACKEND REGISTRY (from config/strata_servers.json)"
-        if kinds == {"basalt"}:
-            return "BASALT BACKEND REGISTRY (from the provider configs)"
         if kinds == {"deepseek"}:
             return "DEEPSEEK BACKEND REGISTRY (from config/deepseek_servers.json)"
         if kinds == {"openai"}:
@@ -459,8 +440,6 @@ class LlmBackendRegistry:
         kinds = self._kinds()
         if kinds == {"strata"}:
             return "Strata endpoint"
-        if kinds == {"basalt"}:
-            return "Basalt endpoint"
         if kinds == {"deepseek"}:
             return "DeepSeek endpoint"
         if kinds == {"openai"}:

@@ -154,9 +154,9 @@ async def _build_unfiltered_catalog_now(server_provider) -> List[dict]:
 
     # (2026-11 dynamic backend) A down endpoint contributes nothing live, so its models
     # would vanish. The last-known cache restores them as offline entries (served=False) so
-    # the picker still lists them, grayed out. Fleet modes (dynamic and local) consult the
-    # cache: single-kind hosted modes keep their existing (non-persistent) behavior.
-    if reg is not None and getattr(reg, "kind", "") in ("dynamic", "local"):
+    # the picker still lists them, grayed out. Only the dynamic fleet consults the cache:
+    # single-kind modes keep their existing (non-persistent) behavior.
+    if reg is not None and getattr(reg, "kind", "") == "dynamic":
         from app.providers.llama.backend_model_cache import remembered_models
         for offline in remembered_models():
             key = offline.get("model_key")

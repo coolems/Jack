@@ -35,28 +35,23 @@ MIN_AGENTIC_CONTEXT_TOKENS: int = 8192
 
 # --- Provider / Model ---
 PROVIDER: str = "coolems_server"                        # Relay mode for server
-# LLM engine behind coolems_server (2026-12 engine list: local | deepseek | openai | dynamic):
-#   "local"     -> every LOCAL endpoint at once: llama.cpp instances (llama_servers.json) and
-#                  Strata endpoints (strata_servers.json) merged into one local fleet. Local
-#                  llama entries are spawned/attached like before; Strata entries are attach-only
-#                  (the brain never spawns or kills Strata - it attaches with STRATA_API_KEY).
+# Local LLM engine behind coolems_server (2026-11 strata backend, 2026-11 deepseek backend):
+#   "llama"     -> llama.cpp / llama-server on LLAMA_SERVER_PORT (config/llama_servers.json)
+#   "strata"    -> Strata's own OpenAI-compatible endpoint on STRATA_SERVER_PORT
+#                  (config/strata_servers.json). The brain NEVER spawns or kills Strata - it
+#                  attaches to whatever Strata already runs and authenticates with STRATA_API_KEY.
 #   "deepseek"  -> DeepSeek's hosted OpenAI-compatible API (config/deepseek_servers.json).
-#                  Attach-only: no process, no model loading; every request carries a Bearer
-#                  key. The payload is transformed to DeepSeek's shape and the response back to
-#                  ours (app/providers/deepseek/).
+#                  Attach-only like Strata: no process, no model loading; every request carries
+#                  a Bearer key. The payload is transformed to DeepSeek's shape and the response
+#                  back to ours (app/providers/deepseek/).
 #   "openai"    -> OpenAI's hosted API (config/openai_servers.json). Same attach-only contract
 #                  as DeepSeek: OpenAI-compatible wire, Bearer key per request, models from
 #                  GET /v1/models, reasoning via reasoning_effort (app/providers/openai/).
-#   "dynamic"   -> ALL of the above at once: the registry merges local (llama + strata) +
-#                  deepseek + openai endpoints into one fleet and the picker lists every model
-#                  any endpoint serves (a model with no healthy node is shown disabled/gray in
-#                  the client).
-# Legacy values "llama" / "strata" are still accepted and normalized to "local"
-# (normalize_server_backend is the single place that does it).
-SERVER_BACKEND: str = "dynamic"                           # local | deepseek | openai | dynamic (legacy llama/strata -> local)
-
-# NOTE: the providers directory is NOT a constant here - it lives in config/provider_dir.json
-# ("providers_dir", "" = <SERVER root>/providers); app/paths.py get_providers_dir() reads it.
+#   "dynamic"   -> ALL of the above at once: the registry merges llama + strata + deepseek +
+#                  openai endpoints into one fleet and the picker lists every model any
+#                  endpoint serves (a model with no healthy node is shown disabled/gray in the
+#                  client).
+SERVER_BACKEND: str = "dynamic"                           # Local LLM engine ("llama" | "strata" | "deepseek" | "openai" | "dynamic")
 
 # --- Logging Verbosity (3 levels; app/logging_config.py reads this) ---
 #   "min"  -> ERRORS ONLY (nothing else is even created: root logger sits at ERROR)
@@ -65,7 +60,7 @@ SERVER_BACKEND: str = "dynamic"                           # local | deepseek | o
 #   "full" -> EVERYTHING (every INFO/DEBUG line - debugging mode)
 # Override per-run WITHOUT editing code: env COOLEMS_LOG_MODE=min|med|full or CLI log=<mode>.
 # Legacy names still work: "base" = min, "mid" = med.
-LOG_MODE: str = "med"
+LOG_MODE: str = "min"
 
 # --- Coolems Distributed Provider Configuration ---
 COOLEMS_SERVER_HOST: str = "0.0.0.0"                    # Host for coolems_server listener (0.0.0.0 = all interfaces including localhost)
@@ -403,14 +398,6 @@ TOOLS_BOOTSTRAP_TIMEOUT_SEC: int = 10800                # Max wait (s) for a sel
 # shipped; bootstrap.py seeds the real file from it at first boot. Gitignored: per-machine.
 LLAMA_SERVERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "llama_servers.json")
 
-# (2026-12 local_servers) ONE hand-editable list of local endpoints, shared by the llama and
-# strata loaders (see the Servers tab -> "local_servers"). Each entry is
-# {name, host, port, description?, api_key?, concurrency?, ctx_per_slot?}; "description" is a
-# FREE-TEXT info label (llama / strata / basalt / anything) that has no effect on the loaders.
-# When the file holds at least one entry the loaders read it instead of llama_servers.json /
-# strata_servers.json; when it is missing or empty the old per-engine files stay in charge.
-LOCAL_SERVERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "local_servers.json")
-
 # (2026-10 fleet) Extra local directories scanned for .gguf models. Profiles no longer
 # carry model folders (they authorize by FILENAME), so the scanner owns the search path:
 # llama_server/models is always scanned (flat + one subfolder deep), plus the folder of
@@ -420,34 +407,23 @@ LLAMA_MODEL_DIRS: list = []
 # --- Derived Helpers ---
 
 
-def normalize_server_backend(name: str) -> str:
-    """Canonical SERVER_BACKEND value: "local" | "deepseek" | "openai" | "dynamic".
-
-    Legacy per-engine values "llama" and "strata" both mean "local" (all local endpoints -
-    llama + strata - are one fleet now). Unknown values are returned unchanged so callers
-    can reject them.
-    """
-    n = (name or "").strip().lower()
-    if n in ("llama", "strata"):
-        return "local"
-    return n
-
-
 def get_api_url() -> str:
     """Return the API URL for the currently selected provider.
 
-    coolems_server picks its LLM engine from SERVER_BACKEND (normalized):
-    "local" -> LLAMA_URL (the local registry owns routing over llama + strata; this URL is
-    the disk-scan/OCR primary), "deepseek" -> DEEPSEEK_BASE_URL (hosted API, attach-only),
-    "openai" -> OPENAI_BASE_URL (hosted API, attach-only), "dynamic" -> LLAMA_URL (the mixed
-    registry owns real routing; this URL is only the local disk-scan/OCR primary)."""
+    coolems_server picks its local LLM engine from SERVER_BACKEND: "llama" -> LLAMA_URL,
+    "strata" -> STRATA_URL (the brain attaches to Strata, it never spawns it),
+    "deepseek" -> DEEPSEEK_BASE_URL (hosted API, attach-only),
+    "openai" -> OPENAI_BASE_URL (hosted API, attach-only),
+    "dynamic" -> LLAMA_URL (the mixed registry owns real routing; this URL is only the
+    local disk-scan/OCR primary)."""
     if PROVIDER in ("llama", "coolems_server"):
-        backend = normalize_server_backend(SERVER_BACKEND)
-        if backend == "deepseek":
+        if SERVER_BACKEND == "strata":
+            return STRATA_URL
+        if SERVER_BACKEND == "deepseek":
             return DEEPSEEK_BASE_URL
-        if backend == "openai":
+        if SERVER_BACKEND == "openai":
             return OPENAI_BASE_URL
-        if backend in ("local", "dynamic"):
+        if SERVER_BACKEND == "dynamic":
             return LLAMA_URL
         return LLAMA_URL
     elif PROVIDER == "coolems_client":
@@ -461,15 +437,13 @@ def get_provider_name() -> str:
 
 
 def set_server_backend(name: str) -> None:
-    """Runtime override of the LLM engine ("local" | "deepseek" | "openai" | "dynamic").
+    """Runtime override of the local LLM engine ("llama" | "strata" | "deepseek" | "openai" | "dynamic").
 
-    Legacy "llama"/"strata" are normalized to "local" (normalize_server_backend). code.py
-    calls this when the CLI names the engine explicitly, which is more specific than
+    code.py calls this when the CLI names the engine explicitly, which is more specific than
     config.SERVER_BACKEND. Both copies are updated: get_api_url() reads this module's global
     while app code reads config.SERVER_BACKEND from the package re-export.
     """
     global SERVER_BACKEND
-    name = normalize_server_backend(name)
     SERVER_BACKEND = name
     try:
         import config as _pkg
@@ -651,54 +625,32 @@ def _write_default_local_file(path: str) -> None:
         _logger.error("[CONFIG] Could not re-create %s: %s", path, e)
 
 
-def _local_servers_entries():
-    """Entries of config/local_servers.json, or None when missing/empty/corrupt.
-
-    None keeps the llama/strata loaders on their own legacy files (llama_servers.json /
-    strata_servers.json), so a fresh checkout without local_servers.json behaves as before.
-    """
-    try:
-        with open(LOCAL_SERVERS_FILE, "r", encoding="utf-8") as f:
-            raw = _json.load(f)
-    except (OSError, ValueError):
-        return None
-    if isinstance(raw, list) and raw:
-        return raw
-    return None
-
-
 def get_llama_server_instances() -> list["LlamaServerInstance"]:
     """Fresh read + validation of config/llama_servers.json.
 
     The file is the single source of truth for WHICH llama servers we create and is re-read
     on every call (boot reads it once; tests may point LLAMA_SERVERS_FILE elsewhere).
     """
-    local = _local_servers_entries()
-    if local is not None:
-        # (2026-12 local_servers) unified local endpoint list takes over when non-empty.
-        path = LOCAL_SERVERS_FILE
-        raw = local
-    else:
-        path = LLAMA_SERVERS_FILE
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = _json.load(f)
-        except FileNotFoundError:
-            # (2026-09-09 default-local fix) always keep a local entry in the list and
-            # re-seed the missing file so it exists for hand-editing afterwards.
-            _logger.warning(
-                "[CONFIG] %s not found - recreating it with the default local instance 127.0.0.1:%d",
-                path, LLAMA_SERVER_PORT,
-            )
-            _write_default_local_file(path)
-            return [_default_local_instance()]
-        except (OSError, ValueError) as e:
-            _logger.warning(
-                "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default local instance 127.0.0.1:%d "
-                "(the corrupt file is left in place for inspection; fix it to configure more instances)",
-                path, e, LLAMA_SERVER_PORT,
-            )
-            return [_default_local_instance()]
+    path = LLAMA_SERVERS_FILE
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = _json.load(f)
+    except FileNotFoundError:
+        # (2026-09-09 default-local fix) always keep a local entry in the list and
+        # re-seed the missing file so it exists for hand-editing afterwards.
+        _logger.warning(
+            "[CONFIG] %s not found - recreating it with the default local instance 127.0.0.1:%d",
+            path, LLAMA_SERVER_PORT,
+        )
+        _write_default_local_file(path)
+        return [_default_local_instance()]
+    except (OSError, ValueError) as e:
+        _logger.warning(
+            "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default local instance 127.0.0.1:%d "
+            "(the corrupt file is left in place for inspection; fix it to configure more instances)",
+            path, e, LLAMA_SERVER_PORT,
+        )
+        return [_default_local_instance()]
 
     if not isinstance(raw, list):
         _logger.warning(
@@ -811,33 +763,27 @@ def get_strata_server_instances() -> list["StrataServerInstance"]:
     falls back to the default local endpoint, and a missing file is re-seeded with that
     entry. Returns a non-empty list of StrataServerInstance.
     """
-    local = _local_servers_entries()
+    path = STRATA_SERVERS_FILE
     env_key = (os.environ.get("STRATA_API_KEY") or "").strip()
     config_key = (STRATA_API_KEY or "").strip()
 
-    if local is not None:
-        # (2026-12 local_servers) unified local endpoint list takes over when non-empty.
-        path = LOCAL_SERVERS_FILE
-        raw = local
-    else:
-        path = STRATA_SERVERS_FILE
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = _json.load(f)
-        except FileNotFoundError:
-            _logger.warning(
-                "[CONFIG] %s not found - recreating it with the default local endpoint 127.0.0.1:%d",
-                path, STRATA_SERVER_PORT,
-            )
-            _write_default_strata_file(path)
-            return [_default_strata_instance()]
-        except (OSError, ValueError) as e:
-            _logger.warning(
-                "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default local endpoint 127.0.0.1:%d "
-                "(the corrupt file is left in place for inspection; fix it to configure more endpoints)",
-                path, e, STRATA_SERVER_PORT,
-            )
-            return [_default_strata_instance()]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = _json.load(f)
+    except FileNotFoundError:
+        _logger.warning(
+            "[CONFIG] %s not found - recreating it with the default local endpoint 127.0.0.1:%d",
+            path, STRATA_SERVER_PORT,
+        )
+        _write_default_strata_file(path)
+        return [_default_strata_instance()]
+    except (OSError, ValueError) as e:
+        _logger.warning(
+            "[CONFIG] %s unreadable/invalid JSON (%s) - keeping the default local endpoint 127.0.0.1:%d "
+            "(the corrupt file is left in place for inspection; fix it to configure more endpoints)",
+            path, e, STRATA_SERVER_PORT,
+        )
+        return [_default_strata_instance()]
 
     if not isinstance(raw, list):
         _logger.warning(
@@ -890,119 +836,6 @@ def get_strata_server_instances() -> list["StrataServerInstance"]:
         return [_default_strata_instance()]
 
     return instances
-
-
-# ---------------------------------------------------------------------------
-# Basalt endpoints - <providers>/<name>/provider.json (type = "basalt")
-# ---------------------------------------------------------------------------
-
-BASALT_PROVIDER_TYPE = "basalt"
-
-
-@_dataclass(frozen=True)
-class BasaltServerInstance(LlamaServerInstance):
-    """One local Basalt endpoint (basalt serve) the registry attaches to at boot.
-
-    Basalt owns its own process (the provider supervisor / Providers tab starts and keeps
-    it alive), so the registry only probes /health + /props and routes chat to it - it is
-    always attach-only.
-    """
-    api_key: Optional[str] = None
-    ctx_per_slot: Optional[int] = None
-
-    @property
-    def kind(self) -> str:
-        return "basalt"
-
-    @property
-    def is_spawnable(self) -> bool:
-        """False always: the provider supervisor owns the basalt process."""
-        return False
-
-
-def _providers_dir_path() -> str:
-    """Providers folder: config/provider_dir.json providers_dir, else <SERVER>/providers."""
-    cfg_dir = os.path.dirname(os.path.abspath(__file__))
-    raw = ""
-    try:
-        with open(os.path.join(cfg_dir, "provider_dir.json"), "r", encoding="utf-8") as f:
-            data = _json.load(f)
-        if isinstance(data, dict):
-            raw = str(data.get("providers_dir") or "").strip()
-    except (OSError, ValueError):
-        raw = ""
-    if raw:
-        return os.path.abspath(os.path.expanduser(raw))
-    return os.path.join(os.path.dirname(cfg_dir), "providers")
-
-
-def get_basalt_server_instances() -> list["BasaltServerInstance"]:
-    """Basalt endpoints from the provider configs (<providers>/<name>/provider.json).
-
-    Each provider config with "type": "basalt" and "enabled": true is one endpoint; its
-    server.host / server.port is the address the registry probes. A matching entry in
-    config/local_servers.json (same host:port) supplies optional tuning - concurrency,
-    ctx_per_slot, api_key, thinking. Returns [] when there is no basalt provider config.
-    """
-    providers = _providers_dir_path()
-    try:
-        names = sorted(os.listdir(providers), key=str.lower)
-    except OSError:
-        return []
-
-    tune_by_key: dict[tuple, dict] = {}
-    for entry in (_local_servers_entries() or []):
-        if not isinstance(entry, dict):
-            continue
-        try:
-            port = int(entry.get("port"))
-        except (TypeError, ValueError):
-            continue
-        host = str(entry.get("host") or "").strip().lower()
-        if host and 0 < port < 65536:
-            tune_by_key.setdefault(("127.0.0.1" if host == "localhost" else host, port), entry)
-
-    instances: list[BasaltServerInstance] = []
-    seen: set[tuple] = set()
-    for i, name in enumerate(names):
-        folder = os.path.join(providers, name)
-        if name.startswith(".") or not os.path.isdir(folder):
-            continue
-        try:
-            with open(os.path.join(folder, "provider.json"), "r", encoding="utf-8") as f:
-                cfg = _json.load(f)
-        except (OSError, ValueError):
-            continue
-        if not isinstance(cfg, dict):
-            continue
-        if str(cfg.get("type") or "").strip().lower() != BASALT_PROVIDER_TYPE:
-            continue
-        if cfg.get("enabled") is False:
-            continue
-        server = cfg.get("server") if isinstance(cfg.get("server"), dict) else {}
-        host = str(server.get("host") or "127.0.0.1").strip() or "127.0.0.1"
-        port_raw = server.get("port")
-        if isinstance(port_raw, bool) or not isinstance(port_raw, int) or not (0 < port_raw < 65536):
-            _logger.warning("[CONFIG] basalt provider '%s' has an invalid server.port (%r) - skipped",
-                            name, port_raw)
-            continue
-        key = ("127.0.0.1" if host.lower() == "localhost" else host.lower(), port_raw)
-        if key in seen:
-            continue
-        seen.add(key)
-        tune = tune_by_key.get(key) or {}
-        loopback = key[0] == "127.0.0.1"
-        concurrency = _parse_instance_concurrency(tune, loopback=loopback, index=i)
-        ctx_per_slot = _parse_instance_ctx_per_slot(tune, "local_servers.json", i)
-        api_key = (str(tune.get("api_key") or "").strip()
-                   or str(cfg.get("api_key") or "").strip() or None)
-        instances.append(BasaltServerInstance(
-            str(cfg.get("name") or name).strip() or name, host, port_raw, concurrency,
-            thinking=_parse_thinking(tune, f"provider '{name}'", i),
-            api_key=api_key, ctx_per_slot=ctx_per_slot))
-    return instances
-
-
 # ---------------------------------------------------------------------------
 # DeepSeek endpoints - config/deepseek_servers.json (2026-11 deepseek backend)
 # ---------------------------------------------------------------------------

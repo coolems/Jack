@@ -190,12 +190,11 @@ async def _spawn_and_verify(api_url: str, cmd: list, model_file: str,
     try:
         logger.info(f"Starting llama-server with model: {model_file}")
         logger.info(f"Command: {' '.join(cmd)}")
-        from app.platform_utils import no_window_kwargs
         process = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            **no_window_kwargs(),
+            creationflags=subprocess.CREATE_NO_WINDOW,
             cwd=os.path.dirname(cmd[0]),
         )
         # CRITICAL: drain stdout/stderr forever. Without this the OS pipe buffer
@@ -406,13 +405,11 @@ async def start_server(api_url: str, host: str = None, port: int = None,
             logger.error(f"[ATTACH] Port {port or LLAMA_SERVER_PORT} still occupied after kill - cannot relaunch")
             return False
 
-    # Find the llama.cpp server binary (llama-server.exe on Windows, llama-server on Linux)
-    from app.platform_utils import llama_binary_name
-    _llama_bin = llama_binary_name()
-    llama_server_exe = os.path.join(_get_llama_home(), _llama_bin)
+    # Find llama-server.exe (providers/llama/llama-server.exe)
+    llama_server_exe = os.path.join(_get_llama_home(), "llama-server.exe")
 
     if not os.path.exists(llama_server_exe):
-        logger.error(f"{_llama_bin} not found at {llama_server_exe}")
+        logger.error(f"llama-server.exe not found at {llama_server_exe}")
         return False
 
     # Find the mmproj (vision projector) file - search in model folder too

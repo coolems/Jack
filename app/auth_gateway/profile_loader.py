@@ -79,7 +79,7 @@ def load_api_keys_db(config_dir: str) -> List[Dict]:
 
 
 def load_blocked_libs_file(config_dir: str, filename: str) -> List[str]:
-    """Load a python_exec blocked-libs set file (e.g. 'blocked_libs_regular_user.json').
+    """Load a python_exec blocked-libs set file (e.g. 'blocked_libs_set01.json').
 
     Returns the list of module names to block for import / from-import statements.
     An EMPTY list is meaningful: it means NO restrictions at all (admin clean set).
@@ -108,36 +108,6 @@ def load_blocked_libs_file(config_dir: str, filename: str) -> List[str]:
     if not isinstance(modules, list) or not all(isinstance(m, str) for m in modules):
         return None
     return [m.strip() for m in modules if isinstance(m, str) and m.strip()]
-
-
-def load_allowed_tools_file(config_dir: str, filename: str) -> List[str]:
-    """Load an allowed-tools set file (e.g. 'allowed_tools_admin.json').
-
-    Returns the allowlist of tool names. An EMPTY list is meaningful: it means ALL tools
-    are allowed (admin clean set) - the caller expands it to the system tool list.
-
-    FAIL-CLOSED (never fail-open): a missing/unreadable/invalid file returns None so the
-    caller can deny access instead of silently allowing every tool.
-    """
-    if not filename:
-        return None
-    path = os.path.join(config_dir, filename)
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return None
-
-    if isinstance(data, dict):
-        tools = data.get("tools", [])
-    elif isinstance(data, list):
-        tools = data  # also accept a bare JSON array of tool names
-    else:
-        return None
-
-    if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
-        return None
-    return [t.strip() for t in tools if isinstance(t, str) and t.strip()]
 
 
 def load_profiles_db(config_dir: str) -> Dict[str, Any]:

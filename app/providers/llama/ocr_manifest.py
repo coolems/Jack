@@ -62,15 +62,11 @@ def build_ocr_manifest() -> list:
     root = llama_server_root()
     entries = []
 
-    # 1. llama-server binary + every flat shared library next to it (Windows .dll, Linux .so*).
-    from app.platform_utils import llama_binary_name
-    _llama_bin = llama_binary_name()
-    exe = os.path.join(root, _llama_bin)
-    entries.append(_entry_for(_llama_bin, exe))
-    lib_patterns = ("*.dll",) if os.name == "nt" else ("*.so*",)
-    for pattern in lib_patterns:
-        for p in sorted(glob.glob(os.path.join(root, pattern))):
-            entries.append(_entry_for(os.path.basename(p), p))
+    # 1. llama-server.exe + every flat DLL it links (ggml*, llama-common, CUDA, openmp).
+    exe = os.path.join(root, "llama-server.exe")
+    entries.append(_entry_for("llama-server.exe", exe))
+    for p in sorted(glob.glob(os.path.join(root, "*.dll"))):
+        entries.append(_entry_for(os.path.basename(p), p))
 
     # 2. GLM-OCR vision model + projector.
     model_dir = os.path.join(root, "models", OCR_MODEL_SUBDIR)

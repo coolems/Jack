@@ -105,17 +105,16 @@ async def init_provider_and_app(provider_name: str, api_url: str):
         logger.warning("Provider startup had issues - may still work if already running.")
 
     # Set OCR models from profiles.json ocr_model paths
-    if provider_name in ("llama", "coolems_server") and config.normalize_server_backend(
-            config.SERVER_BACKEND) in ("deepseek", "openai"):
+    if provider_name in ("llama", "coolems_server") and config.SERVER_BACKEND in ("strata", "deepseek", "openai"):
         # 2026-11: OCR needs a dedicated llama.cpp OCR instance (profiles.json 'ocr_model'
-        # dirs + ocr_server_manager). DeepSeek/OpenAI run no OCR instance, so an empty list
-        # means OCR requests get a clear refusal instead of a doomed launch. "local" and
-        # "dynamic" deliberately fall through to the local llama OCR path below (the local
-        # llama engine is still available for OCR alongside the fleet).
+        # dirs + ocr_server_manager). Strata serves one chat model and DeepSeek/OpenAI run no OCR
+        # instance, so an empty list means OCR requests get a clear refusal instead of a
+        # doomed launch. "dynamic" deliberately falls through to the local llama OCR path
+        # below (the local llama engine is still available for OCR alongside the fleet).
         ProviderManager.set_ocr_models([])
         logger.info(f"[SERVER] OCR models skipped: the {config.SERVER_BACKEND} backend runs no "
                     f"dedicated OCR instance (config.SERVER_BACKEND = \"{config.SERVER_BACKEND}\"); "
-                    f"switch to \"local\" for OCR")
+                    f"switch to \"llama\" for OCR")
     elif provider_name in ("llama", "coolems_server"):
         ocr_models = _resolve_ocr_models_from_profiles()
         if ocr_models:
@@ -210,13 +209,15 @@ def resolve_provider_and_url(cli_provider: str = None):
         api_url = os.environ.get("OPENAI_URL", config.OPENAI_BASE_URL)
         logger.info(f"Using OpenAI provider at {api_url}")
     elif provider_name == "coolems_server":
-        backend = config.normalize_server_backend(config.SERVER_BACKEND)
-        if backend == "local":
-            # 2026-12: all LOCAL endpoints (llama.cpp instances + Strata endpoints) are one
-            # local fleet; LLAMA_URL is the disk-scan/OCR primary, routing uses the registry.
+        backend = config.SERVER_BACKEND
+        if backend == "llama":
             api_url = os.environ.get("LLAMA_URL", config.LLAMA_URL)
-            logger.info(f"Using coolems_server provider with the LOCAL fleet (llama + strata); "
-                        f"local primary at {api_url}")
+            logger.info(f"Using coolems_server provider with local llama.cpp at {api_url}")
+        elif backend == "strata":
+            # 2026-11: the brain relays to Strata's own endpoint; it never spawns Strata.
+            api_url = os.environ.get("STRATA_URL", config.STRATA_URL)
+            logger.info(f"Using coolems_server provider with local Strata at {api_url} "
+                        f"(attach-only; key from config/strata_servers.json or config.STRATA_API_KEY)")
         elif backend == "deepseek":
             # 2026-11: the brain relays to DeepSeek's hosted API; attach-only, Bearer key.
             api_url = os.environ.get("DEEPSEEK_URL", config.DEEPSEEK_BASE_URL)
@@ -228,16 +229,16 @@ def resolve_provider_and_url(cli_provider: str = None):
             logger.info(f"Using coolems_server provider with OpenAI at {api_url} "
                         f"(attach-only; key from config/openai_servers.json or config.OPENAI_API_KEY)")
         elif backend == "dynamic":
-            # 2026-11: mixed fleet - local (llama + strata) + deepseek + openai together.
+            # 2026-11: mixed fleet - llama + strata + deepseek + openai endpoints enumerated together.
             # LLAMA_URL is only the disk-scan/OCR primary; routing uses the registry.
             api_url = os.environ.get("LLAMA_URL", config.LLAMA_URL)
-            logger.info(f"Using coolems_server provider with the DYNAMIC fleet (local "
-                        f"(llama + strata) + deepseek + openai); local primary at {api_url}")
+            logger.info(f"Using coolems_server provider with the DYNAMIC fleet (llama + strata "
+                        f"+ deepseek + openai); local primary at {api_url}")
         else:
-            # Default to the local fleet if SERVER_BACKEND is misconfigured
+            # Default to llama if SERVER_BACKEND is misconfigured
             api_url = os.environ.get("LLAMA_URL", config.LLAMA_URL)
             logger.warning(
-                f"Unknown SERVER_BACKEND '{backend}', defaulting to the local fleet at {api_url}"
+                f"Unknown SERVER_BACKEND '{backend}', defaulting to llama.cpp at {api_url}"
             )
     else:
         raise ValueError(
