@@ -7,7 +7,7 @@ functions that run on the caller's event loop (builtin tools are awaited by
 RemoteToolOrchestrator; local tools are wrapped as plain coroutines below).
 
   * get_all_tools() returns ASYNC callables (await them).
-  * cleanup() is a harmless no-op kept for API compatibility: code_client.py registers
+  * cleanup() is a harmless no-op kept for API compatibility: desktop.py registers
     WebInteract.cleanup via atexit BEFORE the builtin modules are installed, so the name
     must exist.
 """
@@ -169,7 +169,7 @@ class WebInteract:
     def cleanup():
         """No-op kept for API compatibility.
 
-        code_client.py registers this via atexit at import time -- before the SERVER
+        desktop.py registers this via atexit at import time -- before the SERVER
         delivers this module -- so the attribute must keep existing and stay
         side-effect free.
         """

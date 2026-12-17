@@ -39,8 +39,6 @@ ROLE_SPLIT_PAIRS = [
     ("app/__init__.py", "CLIENT/app/__init__.py"),
     ("app/logging_config.py", "CLIENT/app/logging_config.py"),
     ("app/providers/__init__.py", "CLIENT/app/providers/__init__.py"),
-    ("utils/clear_logs.py", "CLIENT/utils/clear_logs.py"),
-    ("utils/clear_pycache.py", "CLIENT/utils/clear_pycache.py"),
 ]
 
 

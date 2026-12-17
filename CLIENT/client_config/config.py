@@ -31,7 +31,7 @@ DEFAULT_ROLE_NO_KEY: str = "user"
 
 # --- Local CLIENT Web UI Port ---
 # HTTP port the CLIENT web UI binds to. entry/cli_parser.py uses this as its --port
-# default and code_client.py passes it through create_app() / uvicorn. The SERVER root
+# default and desktop.py passes it through create_app() / uvicorn. The SERVER root
 # keeps a mirror copy (config/config.py CLIENT_UI_PORT) because code.py launches this
 # process with the same port - change ONE, change the other.
 CLIENT_UI_PORT: int = 8000
@@ -793,7 +793,7 @@ AGENTIC_NOTICE_TTL_ITERATIONS: int = 2
 # FIX (2026-08-17): anchor the DB file to the CLIENT start point (<CLIENT>/) instead of
 # CWD-relative "chat_history.db" - a process started from another folder would otherwise
 # create stray chat_history.db files outside the CLIENT tree. (This module lives at <CLIENT>/client_config/,
-# so one level up is the CLIENT root where code_client.py sets its CWD.)
+# so one level up is the CLIENT root where desktop.py sets its CWD.)
 _DB_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DB_PATH: str = os.path.join(_DB_DIR, "chat_history.db")
 

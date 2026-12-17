@@ -48,6 +48,15 @@ class UpdateSessionTests(unittest.TestCase):
         self.assertEqual(s.files, ["app/a.py", "static/b.js", "tools/blob.bin"])
         self.assertGreater(frame["total_bytes"], 0)
 
+    def test_started_frame_carries_the_keep_spec(self):
+        s = update_session.UpdateSession()
+        frame = s.begin()
+        self.assertEqual(frame["keep"], version.keep_spec())
+        self.assertIn("client_updater", frame["keep"]["dirs"])
+        self.assertIn("webview_data", frame["keep"]["dirs"])
+        self.assertIn("settings.json", frame["keep"]["names"])
+        self.assertIn(".db", frame["keep"]["suffixes"])
+
     def test_stream_one_file_per_next_in_order(self):
         s = update_session.UpdateSession()
         s.begin()
@@ -88,13 +97,13 @@ class UpdateSessionTests(unittest.TestCase):
         self.assertEqual(s.next(0)["type"], "client_update_error")
 
     def test_launcher_is_streamed_first(self):
-        _write(self.root, "code_client.py", "# launcher\n")
+        _write(self.root, "desktop.py", "# launcher\n")
         self.final = version.refresh_client_version(str(self.root))
         s = update_session.UpdateSession()
         frame = s.begin()
         self.assertEqual(frame["total_files"], 4)
-        self.assertEqual(s.files[0], "code_client.py")
-        self.assertEqual(s.next(1)["path"], "code_client.py")
+        self.assertEqual(s.files[0], "desktop.py")
+        self.assertEqual(s.next(1)["path"], "desktop.py")
 
     def test_missing_file_reports_error_frame(self):
         s = update_session.UpdateSession()

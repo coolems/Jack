@@ -3,10 +3,12 @@
 Runs against a temporary CLIENT tree with a scripted fake server connection:
   - preserved config (settings.json, .api_client_keys.json) is read, never rewritten;
   - candidates: direct addresses first, relay only when its TLS is trusted (CA verify or pin);
-  - wipe removes exactly the paths listed in the old client_files.txt;
-  - the stream pulls file by file into staging, writes code_client.py in place first,
-    and on complete moves everything into place, writes the stamp + file list and
-    removes pending.json;
+  - wipe deletes every file the keep list from client_update_started does not keep
+    (dirs/names/suffixes); a SERVER that sends no keep list falls back to wiping the
+    paths listed in the legacy client_files.txt;
+  - the stream pulls file by file into staging, writes desktop.py in place first,
+    and on complete moves everything into place, writes the stamp and removes
+    pending.json;
   - a server error keeps pending.json (next launch re-runs the full pull);
   - unsafe paths from the SERVER are refused.
 """
@@ -31,22 +33,32 @@ def _write(root: Path, rel: str, data) -> None:
         p.write_text(data, encoding="utf-8")
 
 
+KEEP_SPEC = {
+    "dirs": ["venv", "__pycache__", ".temp", "logs", "certs", ".git", "node_modules",
+             "client_updater", "runtimes", "webview_data"],
+    "names": ["settings.json", ".api_client_keys.json", "addons.json", "mcp_servers.json",
+              "search_engines.json", "client_version.txt", "pending.json", "client_files.txt"],
+    "suffixes": [".db", ".pyc", ".log", ".tmp"],
+}
+
+
 class _FakeServerConn:
     """Scripted stand-in for the SERVER side of the update protocol."""
 
     def __init__(self, server_dir: Path, api_key: str = "SECRET", fail_at_seq: int = 0,
-                 unsafe_path: str = ""):
+                 unsafe_path: str = "", keep=KEEP_SPEC):
         self.server_dir = server_dir
         self.api_key = api_key
         self.fail_at_seq = fail_at_seq
         self.unsafe_path = unsafe_path
+        self.keep = keep
         self.sent = []
         self.out = []
         self.closed = False
         files = sorted(p.relative_to(server_dir).as_posix()
                        for p in server_dir.rglob("*") if p.is_file())
         # the SERVER streams the launcher first (same order as UpdateSession.begin)
-        self.files = [f for f in files if f == "code_client.py"] + [f for f in files if f != "code_client.py"]
+        self.files = [f for f in files if f == "desktop.py"] + [f for f in files if f != "desktop.py"]
         self.sent_files = 0
 
     def _push(self, frame):
@@ -62,8 +74,11 @@ class _FakeServerConn:
             else:
                 self._push({"type": "auth_ok", "role": "admin"})
         elif t == "client_update_begin":
-            self._push({"type": "client_update_started", "final_hash": "H" * 64,
-                        "total_files": len(self.files), "total_bytes": 1})
+            frame = {"type": "client_update_started", "final_hash": "H" * 64,
+                     "total_files": len(self.files), "total_bytes": 1}
+            if self.keep is not None:
+                frame["keep"] = self.keep
+            self._push(frame)
         elif t == "client_update_next":
             seq = msg["seq"]
             if seq == len(self.files) + 1:
@@ -106,14 +121,15 @@ class UpdaterTreeCase(unittest.TestCase):
         _write(self.root, "client_version.txt", "OLD\n")
         _write(self.root, "app/old.py", "old")
         _write(self.root, "app/also_old.py", "old2")
-        _write(self.root, "client_files.txt", "app/old.py\napp/also_old.py\n")
+        _write(self.root, "app/stray_old.py", "never listed anywhere")
         # preserved local data
         _write(self.root, "chat_history.db", "db")
         _write(self.root, ".temp/mine.txt", "mine")
         _write(self.root, "client_updater/frozen.py", "frozen")
+        _write(self.root, "webview_data/EBWebView/Cookies", "cache")
 
         self.server = Path(self._td.name) / "SERVER"
-        _write(self.server, "code_client.py", "# new launcher\n")
+        _write(self.server, "desktop.py", "# new launcher\n")
         _write(self.server, "app/old.py", "new content\n")
         _write(self.server, "app/new.py", "brand new\n")
         _write(self.server, "tools/blob.bin", b"\x00\x01\xffbinary")
@@ -135,14 +151,14 @@ class UpdateFlowTests(UpdaterTreeCase):
         self.assertEqual(final, "H" * 64)
         self.assertEqual((self.root / "app/old.py").read_text(encoding="utf-8"), "new content\n")
         self.assertEqual((self.root / "app/new.py").read_text(encoding="utf-8"), "brand new\n")
-        self.assertEqual((self.root / "code_client.py").read_text(encoding="utf-8"), "# new launcher\n")
+        self.assertEqual((self.root / "desktop.py").read_text(encoding="utf-8"), "# new launcher\n")
         self.assertEqual((self.root / "tools/blob.bin").read_bytes(), b"\x00\x01\xffbinary")
-        # the old file that is no longer sent was wiped
+        # every old file the keep list does not protect was wiped (listed or not)
         self.assertFalse((self.root / "app/also_old.py").exists())
-        # stamp + list + pending
+        self.assertFalse((self.root / "app/stray_old.py").exists())
+        # stamp written, no wipe list on disk, pending removed
         self.assertEqual((self.root / "client_version.txt").read_text(encoding="utf-8").strip(), "H" * 64)
-        listed = (self.root / "client_files.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(listed, sorted(["code_client.py", "app/old.py", "app/new.py", "tools/blob.bin"]))
+        self.assertFalse((self.root / "client_files.txt").exists())
         self.assertFalse((self.root / "pending.json").exists())
         # staging is gone
         self.assertFalse((self.root / ".temp/update/staging").exists())
@@ -150,9 +166,29 @@ class UpdateFlowTests(UpdaterTreeCase):
         self.assertEqual((self.root / "chat_history.db").read_text(encoding="utf-8"), "db")
         self.assertEqual((self.root / ".temp/mine.txt").read_text(encoding="utf-8"), "mine")
         self.assertEqual((self.root / "client_updater/frozen.py").read_text(encoding="utf-8"), "frozen")
+        self.assertEqual((self.root / "webview_data/EBWebView/Cookies").read_text(encoding="utf-8"), "cache")
         self.assertEqual((self.root / "client_config/.api_client_keys.json").read_text(encoding="utf-8"),
                          json.dumps([{"email": "a@b.c", "key": "SECRET"}]))
         self.assertTrue(self.conn.closed)
+
+    def test_legacy_server_without_keep_spec_wipes_its_client_files_list(self):
+        _write(self.root, "client_files.txt", "app/also_old.py\n")
+        conn = _FakeServerConn(self.server, keep=None)
+        self._run(conn)
+        self.assertFalse((self.root / "app/also_old.py").exists())
+        self.assertTrue((self.root / "app/stray_old.py").exists())   # not listed -> kept
+        self.assertTrue((self.root / "webview_data/EBWebView/Cookies").exists())
+
+    def test_legacy_server_without_client_files_wipes_nothing(self):
+        self._run(_FakeServerConn(self.server, keep=None))
+        self.assertTrue((self.root / "app/also_old.py").exists())
+        self.assertTrue((self.root / "app/stray_old.py").exists())
+
+    def test_invalid_keep_spec_falls_back_to_the_legacy_wipe(self):
+        _write(self.root, "client_files.txt", "app/also_old.py\n")
+        self._run(_FakeServerConn(self.server, keep={"dirs": "not-a-list"}))
+        self.assertFalse((self.root / "app/also_old.py").exists())
+        self.assertTrue((self.root / "app/stray_old.py").exists())
 
     def test_wire_frames_in_order(self):
         self._run()
@@ -172,8 +208,9 @@ class UpdateFlowTests(UpdaterTreeCase):
         self.assertTrue((self.root / "pending.json").exists())
         self.updater.clear_staging(str(self.root))
         self.assertFalse((self.root / ".temp/update/staging").exists())
-        # wipe already happened: old listed code is gone (next launch re-pulls everything)
+        # wipe already happened: old code is gone (next launch re-pulls everything)
         self.assertFalse((self.root / "app/also_old.py").exists())
+        self.assertFalse((self.root / "app/stray_old.py").exists())
         # preserved data survives a failed update
         self.assertEqual((self.root / "chat_history.db").read_text(encoding="utf-8"), "db")
 
@@ -181,8 +218,8 @@ class UpdateFlowTests(UpdaterTreeCase):
         conn = _FakeServerConn(self.server, fail_at_seq=2)
         with self.assertRaises(self.updater.UpdateError):
             self._run(conn)
-        # code_client.py travels first and is written to its place as soon as it arrives
-        self.assertEqual((self.root / "code_client.py").read_text(encoding="utf-8"), "# new launcher\n")
+        # desktop.py travels first and is written to its place as soon as it arrives
+        self.assertEqual((self.root / "desktop.py").read_text(encoding="utf-8"), "# new launcher\n")
         self.assertTrue((self.root / "pending.json").exists())
 
     def test_failed_update_then_next_launch_completes_full_repull(self):
@@ -279,10 +316,10 @@ class UpdaterWiringTests(unittest.TestCase):
     def test_launcher_bat_uses_the_frozen_module(self):
         bat = (CLIENT / "ZZZ_CLIENT.bat").read_text(encoding="utf-8", errors="replace")
         self.assertIn("python -m client_updater %*", bat)
-        self.assertNotIn("python code_client.py %*", bat)
+        self.assertNotIn("code_client.py", bat)
 
-    def test_code_client_routes_pending_to_the_updater(self):
-        src = (CLIENT / "code_client.py").read_text(encoding="utf-8")
+    def test_desktop_routes_pending_to_the_updater(self):
+        src = (CLIENT / "desktop.py").read_text(encoding="utf-8")
         self.assertIn("pending.json", src)
         self.assertIn('"-m", "client_updater"', src)
 

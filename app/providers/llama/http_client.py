@@ -25,7 +25,7 @@ HTTP_POOL_KEEPALIVE_CONNECTIONS: int = 32
 # ---------------------------------------------------------------------------
 
 # One pooled httpx.AsyncClient PER RUNNING EVENT LOOP.
-# WHY (2026-09 threadless refactor): boot runs in code.py/code_client.py's asyncio.run(_boot())
+# WHY (2026-09 threadless refactor): boot runs in code.py/desktop.py's asyncio.run(_boot())
 # and the relay/uvicorn then run a SEPARATE loop afterwards - an httpx.AsyncClient is bound to
 # the loop it was created on, so a single global client would be dead (or crash) once the boot
 # loop closed. Keying by the running loop gives every loop its own pool; pools of loops that

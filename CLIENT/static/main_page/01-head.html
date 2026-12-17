@@ -8,7 +8,7 @@
          There is no HTTP server - window.fetch / WebSocket / window.open are routed over
          the pywebview bridge (shell/bridge.py). api-key.js (13-script-includes) wraps the
          fetch installed here, so this file has to run before it. -->
-    <script src="/static/ui/bridge-transport.js?v=20261215a"></script>
+    <script src="/static/ui/bridge-transport.js?v=20261217a"></script>
     <!-- Cache-bust contract: this ?v= must be bumped whenever ANY module imported by
          styles.css changes - the browser caches this URL, so a bumped @import inside
          styles.css is never fetched while this query string stays the same. -->

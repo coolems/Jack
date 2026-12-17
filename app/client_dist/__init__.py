@@ -6,12 +6,12 @@ stamp and presents it on connect; it never hashes anything itself.
 """
 
 from .version import (
-    FILES_FILENAME,
     VERSION_FILENAME,
     client_dir,
     compute_client_hash,
     current_files,
     current_hash,
+    keep_spec,
     managed_files,
     refresh_client_version,
     reset_for_tests,
@@ -21,10 +21,10 @@ from .version import (
 )
 
 __all__ = [
-    "FILES_FILENAME",
     "VERSION_FILENAME",
     "client_dir",
     "compute_client_hash",
+    "keep_spec",
     "current_files",
     "current_hash",
     "managed_files",

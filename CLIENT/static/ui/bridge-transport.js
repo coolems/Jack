@@ -23,6 +23,23 @@
   if (window.__coolemsBridgeInstalled) return;
   window.__coolemsBridgeInstalled = true;
 
+  // ------------------------------------------------------------------ plain-browser guard
+  // The bridge only exists inside the desktop shell (pywebview injects window.pywebview at
+  // NavigationCompleted; the page is served from memory on https://coolems.local). In a
+  // PLAIN BROWSER - the Raspberry Pi / Linux starter (client_pi.py) serves the same UI over
+  // real HTTP on localhost or a LAN IP - there is no pywebview object ever, so installing
+  // the shim would queue every fetch/WS call forever and the UI would hang on "connecting".
+  // Detection is SYNCHRONOUS and protocol-based (no timing race): the desktop shell always
+  // loads its page over https, while client_pi.py always serves http. On http we simply do
+  // not touch window.fetch / window.WebSocket - the browser's native transports talk to the
+  // uvicorn server directly, which is exactly what the Pi deployment needs.
+  var IS_DESKTOP_SHELL = location.protocol === 'https:' || location.hostname === 'coolems.local';
+  if (!IS_DESKTOP_SHELL && !window.pywebview) {
+    window.__coolemsBridgeSkipped = true;
+    console.log('[COOLEMS] Plain-browser mode: pywebview bridge skipped, using native fetch/WebSocket.');
+    return;
+  }
+
   var nativeFetch = window.fetch ? window.fetch.bind(window) : null;
   var NativeWebSocket = window.WebSocket;
   var nativeOpen = window.open ? window.open.bind(window) : null;

@@ -194,7 +194,7 @@ def line_ending_name(filename: str = "") -> str:
 #     never see each other's folder.
 #   * Fallback: when nothing is set for the current context (no active turn / legacy
 #     caller), get_working_root() returns the CLIENT start folder (COOLEMS_CLIENT_ROOT,
-#     published by code_client.py at startup) - never the repo root - and on the SERVER
+#     published by desktop.py at startup) - never the repo root - and on the SERVER
 #     (no such variable) the repo containing this tools/ directory. A valid, stable
 #     default instead of a crash.
 # This module never reads or writes .working_root.json anymore; that file no longer
@@ -203,7 +203,7 @@ def line_ending_name(filename: str = "") -> str:
 def _working_root_fallback() -> str:
     """Fallback used only when no per-turn root has been published for this context.
 
-    On the CLIENT the start folder is published as COOLEMS_CLIENT_ROOT by code_client.py
+    On the CLIENT the start folder is published as COOLEMS_CLIENT_ROOT by desktop.py
     at startup, so that (the folder the client was started from) is the default. On the
     SERVER (no such variable) the repo containing this tools/ directory is used.
     """

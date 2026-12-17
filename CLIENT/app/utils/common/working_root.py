@@ -28,7 +28,7 @@ logger = logging.getLogger("COOLEMS.Tools")
 # This module sits at CLIENT/app/utils/common/ -> three levels up reach <CLIENT>.
 _CLIENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
-# Fallback for workspaces without a stored value: the CLIENT folder itself. code_client.py
+# Fallback for workspaces without a stored value: the CLIENT folder itself. desktop.py
 # chdir()s here before any project import, so this is exactly the folder the client was
 # started from - never its parent (that default donated the whole repository to the tools).
 _DEFAULT_ROOT = _CLIENT_DIR

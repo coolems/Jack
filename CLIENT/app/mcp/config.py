@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import re
+import shutil
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 
@@ -359,9 +360,43 @@ def load_servers(path: str | None = None) -> tuple[List[McpServerConfig], List[s
     return out, problems
 
 
+#: A stdio command written for Windows: a drive-letter path ('C:\...') or a '.exe' name.
+_WINDOWS_CMD_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|.*\.exe$)", re.IGNORECASE)
+
+
+def _posix_skip_reason(cfg: "McpServerConfig") -> str:
+    """Why this stdio entry cannot start on POSIX, '' when nothing is obviously wrong."""
+    cmd = cfg.command.strip()
+    if _WINDOWS_CMD_RE.match(cmd):
+        return f"command {cmd!r} is a Windows path"
+    if os.sep in cmd:  # a path, not a bare command name
+        if os.path.exists(cmd) and os.access(cmd, os.X_OK):
+            return ""
+        return f"command {cmd!r} is not an executable file on this machine"
+    if shutil.which(cmd):
+        return ""
+    return f"command {cmd!r} is not installed on this machine"
+
+
 def load_servers_safe(path: str | None = None) -> List[McpServerConfig]:
-    """Enabled servers only. Callers that must never fail (startup, schema build)."""
+    """Enabled servers only. Callers that must never fail (startup, schema build).
+
+    On POSIX (Raspberry Pi / Linux starter) a stdio entry whose command is a Windows path
+    or is not installed is left out instead of being spawned: client_config/mcp_servers.json
+    travels with the copied CLIENT folder, so a PC-written entry would otherwise fail at
+    every start. The skip is reported once; the entry stays in the config file untouched.
+    """
     servers, problems = load_servers(path)
     if problems:
         logger.warning("[MCP] %d config problem(s): %s", len(problems), "; ".join(problems[:5]))
-    return [s for s in servers if s.enabled]
+    enabled = [s for s in servers if s.enabled]
+    if os.name != "nt":
+        runnable = []
+        for s in enabled:
+            reason = _posix_skip_reason(s) if s.transport == "stdio" else ""
+            if reason:
+                logger.info("[MCP] %s skipped: %s", s.name, reason)
+            else:
+                runnable.append(s)
+        enabled = runnable
+    return enabled

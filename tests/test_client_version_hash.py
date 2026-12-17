@@ -2,7 +2,8 @@
 
 One hash, computed by the SERVER at startup from the files it owns in CLIENT/:
   - user/runtime data is never hashed (exclusions)
-  - the stamp travels in CLIENT/client_version.txt, the owned list in client_files.txt
+  - the stamp travels in CLIENT/client_version.txt; keep_spec() describes what the
+    frozen updater keeps while wiping the rest of the CLIENT folder
   - version_status() compares a presented stamp with the SERVER hash
   - the direct ws auth answers with client_update_required + client_hash, and a
     client_version_check request is handled on the direct and relay paths
@@ -37,7 +38,7 @@ class ManagedFilesTests(unittest.TestCase):
                 ".temp/update/staging/x.py", "logs/a.log", "certs/server.crt",
                 "venv/Lib/site.py", "tools/runtimes/x.py", "app/__pycache__/x.pyc",
                 ".pytest_cache/v", ".ruff_cache/x", "node_modules/a.js",
-                "client_updater/updater.py",
+                "client_updater/updater.py", "webview_data/EBWebView/Default/Cookies",
                 "client_version.txt", "client_files.txt", "pending.json",
             ):
                 _write(root, rel)
@@ -84,15 +85,15 @@ class RefreshAndStatusTests(unittest.TestCase):
     def tearDown(self):
         version.reset_for_tests()
 
-    def test_refresh_writes_stamp_and_file_list(self):
+    def test_refresh_writes_the_stamp_only(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             _write(root, "a.py", "one")
-            _write(root, "client_config/settings.json", "{}")   # user file: not listed
+            _write(root, "client_config/settings.json", "{}")   # user file: not owned
             final = version.refresh_client_version(td)
             self.assertEqual((root / "client_version.txt").read_text(encoding="utf-8").strip(), final)
-            self.assertEqual((root / "client_files.txt").read_text(encoding="utf-8").splitlines(), ["a.py"])
-            # The two written files are excluded -> a second refresh gives the same hash.
+            self.assertFalse((root / "client_files.txt").exists())
+            # The stamp is excluded -> a second refresh gives the same hash.
             self.assertEqual(version.refresh_client_version(td), final)
             self.assertEqual(version.current_hash(), final)
             self.assertEqual(version.current_files(), ["a.py"])
@@ -107,6 +108,20 @@ class RefreshAndStatusTests(unittest.TestCase):
                              {"client_update_required": True, "client_hash": final})
             self.assertTrue(version.version_status("")["client_update_required"])
             self.assertTrue(version.version_status(None)["client_update_required"])
+
+    def test_keep_spec_mirrors_the_exclusions(self):
+        spec = version.keep_spec()
+        self.assertEqual(sorted(spec), ["dirs", "names", "suffixes"])
+        for d in ("client_updater", "webview_data", ".temp", "venv", "certs", "logs"):
+            self.assertIn(d, spec["dirs"])
+        for n in ("settings.json", ".api_client_keys.json", "pending.json", "client_version.txt"):
+            self.assertIn(n, spec["names"])
+        for suf in (".db", ".db-wal", ".log", ".pyc", ".tmp"):
+            self.assertIn(suf, spec["suffixes"])
+        # a file is kept exactly when the SERVER would not own it
+        self.assertFalse(version._is_owned("settings.json"))
+        self.assertFalse(version._is_owned("chat_history.db"))
+        self.assertTrue(version._is_owned("app/x.py"))
 
     def test_no_server_hash_never_flags_clients(self):
         with mock.patch.object(version, "current_hash", return_value=""):
@@ -137,6 +152,7 @@ class RealClientFolderAndWiringTests(unittest.TestCase):
         for rel in files:
             self.assertFalse(rel.startswith("venv/"), rel)
             self.assertFalse(rel.startswith("client_updater/"), rel)
+            self.assertFalse(rel.startswith("webview_data/"), rel)
             self.assertNotIn("/__pycache__/", rel)
             self.assertFalse(rel.endswith((".db", ".pyc", ".log")), rel)
         for kept in ("client_config/settings.json", "client_config/.api_client_keys.json",

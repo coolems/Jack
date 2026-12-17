@@ -6,8 +6,10 @@ combines the per-file hashes into one final hash:
     final = sha256("\\n".join(f"{relpath}:{file_sha256}" for sorted relpaths))
 
 That final hash is written into CLIENT/client_version.txt (it travels with the CLIENT
-copy) and the sorted owned-file list into CLIENT/client_files.txt (the paths an update
-wipes, streams and rewrites). Both are kept in memory for the auth handshake.
+copy) and kept in memory (with the sorted owned-file list) for the auth handshake and
+the update stream. The update also carries keep_spec(): the small set of dir names,
+file names and suffixes the CLIENT must keep - the frozen updater wipes everything
+else in the CLIENT folder before pulling the new files.
 
 The CLIENT never hashes anything: it reads the stamp and presents it in the auth frame.
 The SERVER compares it here (version_status) and every answer carries:
@@ -32,7 +34,6 @@ import os
 logger = logging.getLogger("COOLEMS.ClientDist")
 
 VERSION_FILENAME = "client_version.txt"
-FILES_FILENAME = "client_files.txt"
 
 # Directory names that are never part of the SERVER-owned set (any depth).
 EXCLUDED_DIR_NAMES = frozenset({
@@ -48,6 +49,7 @@ EXCLUDED_DIR_NAMES = frozenset({
     "node_modules",
     "client_updater",   # the frozen updater: never hashed, never sent, never wiped
     "runtimes",         # tools/runtimes (shipped separately, per machine)
+    "webview_data",     # WebView2 runtime cache (per machine, recreated by the shell)
 })
 
 # User/runtime files that must survive an update (compared lowercase).
@@ -58,8 +60,8 @@ EXCLUDED_FILE_NAMES = frozenset({
     "mcp_servers.json",
     "search_engines.json",
     VERSION_FILENAME,
-    FILES_FILENAME,
     "pending.json",
+    "client_files.txt",  # legacy wipe list (older SERVERs): never hashed/sent again
 })
 
 EXCLUDED_SUFFIXES = (
@@ -133,8 +135,22 @@ def compute_client_hash(root: str) -> tuple[str, list[str]]:
     return final, files
 
 
+def keep_spec() -> dict:
+    """What the CLIENT keeps when the frozen updater wipes the rest of its folder.
+
+    Sent inside the client_update_started frame: {'dirs': [...], 'names': [...],
+    'suffixes': [...]}. Exactly the exclusions that define the SERVER-owned set, so
+    a CLIENT update keeps user config, databases, logs, caches and the updater.
+    """
+    return {
+        "dirs": sorted(EXCLUDED_DIR_NAMES),
+        "names": sorted(EXCLUDED_FILE_NAMES),
+        "suffixes": list(EXCLUDED_SUFFIXES),
+    }
+
+
 def refresh_client_version(root: str | None = None) -> str:
-    """Recompute the version, write the two stamp files, keep the result in memory.
+    """Recompute the version, write the stamp file, keep the result in memory.
 
     Called once at SERVER startup. Returns the final hash.
     """
@@ -143,10 +159,8 @@ def refresh_client_version(root: str | None = None) -> str:
     try:
         with open(os.path.join(root, VERSION_FILENAME), "w", encoding="utf-8", newline="\n") as f:
             f.write(final + "\n")
-        with open(os.path.join(root, FILES_FILENAME), "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(files) + ("\n" if files else ""))
     except OSError as e:
-        logger.error("[CLIENT-DIST] Could not write the version files into %s: %s", root, e)
+        logger.error("[CLIENT-DIST] Could not write the version file into %s: %s", root, e)
     _state["client_dir"] = root
     _state["hash"] = final
     _state["files"] = list(files)

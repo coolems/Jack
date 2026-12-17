@@ -182,7 +182,7 @@ def _resolve_mode(explicit: str | None = None) -> str:
     return DEFAULT_LOG_MODE
 
 
-def setup_logging(mode: str | None = None) -> logging.Logger:
+def setup_logging(mode: str | None = None, console: bool = False) -> logging.Logger:
     """Configure logging for COOLEMS CLIENT. Returns the main COOLEMS logger.
 
     Installs rotating file handlers (coolems.log filtered by the active mode, errors.log
@@ -190,6 +190,11 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     SensitiveLogFilter redaction on every handler, and pins the chatty third-party
     loggers so their internals never flood the files. Root runs at DEBUG so the UI
     buffer sees every record; the files stay filtered by the active mode.
+
+    console=True adds a colored terminal StreamHandler (same mode filter as the file
+    handler) - used by the headless POSIX path of desktop.py where there is no desktop
+    shell to show logs. Safe on Windows too (ColoredFormatter falls back to [LEVEL]
+    prefixes there); the Windows desktop shell keeps console=False so it stays quiet.
     """
     global _MODE
     log_mode = _resolve_mode(mode)
@@ -248,6 +253,16 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     root.handlers.clear()
     root.addHandler(coolems_handler)
     root.addHandler(errors_handler)
+
+    if console:
+        # Headless terminals (POSIX path of desktop.py): same mode filter as coolems.log, colored
+        # output via ColoredFormatter ([LEVEL] prefixes on Windows). Redacted like the rest.
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(ColoredFormatter(log_format))
+        console_handler.setLevel(logging.DEBUG)
+        console_handler.addFilter(mode_filter)
+        console_handler.addFilter(redact)
+        root.addHandler(console_handler)
 
     # The Settings > Client Logs tab: every record (the shell pushes it to the page).
     from app.ui_log_buffer import install_ui_log_buffer

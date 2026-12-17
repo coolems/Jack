@@ -99,7 +99,7 @@ def glob_files(pattern: str, path: str = "", include_ignored: bool = False,
             # cwd=dirpath (same convention as git_tools/git_clone.py: cwd=, never os.chdir,
             # which would mutate the process-wide CWD shared by every other coroutine).
             # rg anchors --glob patterns to the process CWD, and this process's CWD is not
-            # necessarily working_root (CLIENT/code_client.py chdirs into CLIENT/), so
+            # necessarily working_root (CLIENT/desktop.py chdirs into CLIENT/), so
             # without this a pattern scoped to the searched directory silently returned
             # nothing. Patterns are therefore read relative to the directory being searched.
             # Explicit utf-8 + errors="replace" (see grep.py): the locale default on

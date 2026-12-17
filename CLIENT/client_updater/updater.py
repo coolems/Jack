@@ -1,14 +1,14 @@
 """Frozen update flow: pull every SERVER-owned file, wipe the old ones, write the stamp.
 
-Reads only preserved files (settings.json, .api_client_keys.json, client_files.txt) and
-talks to the same /ws/client endpoint the client uses:
+Reads only preserved files (settings.json, .api_client_keys.json, and the legacy
+client_files.txt written by older SERVERs) and talks to the same /ws/client endpoint
+the client uses:
 
-    auth -> client_update_begin -> client_update_started {final_hash, total_files}
-         -> wipe every path listed in the local client_files.txt
+    auth -> client_update_begin -> client_update_started {final_hash, total_files, keep}
+         -> wipe every file in CLIENT that the keep list does not protect
          -> for seq 1..total: client_update_next -> client_update_file -> staging
          -> client_update_next {total+1} -> client_update_complete {final_hash}
-         -> move staged files into place, write client_version.txt + client_files.txt,
-            remove pending.json
+         -> move staged files into place, write client_version.txt, remove pending.json
 
 Direct addresses from settings.json are tried first (same LAN), then the relay when the
 user enabled it (settings.json 'use_relay') and its TLS is trusted. Any failure leaves
@@ -39,6 +39,7 @@ STAGING_PARTS = (".temp", "update", "staging")
 PROTECTED_DIRS = frozenset({
     "client_updater", ".temp", "certs", "logs", "venv", "__pycache__",
     ".pytest_cache", ".ruff_cache", ".mypy_cache", ".git", "node_modules", "runtimes",
+    "webview_data",
 })
 PRESERVED_NAMES = frozenset({
     "settings.json", ".api_client_keys.json", "addons.json", "mcp_servers.json",
@@ -287,6 +288,50 @@ def wipe_old_files(root: str, log=print) -> list:
     return deleted
 
 
+def parse_keep_spec(value):
+    """Validated keep spec from client_update_started, or None when absent (old SERVER).
+
+    {'dirs': [str], 'names': [str], 'suffixes': [str]} - any missing/invalid part
+    makes the whole spec unusable and the legacy wipe_old_files path is used instead.
+    """
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for key in ("dirs", "names", "suffixes"):
+        items = value.get(key)
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            return None
+        out[key] = tuple(i.lower() for i in items)
+    return out
+
+
+def wipe_not_kept(root: str, spec: dict, log=print) -> list:
+    """Delete every file in CLIENT that the keep spec (plus the hardcoded sets) keeps.
+
+    The keep spec travels in client_update_started, so the wipe rules follow the
+    SERVER version instead of a frozen list on disk.
+    """
+    dirs = PROTECTED_DIRS | set(spec["dirs"])
+    names = PRESERVED_NAMES | set(spec["names"])
+    suffixes = tuple(spec["suffixes"]) + EXCLUDED_SUFFIXES
+    deleted = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d.lower() not in dirs]
+        for name in filenames:
+            low = name.lower()
+            if low in names or low.endswith(suffixes):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            try:
+                os.remove(full)
+                deleted.append(rel)
+            except OSError as e:
+                log(f"[UPDATER] Could not remove {rel}: {e}")
+    log(f"[UPDATER] Removed {len(deleted)} old file(s).")
+    return deleted
+
+
 def _decode(frame: dict) -> bytes:
     encoding = frame.get("encoding")
     content = frame.get("content")
@@ -330,7 +375,11 @@ def run_update(root: str, connect=None, log=print, progress_every: int = 25) -> 
 
         shutil.rmtree(staging, ignore_errors=True)
         os.makedirs(staging, exist_ok=True)
-        wipe_old_files(root, log=log)
+        keep = parse_keep_spec(started.get("keep"))
+        if keep is None:
+            wipe_old_files(root, log=log)      # older SERVER: wipe its client_files.txt list
+        else:
+            wipe_not_kept(root, keep, log=log)
 
         received = []
         for seq in range(1, total + 1):
@@ -346,7 +395,7 @@ def run_update(root: str, connect=None, log=print, progress_every: int = 25) -> 
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with open(dest, "wb") as f:
                 f.write(data)
-            if rel == "code_client.py":
+            if rel == "desktop.py":
                 # Launcher first: a crash from here on leaves the pending check in place.
                 with open(_local(root, rel), "wb") as f:
                     f.write(data)
@@ -369,8 +418,6 @@ def run_update(root: str, connect=None, log=print, progress_every: int = 25) -> 
 
         with open(os.path.join(root, STAMP_FILE), "w", encoding="utf-8", newline="\n") as f:
             f.write(final_hash + "\n")
-        with open(os.path.join(root, FILES_FILE), "w", encoding="utf-8", newline="\n") as f:
-            f.write("\n".join(sorted(received)) + ("\n" if received else ""))
 
         try:
             os.remove(os.path.join(root, PENDING_FILE))

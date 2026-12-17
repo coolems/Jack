@@ -133,7 +133,7 @@ def grep(pattern: str, path: str = "", include: str = "", context_lines: int = 0
             # cwd=dirpath (same convention as git_tools/git_clone.py: cwd=, never os.chdir,
             # which would mutate the process-wide CWD shared by every other coroutine).
             # rg anchors --glob patterns to the process CWD, and this process's CWD is not
-            # necessarily working_root (CLIENT/code_client.py chdirs into CLIENT/), so
+            # necessarily working_root (CLIENT/desktop.py chdirs into CLIENT/), so
             # without this an include='*.py' or a heavy-dir negation would be matched
             # against the wrong base and silently return nothing.
             # encoding/errors are EXPLICIT, never left to the locale default: on Windows

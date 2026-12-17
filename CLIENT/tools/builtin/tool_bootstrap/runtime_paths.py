@@ -1,6 +1,6 @@
 """Runtime location resolution + venv helpers for self-unpacking tools.
 
-<CLIENT_DIR> is published by code_client.py as the COOLEMS_CLIENT_ROOT environment variable
+<CLIENT_DIR> is published by desktop.py as the COOLEMS_CLIENT_ROOT environment variable
 at startup; tool runtimes are INTERNAL to the client (<CLIENT_DIR>/tools/runtimes/<name>)
 and never live in the user's working folder. Without that variable (pure SERVER process /
 local dev) the legacy location <working_root>/tools/<runtime_name> is used instead - and a
@@ -26,7 +26,7 @@ def _get_working_root() -> str:
 def _client_tools_root() -> str | None:
     """Client-internal runtimes root, or None when not running inside the CLIENT process.
 
-    code_client.py publishes its own directory as COOLEMS_CLIENT_ROOT at startup; tool
+    desktop.py publishes its own directory as COOLEMS_CLIENT_ROOT at startup; tool
     runtimes are INTERNAL to the client and must never clutter the user's working folder.
     """
     client_root = os.environ.get("COOLEMS_CLIENT_ROOT", "").strip()

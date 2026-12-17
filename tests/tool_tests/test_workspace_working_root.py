@@ -257,7 +257,7 @@ def test_default_working_root_is_the_client_folder_not_its_parent(tmp_path, monk
 
 def test_tools_utils_fallback_uses_client_start_folder_not_repo_root(monkeypatch, tmp_path):
     """Without a published per-turn root the fallback is the CLIENT start folder, never
-    the repo root (parent of CLIENT/). COOLEMS_CLIENT_ROOT is what code_client.py sets."""
+    the repo root (parent of CLIENT/). COOLEMS_CLIENT_ROOT is what desktop.py sets."""
     utils = load_shared("utils", "path_guard")["utils"]
     client = tmp_path / "CLIENT"
     client.mkdir()

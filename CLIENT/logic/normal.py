@@ -260,5 +260,5 @@ def _resolve_provider(provider):
     raise RuntimeError(
         "No AI provider available for normal mode request. "
         "This should not happen - the CoolemsClientProvider must be initialized at startup. "
-        "Check that code_client.py completed initialization successfully."
+        "Check that desktop.py completed initialization successfully."
     )

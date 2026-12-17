@@ -6,7 +6,8 @@ CLIENT file list + final hash at 'begin' and then streams exactly one file per
 'next' request - in memory only, nothing is stored on disk (no manifest):
 
     C->S  client_update_begin            -> S->C client_update_started
-                                              {final_hash, total_files, total_bytes}
+                                              {final_hash, total_files, total_bytes,
+                                               keep: {dirs, names, suffixes}}
     C->S  client_update_next {seq}       -> S->C client_update_file
                                               {seq, total, path, encoding, content}
     C->S  client_update_next {seq: N+1}  -> S->C client_update_complete
@@ -65,8 +66,8 @@ class UpdateSession:
                 pass
         self.root = root
         # The launcher travels FIRST so a crash right after the wipe still leaves a
-        # code_client.py in place (the pending check routes the next start to the updater).
-        self.files = [f for f in files if f == "code_client.py"] + [f for f in files if f != "code_client.py"]
+        # desktop.py in place (the pending check routes the next start to the updater).
+        self.files = [f for f in files if f == "desktop.py"] + [f for f in files if f != "desktop.py"]
         self.final_hash = final
         self.total_bytes = total_bytes
         self.sent = 0
@@ -78,6 +79,8 @@ class UpdateSession:
             "final_hash": final,
             "total_files": len(files),
             "total_bytes": total_bytes,
+            # the small keep list: the CLIENT wipes everything else before pulling
+            "keep": version.keep_spec(),
         }
 
     def next(self, seq) -> dict:

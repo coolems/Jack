@@ -158,7 +158,7 @@ async def _run_relay_async(provider_obj, final_api_url):
 
 async def _run_relay_with_client_async(provider_obj, final_api_url):
     """Run just relay + launch CLIENT as subprocess for local UI."""
-    from config import CLIENT_UI_PORT  # single source of truth (config/config.py); mirrors code_client.py --port default; unrelated to the WS relay port
+    from config import CLIENT_UI_PORT  # single source of truth (config/config.py); mirrors desktop.py --port default; unrelated to the WS relay port
 
     _log_relay_banner(" + Local CLIENT", final_api_url)
 
@@ -176,7 +176,7 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
         logger.warning("Relay not listening yet - launching the local CLIENT anyway "
                        "(it retries until the SERVER answers)")
 
-    client_script = os.path.join(_script_dir, "CLIENT", "code_client.py")
+    client_script = os.path.join(_script_dir, "CLIENT", "desktop.py")
     venv_python = os.path.join(_script_dir, "CLIENT", "venv", "Scripts", "python.exe")
 
     if not os.path.exists(venv_python):
@@ -212,7 +212,7 @@ async def _run_relay_with_client_async(provider_obj, final_api_url):
     except Exception as e:
         logger.error(f"Failed to launch CLIENT subprocess: {e}")
         logger.info("Relay server is still running. Start CLIENT manually with:")
-        logger.info("  cd CLIENT && python code_client.py")
+        logger.info("  cd CLIENT && python desktop.py")
 
     # Run relay task forever (until cancelled)
     try:
@@ -269,7 +269,7 @@ if __name__ == "__main__":
     if _created_configs:
         logger.info("Config bootstrap created missing file(s): " + ", ".join(_created_configs))
     # 0b. CLIENT version stamp: the SERVER hashes the CLIENT folder it owns at EVERY startup,
-    # writes client_version.txt + client_files.txt there and keeps the final hash in memory.
+    # writes client_version.txt there and keeps the final hash in memory.
     # Clients present their stamp on connect; the SERVER compares and answers update_required.
     from app.client_dist.version import refresh_client_version
     refresh_client_version()
@@ -322,7 +322,7 @@ if __name__ == "__main__":
     # 4. Initialize provider ONLY (no tool orchestrator, no agent — just relay).
     # (2026-09 threadless refactor): init_provider_and_app() is async now - the boot
     # sequence (LLM launch + health wait) runs in ONE top-level asyncio.run(_boot()) on a
-    # single event loop, mirroring what code_client.py does. This is the only asyncio.run
+    # single event loop, mirroring what desktop.py does. This is the only asyncio.run
     # for boot; the relay then starts its own loop afterwards and nothing from boot
     # outlives that loop (no lingering tasks/sockets).
     async def _boot():

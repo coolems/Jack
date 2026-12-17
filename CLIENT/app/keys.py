@@ -32,7 +32,7 @@ _runtime_key: str = ""
 # boot is still running in the BACKGROUND after the UI has already started (setup mode).
 # The auth middleware turns this into a 503 "still starting, retry" on keyed requests so a
 # request that arrives in the tiny window right AFTER set-key but BEFORE the deferred boot
-# finished never reaches routers with provider/agent still None. code_client.py sets it True
+# finished never reaches routers with provider/agent still None. desktop.py sets it True
 # before uvicorn starts and False (finally) when the deferred boot task completes.
 _boot_pending: bool = False
 
@@ -413,15 +413,15 @@ def get_show_provider_balance() -> bool:
 def _get_tool_orchestrator():
     """Return the process-wide RemoteToolOrchestrator singleton, or None.
 
-        code_client.py declares it as a module global (`tool_orchestrator = None`) and assigns
+        desktop.py declares it as a module global (`tool_orchestrator = None`) and assigns
         it under `if __name__ == "__main__":` only after the SERVER bootstrap succeeds,
         so by the time uvicorn serves any request that global exists on the __main__ module
-        - the CLIENT is always run as `python code_client.py`. We read it from
-        sys.modules['__main__'] instead of importing 'code_client' by name: that would
+        - the CLIENT entry point is always run as `python desktop.py`. We read it from
+        sys.modules['__main__'] instead of importing 'desktop' by name: that would
         re-execute the entry-point file as a SECOND module object with real side effects
         (setup_logging, init_db, double atexit registration). Read-only, no import.
 
-        Before boot completes (or in non-code_client hosts such as tests) this returns
+        Before boot completes (or in non-desktop hosts such as tests) this returns
         None - callers then fail CLOSED for exec gates, which is the documented posture.
     """
     try:

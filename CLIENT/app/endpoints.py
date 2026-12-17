@@ -169,6 +169,20 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
 
     # Static files
     app.mount("/static", StaticFiles(directory=os.path.join(_CLIENT_ROOT, "static"), check_dir=False), name="static")
+
+    # Plain-browser clients (desktop.py headless HTTP mode on Linux/Pi/LAN): send
+    # cache-control: no-cache for the page and its static files so an edited JS/CSS part is
+    # always revalidated. The desktop shell already does this in shell/webview2_host.py; on
+    # the HTTP path StaticFiles sends no cache header, so a browser kept an old copy under
+    # the same ?v= URL (stale bridge-transport.js) and never re-requested it.
+    @app.middleware("http")
+    async def _ui_no_cache(request: Request, call_next):
+        response = await call_next(request)
+        _p = request.url.path
+        if _p == "/" or _p.startswith("/static/"):
+            response.headers["cache-control"] = "no-cache"
+        return response
+
     
     # ===== Root =====
     # (2026-01-31 main-page split) index.html moved to static/main_page/, split into

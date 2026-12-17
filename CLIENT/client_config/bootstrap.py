@@ -16,7 +16,7 @@ CONTRACT
   * Existing files are NEVER touched (no overwrite, no migration). A missing file
     is created; a present-but-corrupt file is left alone and reported by its loader.
 
-Call :func:`ensure_client_config_files` once at startup (code_client.py does this
+Call :func:`ensure_client_config_files` once at startup (desktop.py does this
 before init_db). It also exists for tests: pass ``client_dir`` to operate on any
 directory instead of the real one.
 """

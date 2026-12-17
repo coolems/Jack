@@ -71,7 +71,7 @@ SERVER serves that client the OCR files over the same secure link - see below.)
   - `"openai"` (2026-11) → `config/openai_servers.json`, OpenAI's hosted API (`OPENAI_BASE_URL`). Attach-only like DeepSeek: no process, no model loading, every request carries a Bearer key. `GET /models` is the health probe AND the model list, so the picker shows exactly what the account serves (`gpt-4o`, `gpt-5`, `o3`, ...) and switching = picking another id. Per-model context/vision/effort come from a static per-family table (`app/providers/openai/models.py`) since OpenAI's `/models` reports ids only. Reasoning is sent as `reasoning_effort` (o-series top-level, gpt-5 under `text.format`); o-series models reject `temperature`/`top_p`, so the payload drops them there. The SSE response maps back to our frames exactly like DeepSeek (`delta.reasoning_content` → thinking frames, `usage` → token stats). OCR is unaffected — `transcribe_image` runs client-local.
   - `"dynamic"` (2026-11) → all four fleet files merged into ONE registry (`llama_servers.json` + `strata_servers.json` + `deepseek_servers.json` + `openai_servers.json`). The picker lists every model any configured endpoint serves in a single dropdown, and a model whose nodes are all down is shown **grayed/disabled** ("— no node") instead of disappearing — the last-known models are remembered in `config/.backend_models_cache.json` so they survive a restart. Chat routing stays per-backend; the local llama engine remains the disk-scan primary (and the source folder for client-local OCR files).
   `python code.py provider=strata` / `provider=deepseek` / `provider=openai` is shorthand for `SERVER_BACKEND="strata"` / `"deepseek"` / `"openai"` (the CLI arg wins over the config value).
-- **CLIENT** (`CLIENT/code_client.py`) — where all intelligence lives. Can be relocated on another machine and configured to connect to server. It hosts the web UI, the ChatBus background sessions, the agentic loop and every tool execution (files, browser via CDP/Playwright, Python exec, OCR, image generation). All LLM requests are routed through the SERVER; direct LLM access from the client is blocked by design. The one exception is **client-local OCR**: `transcribe_image` runs its own llama-server on the client's loopback (see [Client-local OCR](#client-local-ocr-transcribe_image)) — the SERVER only *serves the files*, it never runs the OCR inference.
+- **CLIENT** (`CLIENT/desktop.py`) — where all intelligence lives. Can be relocated on another machine and configured to connect to server. It hosts the web UI, the ChatBus background sessions, the agentic loop and every tool execution (files, browser via CDP/Playwright, Python exec, OCR, image generation). All LLM requests are routed through the SERVER; direct LLM access from the client is blocked by design. The one exception is **client-local OCR**: `transcribe_image` runs its own llama-server on the client's loopback (see [Client-local OCR](#client-local-ocr-transcribe_image)) — the SERVER only *serves the files*, it never runs the OCR inference.
 
 This split keeps secrets and heavy state on one side, makes the relay trivially auditable, lets any laptop on your LAN drive a machine that owns the GPUs, and scales horizontally by editing one JSON file.
 
@@ -141,7 +141,7 @@ The reference hardware for Jack is the **base line: 64 GB RAM with an NVIDIA GeF
 │   ├── server_queue/       #     per-model queues + WorkerPool (one worker per slot)
 │   └── auth_gateway/       #     key/profile validation and enforcement
 ├── CLIENT/
-│   ├── code_client.py      # CLIENT entry point (UI + agent + tools)
+│   ├── desktop.py          # CLIENT entry point (UI + agent + tools)
 │   ├── index.html          # Web UI
 │   ├── app/chat_bus/       # Per-chat background sessions (parallel generation)
 │   ├── providers/llama/    # ← CLIENT-local OCR runtime (gitignored; machine-local) - pushed by the
@@ -320,7 +320,7 @@ The CLIENT is where all intelligence lives: web UI, ChatBus background sessions,
 
 ```bat
 cd CLIENT
-ZZZ_CLIENT.bat                         # auto-creates CLIENT/venv, installs deps + Chromium, frees port 8000, starts code_client.py
+ZZZ_CLIENT.bat                         # auto-creates CLIENT/venv, installs deps + Chromium, starts desktop.py (native window)
 ```
 
 **Manual (any OS):**
@@ -330,7 +330,7 @@ cd CLIENT
 python -m venv venv && source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 playwright install chromium                            # for browser tools
-python code_client.py --port 8000                      # serves the HTML UI on https://127.0.0.1:8000/ when certs exist, else HTTP (loopback-only)
+python desktop.py --port 8000                          # POSIX headless: serves the HTML UI on http://127.0.0.1:8000/ (loopback-only)
 ```
 
 Then **open a browser** and go to **https://127.0.0.1:8000/** — this connects your browser to the CLIENT's HTML server on port 8000; from that page every request flows through the SERVER relay you started in step 4.
@@ -367,7 +367,7 @@ This is what makes the UI actually work with your CLIENT process and SERVER. Do 
 **The entire `CLIENT/` folder is self-contained — no installation step.** You can copy it to any other machine on your LAN and run it there as-is. The typical setup: SERVER + providers/llama on a **powerful GPU workstation**, CLIENT on **any laptop**. The laptop needs no GPU, no VRAM and no model files — every LLM request flows through the relay to the workstation's local model; the laptop only runs the UI, the agent loop and the tools.
 
 1. On the **workstation** (SERVER side): start headless with `ZZZ_SERVER.bat` and allow **TCP port 8080** in its firewall.
-2. On the **laptop**: copy the entire `CLIENT/` folder from the repo (USB stick, network share, or just clone the whole repo — either works). Before copying you may delete `venv/`, `logs/` and optionally `chat_history.db` — the launcher recreates a fresh local venv on first run and re-creates everything else it needs. Then run **`CLIENT\ZZZ_CLIENT.bat`**: it auto-creates `CLIENT/venv`, installs deps + Chromium, frees port 8000 and starts `code_client.py`.
+2. On the **laptop**: copy the entire `CLIENT/` folder from the repo (USB stick, network share, or just clone the whole repo — either works). Before copying you may delete `venv/`, `logs/` and optionally `chat_history.db` — the launcher recreates a fresh local venv on first run and re-creates everything else it needs. Then run **`CLIENT\ZZZ_CLIENT.bat`**: it auto-creates `CLIENT/venv`, installs deps + Chromium and starts `desktop.py`.
 3. **No address setup needed.** `ZZZ_initial_init.bat` already seeded `CLIENT/client_config/settings.json` with `localhost:8080` plus the workstation's LAN IP — on this PC the client connects to localhost, on any other LAN PC it fails over to that IP automatically (both PCs just need to be on the same network). If you ever change servers manually, edit `server_addresses` in `CLIENT/client_config/settings.json` (ordered failover list, index 0 tried first) or use **Settings → Server Address** in the UI — a changed address needs a CLIENT restart.
 4. Point the working root at a local folder: every workspace (chat) has its OWN working folder, stored per-workspace in `CLIENT/chat_history.db` (`conversations.working_root`) — set it via the **folder chip in the UI header** while that workspace is open. A workspace created from another one (sidebar → **Create workspace**) inherits the parent's folder, so a branch starts in the same tree; you can still re-point any workspace at any time. A workspace without its own folder yet falls back to the project root (all file tools are locked into the active workspace's folder).
 5. Set API key + e-mail as in step 6 → **Connect**. The laptop now drives Jack on the workstation: models listed are exactly what your profile allows, and all heavy lifting happens where the GPU is.
