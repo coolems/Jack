@@ -6,6 +6,7 @@ runs before any venv exists). Values that live in a config file are therefore pa
 out of it as text instead of imported.
 """
 
+import json
 import os
 import re
 
@@ -32,3 +33,21 @@ def _read_client_ui_port() -> int:
             "CLIENT_UI_PORT not found in CLIENT/client_config/config.py - cannot determine the UI port."
         )
     return int(m.group(1))
+
+
+def read_providers_dir() -> str:
+    """Providers directory: config/provider_dir.json providers_dir when set, else <ROOT>/providers.
+
+    Read straight from the JSON file (this package stays stdlib-only and must not import
+    the config package). An empty/absent value means the SERVER root's own providers/.
+    """
+    json_path = os.path.join(ROOT, "config", "provider_dir.json")
+    try:
+        with open(json_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    value = str(data.get("providers_dir", "") or "").strip() if isinstance(data, dict) else ""
+    if value:
+        return os.path.abspath(os.path.expanduser(value))
+    return os.path.join(ROOT, "providers")

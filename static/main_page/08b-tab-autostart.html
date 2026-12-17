@@ -1,0 +1,21 @@
+<section class="tab-pane" id="tab-autostart">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Auto start providers (local provider configs)</h2>
+      <div><button class="btn" id="as-refresh">Refresh</button></div>
+    </div>
+    <div class="hint">When the SERVER starts (and while it runs) every <b>local</b> provider config with
+      <b>auto start</b> is checked: a provider that is not running is started again, and if it closes
+      for any reason its output is logged and it is restarted with a progressive delay —
+      10s → 30s → 50s → … up to 10 min max. Only providers local to this machine (loopback host +
+      launcher) can be supervised; a remote/hosted entry logs an error and is left alone.</div>
+    <table class="table">
+      <thead>
+        <tr><th>Auto start</th><th>Provider</th><th>Local</th><th>State</th><th>PID</th>
+            <th>Restarts</th><th>Next restart</th><th>Last exit</th><th></th></tr>
+      </thead>
+      <tbody id="as-body"></tbody>
+    </table>
+  </div>
+  <pre id="as-output" class="log-file hidden"></pre>
+</section>

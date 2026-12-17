@@ -18,7 +18,7 @@ The SERVER compares it here (version_status) and every answer carries:
 Never hashed / never sent / never deleted (user + runtime data, by construction):
   - directories: venv, any 'runtimes' dir (tools/runtimes), __pycache__, .temp, logs,
     certs, caches (.pytest_cache/.ruff_cache/.mypy_cache), .git, node_modules,
-    client_updater (the frozen updater)
+    client_updater (the frozen updater), webview_data (the desktop shell's WebView2 profile)
   - files: user config (settings.json, .api_client_keys.json, addons.json,
     mcp_servers.json, search_engines.json), the stamp/list files themselves,
     pending.json, databases and logs (*.db, *.db-wal, *.db-shm, *.db-journal,
@@ -48,6 +48,8 @@ EXCLUDED_DIR_NAMES = frozenset({
     "node_modules",
     "client_updater",   # the frozen updater: never hashed, never sent, never wiped
     "runtimes",         # tools/runtimes (shipped separately, per machine)
+    "webview_data",     # WebView2 profile of the desktop shell (desktop.py storage_path):
+                        # runtime data, locked while the client runs - never hashed/sent/wiped
 })
 
 # User/runtime files that must survive an update (compared lowercase).
@@ -136,9 +138,17 @@ def compute_client_hash(root: str) -> tuple[str, list[str]]:
 def refresh_client_version(root: str | None = None) -> str:
     """Recompute the version, write the two stamp files, keep the result in memory.
 
-    Called once at SERVER startup. Returns the final hash.
+    Called once at SERVER startup. Returns the final hash. When the SERVER has no CLIENT
+    folder to distribute (the SERVER UI replaced the local CLIENT), the hash stays empty:
+    version_status() then never flags clients as outdated.
     """
     root = root or client_dir()
+    if not os.path.isdir(root):
+        logger.info("[CLIENT-DIST] no CLIENT folder at %s - client update checking disabled", root)
+        _state["client_dir"] = root
+        _state["hash"] = ""
+        _state["files"] = []
+        return ""
     final, files = compute_client_hash(root)
     try:
         with open(os.path.join(root, VERSION_FILENAME), "w", encoding="utf-8", newline="\n") as f:

@@ -193,6 +193,12 @@ CLIENT/providers/
 # cache, crashpad. Machine-local personal data -> never commit.
 CLIENT/webview_data/
 
+# Stray repo-root WebView2 profile (same reason as CLIENT/webview_data/ above): a dev
+# run of the desktop shell from the repo root made Edge create <repo>/webview_data/
+# instead of using the configured storage_path. It holds Cookies, Login Data, History
+# and Local Storage -> machine-local personal data, never commit.
+webview_data/
+
 # providers/basalt (2026-12): the second runtime, one folder per engine like llama.
 # bin/ is covered by providers/*/bin/ above and models/ by providers/*/models/*.
 # Everything else the release archive delivers (serve\ tools\ data\ docs\) is

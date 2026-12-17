@@ -148,86 +148,33 @@ def _kill_orphaned_process(key=None) -> None:
 
 
 def _pids_listening_on_port(port: int) -> list[int]:
-    """PIDs of the processes LISTENING on exactly *port* (netstat -ano, field-anchored).
-    (attach): netstat parse extracted from _kill_llama_server_by_port so start_server can
-    identify a foreign llama-server before deciding to reuse or kill it. Never raises.
+    """PIDs of the processes LISTENING on exactly *port* (platform-aware: netstat on
+    Windows, /proc/net/tcp socket inodes on Linux - see app/platform_utils.py).
+    Never raises.
     """
-    target = str(port)
-    pids: list[int] = []
-    try:
-        result = subprocess.run(
-            ["netstat", "-ano"],
-            capture_output=True, text=True, timeout=5
-        )
-        for line in result.stdout.splitlines():
-            parts = line.split()
-            # Length check FIRST - blank/short lines have no parts[0].
-            # TCP = IPv4 listener, TCP6 = IPv6 listener (netstat -ano on Windows).
-            if len(parts) < 5 or parts[0] not in ("TCP", "TCP6"):
-                continue
-            if parts[1].rpartition(":")[2] != target:
-                continue
-            if parts[3] != "LISTENING":
-                continue
-            try:
-                pid = int(parts[-1])
-            except ValueError:
-                continue
-            if pid > 0 and pid not in pids:
-                pids.append(pid)
-    except Exception as e:
-        logger.debug(f"[ATTACH] netstat lookup for port {port} failed: {e}")
-    return pids
+    from app.platform_utils import listening_pids_on_port
+    return listening_pids_on_port(port)
 
 
 def _find_pid_on_port(port: int) -> Optional[int]:
     """Return the PID of the process LISTENING on *port* (None when nobody is).
 
     Single source of truth: delegates to _pids_listening_on_port(). Callers
-    (server.py attach, node_launcher status/stop) treat the first owner as the
-    port owner; a second PID only appears when two sockets share the port."""
+    (server.py attach) treat the first owner as the port owner; a second PID only
+    appears when two sockets share the port."""
     pids = _pids_listening_on_port(port)
     return pids[0] if pids else None
 
 
 def _get_process_commandline(pid: int) -> Optional[str]:
-    """Return the full command line of a Windows process, or None if uninspectable.
+    """Full command line of *pid*, or None when uninspectable (platform-aware:
+    wmic/PowerShell on Windows, /proc/<pid>/cmdline on Linux - see app/platform_utils.py).
 
     Used to confirm a process on the port was launched with OUR expected flags before it is
-    trusted. Tries wmic first (fast), falls back to PowerShell Get-CimInstance, and returns
-    None when neither works (missing tools, access denied) - callers treat None as
-    'cannot verify' and take the safe path. Never raises.
+    trusted. Callers treat None as 'cannot verify' and take the safe path. Never raises.
     """
-    if not pid or pid <= 0:
-        return None
-
-    # Try wmic first (present on Windows 10/11; may be absent on minimal images)
-    try:
-        result = subprocess.run(
-            ["wmic", "process", "where", f"ProcessId={pid}", "get", "CommandLine", "/format:list"],
-            capture_output=True, text=True, timeout=5,
-        )
-        for line in (result.stdout or "").splitlines():
-            line = line.strip()
-            if line.startswith("CommandLine=") and len(line) > len("CommandLine="):
-                return line[len("CommandLine="):]
-    except Exception as e:
-        logger.debug(f"[ATTACH] wmic command-line lookup for PID {pid} failed: {e}")
-
-    # Fallback: PowerShell Get-CimInstance (always present on modern Windows)
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"],
-            capture_output=True, text=True, timeout=5,
-        )
-        out = (result.stdout or "").strip()
-        if out:
-            return out
-    except Exception as e:
-        logger.debug(f"[ATTACH] PowerShell command-line lookup for PID {pid} failed: {e}")
-
-    return None
+    from app.platform_utils import get_process_commandline
+    return get_process_commandline(pid)
 
 
 def _kill_llama_server_by_port(port: int) -> None:
@@ -235,21 +182,19 @@ def _kill_llama_server_by_port(port: int) -> None:
 
     (review): shares _pids_listening_on_port() with
     _find_pid_on_port() instead of re-parsing netstat with its own substring
-    filter. Same owner set as the attach/status lookups, so node_launcher's
-    "is it a llama-server?" guard now inspects exactly the PIDs this kill can
-    reach - a prefix-port listener (80800 when we want :8080) is never killed.
+    filter. Same owner set as the attach lookups, so the port owner is exactly
+    the PID this kill can reach - a prefix-port listener (80800 when we want :8080)
+    is never killed.
     """
+    from app.platform_utils import kill_pid
     for pid in _pids_listening_on_port(port):
         try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/F"],
-                capture_output=True, timeout=5
-            )
+            kill_pid(pid)
             logger.info(f"[RELOAD] Killed process {pid} on port {port}")
         except (OSError, subprocess.TimeoutExpired) as e:
-            # taskkill missing / denied / timed out - keep the old never-raises
+            # kill missing / denied / timed out - keep the old never-raises
             # behaviour so a failed kill cannot abort start_server()/reload.
-            logger.debug(f"Llama reload: taskkill failed for PID {pid} on port {port}: {e}")
+            logger.debug(f"Llama reload: kill failed for PID {pid} on port {port}: {e}")
 
 
 async def wait_for_port_free_async(port: int) -> bool:

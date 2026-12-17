@@ -1,0 +1,64 @@
+<section class="tab-pane" id="tab-providers">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Provider configs (every folder of the providers directory)</h2>
+      <div>
+        <button class="btn btn-primary" id="pc-add">+ Add provider config</button>
+        <button class="btn" id="pc-refresh">Refresh</button>
+      </div>
+    </div>
+    <table class="table">
+      <thead><tr><th>Name</th><th>Type</th><th>Host:Port</th><th>Model path / download</th><th>Config</th><th>Process</th><th></th></tr></thead>
+      <tbody id="pc-body"></tbody>
+    </table>
+    <pre id="pc-log" class="log-file hidden"></pre>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h2>Backend (SERVER_BACKEND)</h2></div>
+    <div class="row">
+      <select id="prov-backend"></select>
+      <button class="btn btn-primary" id="prov-apply">Apply</button>
+      <span class="muted" id="prov-backend-note"></span>
+    </div>
+    <div class="hint" id="prov-backend-hint"></div>
+  </div>
+  <div class="panel" id="prov-dir-panel">
+    <div class="panel-head"><h2>Providers directory</h2></div>
+    <div class="row">
+      <input type="text" id="prov-dir" style="flex:1" placeholder="(default) SERVER/providers">
+      <button class="btn btn-primary" id="prov-dir-save">Save</button>
+    </div>
+    <div class="hint" id="prov-dir-hint">Modify provider folder only if you moved provider folder to a new location.</div>
+  </div>
+  <details class="panel advanced" id="prov-advanced">
+    <summary class="advanced-head">
+      <span class="advanced-title">Advanced</span>
+      <span class="muted">Relay controls &amp; web relay (dial out)</span>
+    </summary>
+    <div class="advanced-body">
+      <div class="panel-head">
+        <h2>Relay</h2>
+        <div>
+          <button class="btn btn-primary" id="prov-start">Start relay</button>
+          <button class="btn" id="prov-stop">Stop relay</button>
+        </div>
+      </div>
+      <div id="prov-relay" class="kv"></div>
+      <div class="advanced-sep"></div>
+      <div class="panel-head">
+        <h2>Web relay (dial out)</h2>
+        <span class="muted" id="wr-mode"></span>
+      </div>
+      <div class="hint" id="wr-guide"></div>
+      <div class="row">
+        <input type="text" id="wr-address" style="flex:1" placeholder="relay.example.com:8443 — leave empty for DIRECT mode (this SERVER listens itself)">
+      </div>
+      <div class="row">
+        <label class="check"><input type="checkbox" id="wr-verify"> verify TLS certificate (Let's Encrypt relay)</label>
+        <input type="text" id="wr-pin" style="flex:1" class="mono" placeholder="or cert pin: sha256/... or path to relay .pem/.crt">
+        <button class="btn btn-primary" id="wr-save">Save web relay</button>
+      </div>
+      <div class="hint" id="wr-hint"></div>
+    </div>
+  </details>
+</section>

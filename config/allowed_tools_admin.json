@@ -1,0 +1,5 @@
+{
+  "name": "allowed_tools_admin",
+  "description": "ADMIN clean set: intentionally EMPTY. An empty 'tools' list allows EVERY tool for profiles that use this file.",
+  "tools": []
+}

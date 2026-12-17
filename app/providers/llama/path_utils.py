@@ -22,31 +22,22 @@ LLAMA_PROVIDER_DIRNAME = "llama"
 
 
 def _resolve_server_root() -> str:
-    """Resolve the SERVER repo root - the folder holding providers/llama AND code.py.
+    """The SERVER root folder (the SERVER copy holding app/, config/, providers/).
 
-    Walks up from this file until it finds both markers. code.py is the second marker on
-    purpose: this module lives in app/providers/llama/, so an app/ directory also contains
-    a providers/llama path and matching on the bundle alone would stop one level too early.
-    Works whether running from ROOT or CLIENT subfolder.
-    Falls back to 4x dirname as last resort.
+    Single source of truth is app/paths.py::SERVER_ROOT - no directory-walking heuristics
+    (those broke as soon as the providers folder lived outside the server root).
     """
-    my_dir = os.path.dirname(os.path.abspath(__file__))
-    current = my_dir
-    while True:
-        candidate = os.path.join(current, PROVIDERS_DIRNAME, LLAMA_PROVIDER_DIRNAME)
-        if os.path.isdir(candidate) and os.path.isfile(os.path.join(current, "code.py")):
-            return current  # Found it - this is the server root
-        parent = os.path.dirname(current)
-        if parent == current:  # Hit filesystem root
-            break
-        current = parent
-    # Fallback to original behavior (4x dirname from server.py)
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(my_dir))))
+    from app.paths import SERVER_ROOT
+    return SERVER_ROOT
 
 
 def _get_llama_home() -> str:
-    """Absolute path of providers/llama - llama.cpp runtime home (llama-server.exe + DLLs + models/)."""
-    return os.path.join(_resolve_server_root(), PROVIDERS_DIRNAME, LLAMA_PROVIDER_DIRNAME)
+    """Absolute path of the llama.cpp runtime home (<providers>/llama).
+
+    <providers> = config/provider_dir.json providers_dir or <SERVER_ROOT>/providers (app/paths.py).
+    """
+    from app.paths import get_provider_home
+    return get_provider_home(LLAMA_PROVIDER_DIRNAME)
 
 
 def _get_default_models_dir() -> str:

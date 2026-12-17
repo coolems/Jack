@@ -205,18 +205,43 @@ class AuthGateway:
             )
             return None
 
-        # allowed_tools is REQUIRED and explicit: a list of tool names ([] = no tools).
-        # The CLIENT only ever offers the tools listed here - there is no "all tools" wildcard.
-        allowed_tools = profile.get("allowed_tools")
-        if (not isinstance(allowed_tools, list)
-                or not all(isinstance(t, str) and t.strip() for t in allowed_tools)):
+        # allowed_tools: the profile carries an allowed-tools SET FILE name
+        # (config/allowed_tools_*.json). An EMPTY 'tools' list in the set means ALL tools
+        # are allowed (admin) - it is expanded here to the explicit system tool list the
+        # CLIENT needs. A bare list of names is still accepted (legacy profiles.json).
+        # An empty/unset field = no tools (chat-only, fail-closed); a missing or invalid
+        # set file denies authentication (never fail-open).
+        raw_tools = profile.get("allowed_tools")
+        if isinstance(raw_tools, str):
+            set_name = raw_tools.strip()
+            if not set_name:
+                allowed_tools = []
+            else:
+                tools = load_allowed_tools_file(self._config_dir, set_name)
+                if tools is None:
+                    logger.error(
+                        "[AUTH] Profile '%s' points at allowed-tools set %r which is missing "
+                        "or unreadable - DENYING authentication for role '%s'. Fix "
+                        "config/%s or pick another set in config/profiles.json.",
+                        role, set_name, role, set_name,
+                    )
+                    return None
+                allowed_tools = tools if tools else all_tool_names()
+                logger.info(
+                    "[AUTH] role=%s allowed_tools set=%s -> %d tool(s)%s",
+                    role, set_name, len(allowed_tools),
+                    " (EMPTY set = ALL tools)" if not tools else "",
+                )
+        elif (isinstance(raw_tools, list)
+                and all(isinstance(t, str) and t.strip() for t in raw_tools)):
+            allowed_tools = [t.strip() for t in raw_tools]
+        else:
             logger.error(
-                "[AUTH] Profile '%s' has no explicit 'allowed_tools' list (got %r) - "
-                "DENYING authentication for role '%s'. Add \"allowed_tools\": [...] to "
-                "config/profiles.json (use [] for no tools).", role, allowed_tools, role,
+                "[AUTH] Profile '%s' has an invalid 'allowed_tools' (got %r) - DENYING "
+                "authentication for role '%s'. Set it to an allowed-tools set file "
+                "(e.g. \"allowed_tools_admin.json\") in config/profiles.json.", role, raw_tools, role,
             )
             return None
-        allowed_tools = [t.strip() for t in allowed_tools]
 
         # Build user info with merged permissions
         user_info = {
@@ -228,7 +253,7 @@ class AuthGateway:
             "max_parallel_slots": slots,       # REQUIRED: parallel generations for this user
             "max_connections": profile.get("max_connections", 1),
             "max_rate_limit": profile.get("max_rate_limit", PROFILE_DEFAULT_RATE_LIMIT),
-            # python_exec blocked-libs SET FILE for this profile (e.g. "blocked_libs_set01.json").
+            # python_exec blocked-libs SET FILE for this profile (e.g. "blocked_libs_regular_user.json").
 # None = no per-profile set -> built-in default blocklist applies on the tool side.
 # The file CONTENT is loaded in direct_ws.tools_request_handler._handle_tools_request() and shipped to the CLIENT
             # so python_exec enforces exactly this profile's constraints where it executes.
@@ -263,6 +288,8 @@ class AuthGateway:
 # Import helper functions used by AuthGateway class
 from .profile_loader import (
     _resolve_config_dir,
+    load_allowed_tools_file,
     load_api_keys_db,
     load_profiles_db,
 )
+from app.client_dist.tool_list import all_tool_names

@@ -74,3 +74,14 @@ RG_MEMBER = "package/bin/rg.exe"          # the only file we take out of the tar
 RG_BINARY_SIZE = 5_429_760
 RG_BINARY_SHA256 = "f9dde63498b3193f098355dbec97af99dc4f6b8fa0df5ed04114a03012c042cb"
 RG_RUNTIME_NAME = "search_tool"           # name used by tools/tool_bootstrap/runtime_paths.py
+
+
+# ---- Linux (ubuntu x64) builds of the same pinned llama.cpp release ----------------
+# Verified 2026-12-17 against the GitHub release assets of b10441: the release ships
+# llama-b10441-bin-ubuntu-x64.tar.gz (CPU) and llama-b10441-bin-ubuntu-vulkan-x64.tar.gz
+# (Vulkan - GPU acceleration through the NVIDIA/AMD/Intel Vulkan drivers). There is NO
+# ubuntu CUDA asset in this release, so Linux GPU mode = Vulkan, else CPU.
+LLAMA_TAR_UBUNTU_CPU = f"{GH_RELEASE_BASE}/llama-b10441-bin-ubuntu-x64.tar.gz"
+LLAMA_TAR_UBUNTU_CPU_SIZE = 16_628_420
+LLAMA_TAR_UBUNTU_VULKAN = f"{GH_RELEASE_BASE}/llama-b10441-bin-ubuntu-vulkan-x64.tar.gz"
+LLAMA_TAR_UBUNTU_VULKAN_SIZE = 33_011_238

@@ -1,19 +1,20 @@
-"""Init package for ZZZ initial init (fresh-clone setup).
+"""First-run setup helpers for the SERVER (used by the Server UI Setup wizard).
 
-The entry point is utils/zzz_init.py (run by ZZZ_initial_init.bat), which re-exports
-main() from this package. Every module here is STDLIB-ONLY - the whole init must run on
-a bare Python >= 3.10 before any venv exists, so no third-party imports anywhere in here.
+The console ZZZ_initial_init flow is gone. app/server_ui/setup.py runs the callable steps
+in utils/init_setup/steps.py (GPU detect -> quant menu -> llama.cpp download -> model /
+mmproj / OCR downloads -> credentials + config wiring -> license) and reports progress to
+the Setup tab. Every module here is STDLIB-ONLY: no server config-package imports.
 
 Module map:
-    constants.py   verified URLs / sizes / quant table (HuggingFace + GitHub)
+    constants.py   verified URLs / sizes / quant table (HuggingFace + GitHub; Windows + Linux)
     errors.py      InitError
-    paths.py       repo ROOT + CLIENT_UI_PORT reader (no config-package import allowed)
-    ui.py          console output + interactive ask helpers + tiny file helpers
+    paths.py       SERVER ROOT + providers dir + CLIENT_UI_PORT reader (text parse, no imports)
+    ui.py          console helpers + tiny json write helper
     gpu.py         nvidia-smi detection + VRAM tier table
-    downloads.py   resumable HTTP download engine + flat zip extraction
-    certs.py       CLIENT UI TLS certificate generation
-    llama.py       llama.cpp binary install (pinned build)
-    models.py      model selection menu + model/mmproj/OCR downloads
-    wiring.py      config wiring (API keys, profiles, context window, client settings)
-    main.py        the step-by-step init flow
+    downloads.py   resumable HTTP download engine + flat zip / tar.gz extraction
+    llama.py       llama.cpp binary install (pinned build, per platform)
+    models.py      quant table lookup + model / mmproj / OCR downloads
+    wiring.py      config wiring (API keys, profiles, context window)
+    licensing.py   license_state.json writer (save_choice)
+    steps.py       callable step functions the Setup wizard calls
 """

@@ -60,3 +60,11 @@ starlette==1.6.0
 urllib3==2.6.3
 uvicorn[standard]==0.50.1
 websockets==12.0
+
+# --- SERVER UI deps (app UI = same stack as the CLIENT desktop shell) -----------------
+# jinja2 renders the split index page (static/main_page/index.html via Jinja2Templates).
+jinja2==3.1.6
+markupsafe==3.0.3
+# pywebview: the Windows desktop window (WebView2 via pythonnet). Linux has no WebView2 -
+# the SERVER UI is served over HTTP there, so the package is Windows-only.
+pywebview==6.2.1; sys_platform == "win32"

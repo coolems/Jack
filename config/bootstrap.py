@@ -87,6 +87,10 @@ def _seed_from_example(config_dir: str, filename: str, example_name: str) -> boo
             content = json.dumps(
                 [{"name": "deepseek", "base_url": _durl, "api_key": ""}], indent=2
             ) + "\n"
+        elif filename == "local_servers.json":
+            # 2026-12 local_servers: ONE list of local endpoints (llama/strata/basalt/...),
+            # description is a free-text info label. Empty = loaders stay on the per-engine files.
+            content = json.dumps([], indent=2) + "\n"
         elif filename == "openai_servers.json":
             # 2026-11 openai backend: attach-only hosted endpoints (no process, no model load).
             # The api_key placeholder stays empty; paste the real key in the gitignored file.
@@ -132,6 +136,8 @@ def ensure_server_config_files(config_dir: str | None = None) -> list[str]:
         ("profiles.json", "profiles.example.json"),
         # 2026-09-08 multi-chat: llama server instance list (SoT for which instances we create).
         ("llama_servers.json", "llama_servers.example.json"),
+        # 2026-12 local_servers: unified local endpoint list (llama/strata/basalt/...).
+        ("local_servers.json", "local_servers.example.json"),
         # 2026-11 strata backend: attach-only Strata endpoints (SERVER_BACKEND = "strata").
         ("strata_servers.json", "strata_servers.example.json"),
         # 2026-11 deepseek backend: attach-only hosted DeepSeek endpoints (SERVER_BACKEND = "deepseek").

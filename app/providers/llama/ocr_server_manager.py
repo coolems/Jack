@@ -213,10 +213,12 @@ def _popen_ocr(model_file: str, mmproj_file: str) -> Optional[subprocess.Popen]:
     llama-server.exe is missing."""
     from .path_utils import _get_llama_home
     from .process_mgmt import _start_pipe_drainers
+    from app.platform_utils import llama_binary_name, no_window_kwargs
 
-    llama_server_exe = os.path.join(_get_llama_home(), "llama-server.exe")
+    _llama_bin = llama_binary_name()
+    llama_server_exe = os.path.join(_get_llama_home(), _llama_bin)
     if not os.path.exists(llama_server_exe):
-        logger.error(f"[OCRSRV] llama-server.exe not found at {llama_server_exe}")
+        logger.error(f"[OCRSRV] {_llama_bin} not found at {llama_server_exe}")
         return None
 
     cmd = _build_ocr_cmd(llama_server_exe, model_file, mmproj_file)
@@ -224,7 +226,7 @@ def _popen_ocr(model_file: str, mmproj_file: str) -> Optional[subprocess.Popen]:
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        **no_window_kwargs(),
         cwd=os.path.dirname(llama_server_exe),
     )
     # CRITICAL (same as main server): drain pipes forever or b10441 deadlocks on write.

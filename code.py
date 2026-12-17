@@ -1,116 +1,116 @@
-"""
-COOLEMS SERVER - Just Relay Launcher (Server Root)
+"""COOLEMS SERVER - launcher (the SERVER copy with its own app UI).
 
-Pure relay server — NO intelligence, NO tools, NO logic, NO UI.
+Two run modes:
 
-Provider modes:
-  - coolems_server   → Headless WebSocket brain relay ONLY (port from config.COOLEMS_DIRECT_WS_PORT,
-                        overridable with --port / port=NNN). Accepts client connections, forwards to
-                        the local LLM backend, streams back.
-  - llama            → Same just relay + launches CLIENT as subprocess for local UI use.
-                        SERVER stays dumb. CLIENT handles all intelligence locally.
-  - strata           → Same relay + CLIENT, local backend = Strata's endpoint.
-                        Shorthand for config.SERVER_BACKEND = "strata".
-  - deepseek         → Same relay + CLIENT, backend = DeepSeek's hosted API.
-                        Shorthand for config.SERVER_BACKEND = "deepseek".
-  - openai           → Same relay + CLIENT, backend = OpenAI's hosted API.
-                        Shorthand for config.SERVER_BACKEND = "openai".
+  default        opens the SERVER app UI (WebView2 window on Windows; on Linux the same
+                 UI is served over HTTP by uvicorn on 127.0.0.1:8800 - use --ui-host /
+                 --ui-port to change, or tunnel with ssh -L 8800:127.0.0.1:8800 host).
+                 The relay starts automatically from the UI unless first-run setup is
+                 needed - then the Setup wizard opens instead.
+  --headless     relay only, no UI (also accepted: headless=1). Same behaviour the old
+                 code.py had: boot provider + start the relay and wait.
 
-Local LLM backend (config.SERVER_BACKEND; the relay never spawns Strata, DeepSeek or OpenAI — attach-only):
-  - llama     → llama-server, spawned/attached from config/llama_servers.json + llama_node.json
-  - strata    → Strata's own inference endpoint (config.STRATA_URL; keys in config/strata_servers.json)
-  - deepseek  → DeepSeek hosted API (config.DEEPSEEK_BASE_URL; key in config/deepseek_servers.json)
-  - openai    → OpenAI hosted API (config.OPENAI_BASE_URL; key in config/openai_servers.json)
+Other arguments:
+  --auto                                  install anything missing without asking (llama.cpp
+                                          binaries, best model for this machine, OCR model,
+                                          provider configs, admin API key + profiles, license),
+                                          set the chosen provider to auto_start (so the boot
+                                          brings the relay + provider model server up) and
+                                          then start normally; anything already present is
+                                          left untouched. The admin client (email
+                                          admin@localhost + its API key) is logged.
+  provider=local|deepseek|openai|dynamic  shorthand for SERVER_BACKEND=<name> (legacy
+                                          provider=llama|strata mean local)
+  provider=coolems_server                 explicit relay mode (same as default)
+  --port N / port=N                       override the WS relay port (COOLEMS_DIRECT_WS_PORT)
+  --ui-host HOST / ui-host=HOST           UI HTTP bind host (Linux, default 127.0.0.1)
+  --ui-port N / ui-port=N                 UI HTTP port (Linux, default 8800)
+  log=min|med|full                        log verbosity (same as env COOLEMS_LOG_MODE)
+  --help, -h                              show this help and exit
 
-Information flow:
-  CLIENT (remote or local) -> SERVER (WebSocket on COOLEMS_DIRECT_WS_PORT) → local LLM backend → back through chain
-
-SERVER does NOTHING except relay. All tool execution, agentic logic, and conversation
-management happens on the CLIENT side.
-
-Usage:
-  python code.py                              # Auto-detect from config (default: coolems_server)
-  python code.py provider=coolems_server      # Headless relay only (no UI)
-  python code.py provider=llama               # Relay + launches CLIENT subprocess for local UI
-  python code.py provider=strata              # Same, with Strata as the local backend (= SERVER_BACKEND="strata")
-  python code.py provider=deepseek            # Same, with DeepSeek's hosted API (= SERVER_BACKEND="deepseek")
-  python code.py provider=openai              # Same, with OpenAI's hosted API (= SERVER_BACKEND="openai")
-  python code.py --port 9000                  # Override the WebSocket relay port only (CLIENT UI stays on CLIENT_UI_PORT)
+First-run init is no longer a separate step: the Server UI Setup wizard runs the whole
+download + config wiring the first time the server starts (or `--auto` does it silently).
 """
 
-import atexit
 import asyncio
+import atexit
 import logging
 import os
-import subprocess
 import sys
 
-# Interpreter floor: this codebase needs Python 3.12+. Checked before any project
-# import so an older interpreter reports this instead of failing with a SyntaxError
-# deep inside the provider import chain.
+# Interpreter floor: this codebase needs Python 3.12+. Checked before any project import.
 if sys.version_info < (3, 12):
     sys.exit(
-        f"COOLEMS needs Python 3.12 or newer - this launcher is running "
+        f"COOLEMS SERVER needs Python 3.12 or newer - this launcher is running "
         f"{sys.version.split()[0]} ({sys.executable}).\n"
-        f"  Recreate the venv:  py -3.12 -m venv \"{os.path.dirname(os.path.abspath(__file__))}\\venv\"\n"
-        f"  then:  venv\\Scripts\\activate  and  pip install -r requirements.txt"
+        f"  Recreate the venv:  python -m venv \"{os.path.dirname(os.path.abspath(__file__))}/venv\"\n"
+        f"  then:  pip install -r requirements.txt"
     )
 
-from app.logging_config import setup_logging
-from app.initialization import init_provider_and_app, resolve_provider_and_url
+_SERVER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SERVER_DIR not in sys.path:
+    sys.path.insert(0, _SERVER_DIR)
+os.chdir(_SERVER_DIR)
 
+from app.logging_config import setup_logging  # noqa: E402
 
-# ===== Ensure SERVER root is on sys.path (required when running from ROOT venv) =====
-_script_dir = os.path.dirname(os.path.abspath(__file__))
-if _script_dir not in sys.path:
-    sys.path.insert(0, _script_dir)
-
-# == Logging Setup ==
 logger = logging.getLogger("COOLEMS")
-setup_logging()  # Mode from log=<min|med|full> CLI arg / env COOLEMS_LOG_MODE / config.LOG_MODE;
-# every COOLEMS.* message goes to logs/coolems.log + errors.log under that mode's filter.
-# Return value (the COOLEMS logger) intentionally unused here - code.py already holds
-# its own logger and every child logger reaches it via logging.getLogger().
+
+_VALID_PROVIDERS = ("local", "deepseek", "openai", "dynamic", "coolems_server")
 
 
-def _parse_args():
-    """Parse command line arguments.
-
-    Returns:
-        Tuple of (provider_arg: str | None, port_arg: int | None).
-    """
-    provider_arg = None
-    port_arg = None
-
-    args = sys.argv[1:]
+def _parse_args(argv=None) -> dict:
+    """Parse the CLI. Returns {provider, port, headless, auto, help, ui_host, ui_port}."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    out = {"provider": None, "port": None, "headless": False, "auto": False, "help": False,
+           "ui_host": None, "ui_port": None}
     i = 0
     while i < len(args):
         arg = args[i]
         if arg.startswith("provider="):
-            provider_arg = arg.split("=", 1)[1].strip().lower()
-            i += 1
+            out["provider"] = arg.split("=", 1)[1].strip().lower()
+        elif arg == "--headless" or arg == "headless=1" or arg == "headless=true":
+            out["headless"] = True
+        elif arg == "--auto" or arg == "auto=1" or arg == "auto=true":
+            out["auto"] = True
+        elif arg in ("--help", "-h", "/?"):
+            out["help"] = True
         elif arg == "--port" and i + 1 < len(args):
             try:
-                port_arg = int(args[i + 1])
-                i += 2
+                out["port"] = int(args[i + 1])
             except ValueError:
                 logger.warning("Invalid --port value, ignoring")
-                i += 2
+            i += 2
+            continue
         elif arg.startswith("port="):
             try:
-                port_arg = int(arg.split("=", 1)[1])
-                i += 1
+                out["port"] = int(arg.split("=", 1)[1])
             except ValueError:
                 logger.warning("Invalid port= value, ignoring")
-                i += 1
-        else:
-            i += 1
+        elif arg == "--ui-host" and i + 1 < len(args):
+            out["ui_host"] = args[i + 1].strip()
+            i += 2
+            continue
+        elif arg.startswith("ui-host="):
+            out["ui_host"] = arg.split("=", 1)[1].strip()
+        elif arg == "--ui-port" and i + 1 < len(args):
+            try:
+                out["ui_port"] = int(args[i + 1])
+            except ValueError:
+                logger.warning("Invalid --ui-port value, ignoring")
+            i += 2
+            continue
+        elif arg.startswith("ui-port="):
+            try:
+                out["ui_port"] = int(arg.split("=", 1)[1])
+            except ValueError:
+                logger.warning("Invalid ui-port= value, ignoring")
+        i += 1
+    return out
 
-    return provider_arg, port_arg
 
-
-def _apply_port_override(port):
-    """Apply a CLI --port override to the WebSocket server port (single source of truth)."""
+def _apply_port_override(port) -> None:
+    """Apply a CLI --port override to the WS relay port (single source of truth)."""
     if port is None:
         return
     import config as cfg
@@ -119,242 +119,126 @@ def _apply_port_override(port):
     logger.info("WebSocket port overridden via CLI: %s -> %s", original, cfg.COOLEMS_DIRECT_WS_PORT)
 
 
-def _log_relay_banner(mode_note, final_api_url):
-    """Log the startup banner for a relay run mode (headless or + local CLIENT).
+def _apply_provider_arg(provider_arg) -> None:
+    """provider=local|deepseek|openai|dynamic is shorthand for SERVER_BACKEND=<name>.
 
-    Reads host/port from the config MODULE via attribute access (not `from ... import`
-    value snapshots) so CLI --port overrides applied by _apply_port_override() are
-    always reflected — same live values the WS server binds in
-    server_provider._run_direct_ws_server().
-
-    Three lines total: what is starting, which backend it relays to, where it listens.
+    Legacy provider=llama|strata are accepted and normalized to local.
     """
-    import config as cfg
-    from app.logging_config import lifecycle
-
-    lifecycle(logger, "COOLEMS Just Relay Server%s starting (backend=%s at %s, listening on %s:%s)",
-              mode_note, getattr(cfg, "SERVER_BACKEND", "llama"), final_api_url,
-              cfg.COOLEMS_SERVER_HOST, cfg.COOLEMS_DIRECT_WS_PORT)
-
-
-async def _run_relay_async(provider_obj, final_api_url):
-    """Run the just relay server entirely on asyncio event loop - no threads."""
-    _log_relay_banner("", final_api_url)
-
-    # SERVER owns all license logic: check on start + once-per-day re-check, CLIENTs are
-    # fed the slim payload over WS frames.
-    from app import license_server
-    _license_task = license_server.start_license_task()
-
-    try:
-        await provider_obj.start_all_servers()
-    finally:
-        if _license_task is not None and not _license_task.done():
-            _license_task.cancel()
-        logger.info("Shutting down just relay server...")
-        await provider_obj.stop_all_servers()
-
-
-
-async def _run_relay_with_client_async(provider_obj, final_api_url):
-    """Run just relay + launch CLIENT as subprocess for local UI."""
-    from config import CLIENT_UI_PORT  # single source of truth (config/config.py); mirrors code_client.py --port default; unrelated to the WS relay port
-
-    _log_relay_banner(" + Local CLIENT", final_api_url)
-
-    # SERVER-side license check on start + once-per-day re-check.
-    from app import license_server
-    _license_task = license_server.start_license_task()
-
-    # Start relay task
-    relay_task = asyncio.create_task(provider_obj.start_all_servers(), name="relay-server")
-
-    # Wait for the REAL port-bind event instead of a guessed fixed delay: the local CLIENT
-    # can be launched the moment the relay listens (measured: the old sleep(2) was either
-    # wasted time or, on a slow box, not enough).
-    if not await provider_obj.wait_listening(timeout=20):
-        logger.warning("Relay not listening yet - launching the local CLIENT anyway "
-                       "(it retries until the SERVER answers)")
-
-    client_script = os.path.join(_script_dir, "CLIENT", "code_client.py")
-    venv_python = os.path.join(_script_dir, "CLIENT", "venv", "Scripts", "python.exe")
-
-    if not os.path.exists(venv_python):
-        # Fallback to system python if CLIENT venv doesn't exist
-        venv_python = sys.executable
-
-    logger.info("Launching local CLIENT: %s (Python: %s)", client_script, venv_python)
-
-    # (2026-11 review fix B5) explicit flag instead of `if 'client_proc' in locals()`:
-    # the old cleanup test depended on the name existing, so when Popen itself raised
-    # (bad interpreter path, permission error) the finally-block skipped cleanup and
-    # the guard was unreadable. client_proc is now always bound (None = never started).
-    client_proc = None
-    try:
-        client_proc = subprocess.Popen(
-            [venv_python, client_script, "--port", str(CLIENT_UI_PORT)],
-            cwd=os.path.join(_script_dir, "CLIENT"),
-            stdout=None,  # Show CLIENT output directly in console
-            stderr=None,
-        )
-
-        logger.info("Local CLIENT process started (PID: %s)", client_proc.pid)
-
-        # Verify CLIENT is still alive after a short grace (a crash on import shows up
-        # immediately; the old 3 s wait only delayed this line).
-        await asyncio.sleep(1)
-        if client_proc.poll() is not None:
-            logger.error(f"CLIENT crashed immediately with code {client_proc.returncode}")
-            logger.info("Relay server still running. Start CLIENT manually.")
-        else:
-            logger.info("Local CLIENT is alive - open http://127.0.0.1:%s/", CLIENT_UI_PORT)
-
-    except Exception as e:
-        logger.error(f"Failed to launch CLIENT subprocess: {e}")
-        logger.info("Relay server is still running. Start CLIENT manually with:")
-        logger.info("  cd CLIENT && python code_client.py")
-
-    # Run relay task forever (until cancelled)
-    try:
-        await relay_task
-    except asyncio.CancelledError:
-        logger.info("Relay task cancelled (shutdown)")
-    finally:
-        # Clean up CLIENT subprocess
-        if client_proc is not None and client_proc.poll() is None:
-            logger.info("Stopping local CLIENT process...")
-            # (2026-11 review fix B5) On Windows Popen.terminate() == TerminateProcess on
-            # THAT pid only: the CLIENT's own children (playwright browser, generate_image
-            # runtime subprocesses) survive SERVER shutdown and linger as orphans. Kill the
-            # whole process tree via psutil (pinned in requirements.txt); fall back to the
-            # plain terminate/kill if psutil is unavailable.
-            try:
-                import psutil
-                proc = psutil.Process(client_proc.pid)
-                children = proc.children(recursive=True)
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except psutil.TimeoutExpired:
-                    proc.kill()
-                for child in children:
-                    try:
-                        child.kill()
-                    except psutil.Error:
-                        pass  # already gone - best effort
-            except ModuleNotFoundError:
-                try:
-                    client_proc.terminate()
-                    client_proc.wait(timeout=5)
-                except Exception:
-                    client_proc.kill()
-            except Exception as e:
-                logger.warning(f"CLIENT process-tree cleanup failed (ignored): {e}")
-                try:
-                    client_proc.kill()
-                except Exception:
-                    pass
-
-        if _license_task is not None and not _license_task.done():
-            _license_task.cancel()
-
-        await provider_obj.stop_all_servers()
-
-
-if __name__ == "__main__":
-    # 0. Config bootstrap (2026-08-23): create missing config data files from
-    # their shipped example templates so a fresh checkout never fails at startup.
-    from config.bootstrap import ensure_server_config_files
-    _created_configs = ensure_server_config_files()
-    if _created_configs:
-        logger.info("Config bootstrap created missing file(s): " + ", ".join(_created_configs))
-    # 0b. CLIENT version stamp: the SERVER hashes the CLIENT folder it owns at EVERY startup,
-    # writes client_version.txt + client_files.txt there and keeps the final hash in memory.
-    # Clients present their stamp on connect; the SERVER compares and answers update_required.
-    from app.client_dist.version import refresh_client_version
-    refresh_client_version()
-    # 1. Parse arguments FIRST (before any provider-dependent initialization)
-    _parsed_provider_arg, port_arg = _parse_args()
-
-    # 2. Determine final provider name and URL
-    if _parsed_provider_arg:
-        resolved_provider_name = _parsed_provider_arg.lower().strip()
-    else:
-        import config as cfg
-        resolved_provider_name = cfg.PROVIDER.lower().strip()
-
-    # B3 (2026-09-02): validate the provider name up front. A typo like 'llam' used to
-    # fall into the relay+CLIENT launch path and only fail later in resolve_provider_and_url()
-    # after heavy startup work; reject it here with a clear message instead.
-    _VALID_SERVER_PROVIDERS = ("llama", "strata", "deepseek", "openai", "coolems_server")
-    if resolved_provider_name not in _VALID_SERVER_PROVIDERS:
-        logger.error(
-            f"Unknown provider '{resolved_provider_name}'. "
-            "Valid providers: 'llama', 'strata', 'deepseek', 'openai', 'coolems_server'."
-        )
+    if not provider_arg:
+        return
+    provider_arg = {"llama": "local", "strata": "local"}.get(provider_arg, provider_arg)
+    if provider_arg not in _VALID_PROVIDERS:
+        logger.error("Unknown provider '%s'. Valid: %s", provider_arg,
+                     ", ".join(_VALID_PROVIDERS))
         sys.exit(2)
+    if provider_arg in ("local", "deepseek", "openai", "dynamic"):
+        import config as cfg
+        if cfg.normalize_server_backend(getattr(cfg, "SERVER_BACKEND", "local")) != provider_arg:
+            cfg.set_server_backend(provider_arg)
+            logger.info("provider=%s overrides config.SERVER_BACKEND -> %s",
+                        provider_arg, provider_arg)
 
-    # Track original request to distinguish headless-only from relay+client
-    want_local_client = (resolved_provider_name != "coolems_server")
 
-    # Map llama/strata/deepseek/openai → coolems_server so we get the just relay wrapper
-    if resolved_provider_name in ("llama", "strata", "deepseek", "openai"):
-        # 2026-11: 'provider=strata' / 'provider=deepseek' / 'provider=openai' are shorthand
-        # for SERVER_BACKEND="strata" / "deepseek" / "openai" — the relay wrapper is identical, only the
-        # engine (and its URL) differs. The CLI is the more specific request, so it
-        # overrides config.SERVER_BACKEND; the usual way to pick the engine is still
-        # config.SERVER_BACKEND with provider=coolems_server.
-        import config as _cfg
-        if getattr(_cfg, "SERVER_BACKEND", "llama") != resolved_provider_name:
-            _cfg.set_server_backend(resolved_provider_name)
-            logger.info(f"provider={resolved_provider_name} overrides config.SERVER_BACKEND "
-                        f"-> {resolved_provider_name}")
-        final_provider_name = "coolems_server"  # Use CoolemsServerProvider which wraps the backend
-        logger.info(f"Using CoolemsServerProvider (just relay + local CLIENT for UI, backend={resolved_provider_name})")
-    else:
-        final_provider_name = resolved_provider_name
+def _register_exit_cleanup() -> None:
+    """atexit hooks: goodbye line + dedicated OCR llama-server cleanup."""
+    atexit.register(lambda: logger.info("COOLEMS SERVER says goodbye. Until next time!"))
 
-    final_provider_name, final_api_url = resolve_provider_and_url(cli_provider=final_provider_name)
-
-    # 3. Apply CLI port override to the single source of truth (config.COOLEMS_DIRECT_WS_PORT)
-    _apply_port_override(port_arg)
-
-    # 4. Initialize provider ONLY (no tool orchestrator, no agent — just relay).
-    # (2026-09 threadless refactor): init_provider_and_app() is async now - the boot
-    # sequence (LLM launch + health wait) runs in ONE top-level asyncio.run(_boot()) on a
-    # single event loop, mirroring what code_client.py does. This is the only asyncio.run
-    # for boot; the relay then starts its own loop afterwards and nothing from boot
-    # outlives that loop (no lingering tasks/sockets).
-    async def _boot():
-        return await init_provider_and_app(final_provider_name, final_api_url)
-
-    provider, _, _, MODEL_NAME = asyncio.run(_boot())
-
-    # ===== Cleanup on Exit =====
-    atexit.register(lambda: logger.info("COOLEMS Just Relay Server says goodbye. Until next time!"))
-
-    # Dedicated OCR llama-server cleanup (2026-08-27): never leave an orphaned GPU process on exit.
     def _ocr_exit_cleanup():
         try:
             from app.providers.llama import ocr_server_manager
             ocr_server_manager.shutdown_ocr_server()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - cleanup must never raise
             logger.warning(f"OCR server cleanup on exit failed (ignored): {e}")
 
     atexit.register(_ocr_exit_cleanup)
 
-    # ===== Run based on mode =====
-    if want_local_client:
-        # llama mode: relay + launch CLIENT subprocess for local UI
+
+async def run_headless_async() -> None:
+    """Headless mode: boot the provider and run the relay until cancelled."""
+    from app.logging_config import lifecycle
+    from app.initialization import init_provider_and_app, resolve_provider_and_url
+    import config as cfg
+
+    provider_name, api_url = resolve_provider_and_url(cli_provider="coolems_server")
+    lifecycle(logger, "COOLEMS SERVER headless starting (backend=%s at %s, listening on %s:%s)",
+              getattr(cfg, "SERVER_BACKEND", "llama"), api_url,
+              cfg.COOLEMS_SERVER_HOST, cfg.COOLEMS_DIRECT_WS_PORT)
+
+    # First-run warning: without a real API key no CLIENT can authenticate.
+    try:
+        from utils.init_setup import steps as st
+        if not st.has_real_api_key():
+            logger.warning("[SETUP] no API key configured yet - run the SERVER UI once "
+                           "(python code.py) to complete the first-run setup")
+    except Exception:  # noqa: BLE001 - never fail headless boot on the check
+        pass
+
+    provider, _, _, _ = await init_provider_and_app(provider_name, api_url)
+
+    from app import license_server
+    license_task = license_server.start_license_task()
+    from app.server_ui.provider_supervisor import get_supervisor
+    supervisor = get_supervisor()
+    supervisor.start()               # Auto start providers (local provider configs)
+    try:
+        await provider.start_all_servers()
+    finally:
+        supervisor.stop()
+        if license_task is not None and not license_task.done():
+            license_task.cancel()
+        logger.info("Shutting down just relay server...")
+        await provider.stop_all_servers()
+
+
+def main(argv=None) -> int:
+    args = _parse_args(argv)
+    if args["help"]:
+        print(__doc__)
+        return 0
+    setup_logging()
+
+    from config.bootstrap import ensure_server_config_files
+    created = ensure_server_config_files()
+    if created:
+        logger.info("Config bootstrap created missing file(s): " + ", ".join(created))
+
+    from app.client_dist.version import refresh_client_version
+    try:
+        refresh_client_version()
+    except Exception as e:  # noqa: BLE001 - no CLIENT folder distributed -> informational
+        logger.debug("client version refresh skipped: %s", e)
+
+    _apply_provider_arg(args["provider"])
+    _apply_port_override(args["port"])
+    _register_exit_cleanup()
+
+    if args["auto"]:
+        # --auto: install every missing piece (binaries, model, OCR, providers, API key,
+        # profiles, license) without asking, then start normally.
         try:
-            asyncio.run(_run_relay_with_client_async(provider, final_api_url))
+            from utils.init_setup.auto import run_auto_setup
+            res = run_auto_setup()
+            logger.info("[AUTO] provisioning done - fixed: %s | kept: %s",
+                        ", ".join(res["actions"]) or "nothing",
+                        ", ".join(res["kept"]) or "nothing")
+        except Exception as e:  # noqa: BLE001 - the server must still try to start
+            logger.error("[AUTO] provisioning failed: %s", e)
+
+    if args["headless"]:
+        try:
+            asyncio.run(run_headless_async())
         except KeyboardInterrupt:
             logger.info("Just relay server stopped by user (KeyboardInterrupt)")
-            sys.exit(130)
-    else:
-        # coolems_server mode: headless relay ONLY
-        try:
-            asyncio.run(_run_relay_async(provider, final_api_url))
-        except KeyboardInterrupt:
-            logger.info("Just relay server stopped by user (KeyboardInterrupt)")
-            sys.exit(130)
+            return 130
+        return 0
+
+    from desktop import start_ui
+    return start_ui(ui_host=args["ui_host"], ui_port=args["ui_port"])
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        logger.info("SERVER stopped by user (KeyboardInterrupt)")
+        sys.exit(130)

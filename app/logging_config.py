@@ -249,4 +249,8 @@ def setup_logging(mode: str | None = None) -> logging.Logger:
     console_handler.addFilter(mode_filter)
     logger.addHandler(console_handler)
 
+    # In-memory ring buffer for the SERVER UI Logs tab (app/ui_log_buffer.py).
+    from app.ui_log_buffer import install_ui_log_buffer
+    install_ui_log_buffer()
+
     return logger

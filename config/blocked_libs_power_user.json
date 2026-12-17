@@ -1,0 +1,22 @@
+{
+  "name": "blocked_libs_power_user",
+  "description": "Power-user set: filesystem and normal Python stay allowed; subprocess, network, native code loading, deserialization and dynamic imports are blocked. Empty 'modules' means NO restrictions at all (admin clean set).",
+  "modules": [
+    "subprocess",
+    "popen2",
+    "commands",
+    "pty",
+    "socket",
+    "http.client",
+    "urllib.request",
+    "httplib",
+    "ctypes",
+    "cffi",
+    "pickle",
+    "shelve",
+    "marshal",
+    "copyreg",
+    "importlib",
+    "runpy"
+  ]
+}

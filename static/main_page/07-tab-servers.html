@@ -1,0 +1,25 @@
+<section class="tab-pane" id="tab-servers">
+  <div class="subtabs" id="servers-subtabs">
+    <button class="subtab active" data-kind="local_servers">local_servers</button>
+    <button class="subtab" data-kind="deepseek">deepseek</button>
+    <button class="subtab" data-kind="openai">openai</button>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2 id="servers-title">local_servers</h2>
+      <div><button class="btn btn-primary" id="servers-add">+ Add server</button></div>
+    </div>
+    <div class="hint" id="servers-path"></div>
+    <table class="table">
+      <thead id="servers-head"></thead>
+      <tbody id="servers-body"></tbody>
+    </table>
+  </div>
+  <div class="panel">
+    <div class="panel-head"><h2>Fleet health</h2><button class="btn" id="fleet-refresh">Refresh</button></div>
+    <table class="table">
+      <thead><tr><th>Kind</th><th>URL</th><th>Model</th><th>Healthy</th><th>Slots</th><th>Ctx/slot</th><th>Busy</th><th>Error</th></tr></thead>
+      <tbody id="fleet-body"></tbody>
+    </table>
+  </div>
+</section>

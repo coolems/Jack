@@ -1,0 +1,41 @@
+{
+  "name": "basalt",
+  "type": "basalt",
+  "description": "basalt provider",
+  "enabled": true,
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8082
+  },
+  "model": {
+    "path": "C:\\Transfer\\GitHub\\Jack\\providers\\basalt\\models",
+    "download_url": "https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/main/Qwen4-35B-A3B-MXFP8.basalt",
+    "filename": "Qwen4-35B-A3B-MXFP8.basalt",
+    "ctx": 524288
+  },
+  "launch": {
+    "command": "",
+    "args": [],
+    "env": {},
+    "cwd": ""
+  },
+  "auto_start": true,
+  "basalt": {
+    "gpu": "0",
+    "kv": "int8",
+    "max-context": 524288,
+    "vision": "dynamic",
+    "fit-max-tokens": true,
+    "max-running": 1,
+    "temperature": 1,
+    "reasoning-effort": "low",
+    "presence-penalty": 1.5,
+    "penalty-last-n": 600,
+    "answer-room": 0,
+    "vram-reserve-mib": 4096,
+    "ram-reserve-mib": 4096,
+    "spec": 8,
+    "stall-seconds": 180,
+    "ple-io": "ram"
+  }
+}

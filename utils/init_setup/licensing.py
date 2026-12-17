@@ -232,3 +232,29 @@ def run_licensing_step() -> dict:
     print_composed_mail(company, email, users, request_text)
 
     return {"choice": "company", "company": company}
+
+
+def save_choice(choice: str, email: str = "", company: str = "",
+                users_requested: int = 0, request_text: str = "") -> dict:
+    """Non-interactive licensing step for the SERVER UI wizard.
+
+    choice: "private" | "company". Writes config/license_state.json (keeps last_check
+    written by the server on re-runs) and returns the summary dict.
+    """
+    state = load_state()
+    if choice == "company":
+        state.update({
+            "choice": "company",
+            "company": company.strip(),
+            "email": (email or "").strip().lower(),
+            "users_requested": int(users_requested or 0),
+            "request_text": (request_text or "")[:4000],
+        })
+    else:
+        state.update({"choice": "private", "company": "",
+                      "email": (email or "").strip().lower()})
+    if not state.get("created_at"):
+        state["created_at"] = _now_iso()
+    save_state(state)
+    return {"choice": state["choice"], "email": state.get("email", ""),
+            "company": state.get("company", ""), "saved": True}

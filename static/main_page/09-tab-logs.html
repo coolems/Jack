@@ -1,0 +1,43 @@
+<section class="tab-pane" id="tab-logs">
+  <div class="panel">
+    <div class="log-toolbar">
+      <select id="logs-level">
+        <option value="">ALL levels</option>
+        <option value="DEBUG">DEBUG+</option>
+        <option value="INFO">INFO+</option>
+        <option value="WARNING">WARN+</option>
+        <option value="ERROR">ERROR</option>
+      </select>
+      <input id="logs-search" placeholder="Filter text…">
+      <input id="logs-logger" placeholder="Logger (e.g. COOLEMS.Provider)">
+      <label class="check"><input type="checkbox" id="logs-follow" checked> Follow</label>
+      <button class="btn" id="logs-pause">Pause</button>
+      <button class="btn" id="logs-clear">Clear</button>
+      <button class="btn" id="logs-copy">Copy</button>
+    </div>
+    <div class="log-toolbar">
+      <span class="muted">Log mode:</span>
+      <select id="logs-mode">
+        <option value="min">min (errors only)</option>
+        <option value="med">med (lifecycle + warnings)</option>
+        <option value="full">full (everything)</option>
+      </select>
+      <button class="btn" id="logs-mode-apply">Set log mode</button>
+      <span class="muted" id="logs-count"></span>
+    </div>
+    <div id="logs-list" class="log-list"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Log files</h2>
+      <div class="row">
+        <select id="logs-file"></select>
+        <input id="logs-tail" type="number" value="300" min="10" max="5000" class="num"
+               title="How many of the latest lines to read from the selected log file (10–5000). Click Load to apply.">
+        <button class="btn" id="logs-file-load">Load</button>
+        <button class="btn" id="logs-file-empty">Empty log file</button>
+      </div>
+    </div>
+    <pre id="logs-file-view" class="log-file"></pre>
+  </div>
+</section>

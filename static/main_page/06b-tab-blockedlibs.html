@@ -1,0 +1,16 @@
+<section class="tab-pane" id="tab-blockedlibs">
+  <div class="panel">
+    <div class="panel-head">
+      <h2>python_exec blocked libs (config/blocked_libs_*.json)</h2>
+      <div><button class="btn btn-primary" id="bl-add">+ Add blocked-libs set</button></div>
+    </div>
+    <div class="hint" id="bl-path"></div>
+    <div class="hint">An empty <b>modules</b> list means NO python_exec restrictions (admin clean set). A profile's <b>python_exec_blocked_libs</b> field picks one of these set files.</div>
+    <table class="table">
+      <thead>
+        <tr><th>Set file</th><th>Description</th><th>Modules</th><th></th></tr>
+      </thead>
+      <tbody id="bl-body"></tbody>
+    </table>
+  </div>
+</section>

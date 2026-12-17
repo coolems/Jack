@@ -61,6 +61,11 @@ from .config import (
     get_strata_server_instances,
     strata_auth_headers,
 
+    # Basalt backend (local Basalt endpoints from <providers>/<name>/provider.json)
+    BASALT_PROVIDER_TYPE,
+    BasaltServerInstance,
+    get_basalt_server_instances,
+
     # DeepSeek backend (SERVER_BACKEND = "deepseek", 2026-11)
     DEEPSEEK_BASE_URL,
     DEEPSEEK_API_KEY,
@@ -115,6 +120,8 @@ from .config import (
 
     # Llama server instance list (hand-editable config/llama_servers.json, 2026-09-08)
     LLAMA_SERVERS_FILE,
+    # Unified local endpoint list (config/local_servers.json) - shared by llama + strata
+    LOCAL_SERVERS_FILE,
     LLAMA_MODEL_DIRS,
     LlamaServerInstance,
     get_llama_server_instances,
@@ -203,6 +210,7 @@ from .config import (
     # Derived helpers
     get_api_url,
     get_provider_name,
+    normalize_server_backend,
     set_server_backend,
 )
 
