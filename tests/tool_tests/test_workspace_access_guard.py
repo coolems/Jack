@@ -115,7 +115,7 @@ def test_own_workspace_returns_owner_and_stored_root(access, events):
 
 
 def test_unowned_legacy_rows_stay_reachable_but_are_reported(access, events):
-    # 'unknown' is the schema default and what the chat socket writes; NULL is a legacy row.
+    # 'unknown' is the schema default legacy rows kept; NULL is a legacy row as well.
     # Neither has an identity to compare, so both stay reachable - never silently.
     db = make_db([("unownaa", "unknown", "/tmp/a"), ("unownbb", None, "/tmp/b")])
     assert access.require_workspace_access(db.cursor(), "unownaa", OWN_IP)[1] == "/tmp/a"

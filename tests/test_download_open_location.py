@@ -26,7 +26,7 @@ CLIENT = ROOT / 'CLIENT'
 COLUMNS = (
     "id", "url", "filename", "dir", "status", "created_at", "updated_at", "attempt",
     "pid", "downloaded_bytes", "total_bytes", "speed_bps", "eta_s", "error",
-    "started_at", "finished_at",
+    "started_at", "finished_at", "owner_ip",
 )
 
 SCHEMA = """
@@ -34,7 +34,7 @@ CREATE TABLE download_jobs (
     id TEXT PRIMARY KEY, url TEXT, filename TEXT, dir TEXT, status TEXT,
     created_at REAL, updated_at REAL, attempt INTEGER, pid INTEGER,
     downloaded_bytes INTEGER DEFAULT 0, total_bytes INTEGER, speed_bps INTEGER DEFAULT 0,
-    eta_s REAL, error TEXT, started_at REAL, finished_at REAL
+    eta_s REAL, error TEXT, started_at REAL, finished_at REAL, owner_ip TEXT
 );
 CREATE TABLE download_worker (
     id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER,
@@ -42,9 +42,13 @@ CREATE TABLE download_worker (
 );
 """
 
+# The caller identity the endpoint guards read through app.helpers.get_client_ip.
+REQ = types.SimpleNamespace(headers={}, client=types.SimpleNamespace(host='127.0.0.1'))
+OWNER_IP = '127.0.0.1'
+
 
 def _load_router_module(db_path):
-    """Load the downloads router against *db_path*, with its two imports stubbed."""
+    """Load the downloads router against *db_path*, with its app.* imports stubbed."""
     app_pkg = types.ModuleType('app')
     app_pkg.__path__ = [str(CLIENT / 'app')]
     sys.modules['app'] = app_pkg
@@ -58,6 +62,14 @@ def _load_router_module(db_path):
     dbm.get_db_path = lambda: db_path
     sys.modules['app.db_manager'] = dbm
 
+    helpers = types.ModuleType('app.helpers')
+    helpers.get_client_ip = lambda request: request.client.host
+    sys.modules['app.helpers'] = helpers
+
+    events = types.ModuleType('app.security_events')
+    events.record = lambda kind, **fields: {'kind': kind, **fields}
+    sys.modules['app.security_events'] = events
+
     spec = importlib.util.spec_from_file_location(
         'app.routers.download_jobs', CLIENT / 'app' / 'routers' / 'download_jobs.py')
     module = importlib.util.module_from_spec(spec)
@@ -70,8 +82,8 @@ class OpenLocationTests(unittest.TestCase):
         # The stubbed 'app.*' modules are process-global; put the real ones back afterwards
         # so a later test in the same pytest run imports the genuine package.
         self._saved_modules = {name: sys.modules.get(name) for name in
-                               ('app', 'app.database', 'app.db_manager',
-                                'app.routers.download_jobs')}
+                               ('app', 'app.database', 'app.db_manager', 'app.helpers',
+                                'app.security_events', 'app.routers.download_jobs')}
         self.addCleanup(self._restore_modules)
 
         self._tmp = tempfile.TemporaryDirectory()
@@ -120,9 +132,9 @@ class OpenLocationTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         conn.execute(
             "INSERT INTO download_jobs (id, url, filename, dir, status, created_at,"
-            " updated_at, downloaded_bytes, total_bytes)"
-            " VALUES (?, 'https://example.com/model.gguf', ?, ?, ?, 1.0, 1.0, 8, 8)",
-            (job_id, filename, dest, status))
+            " updated_at, downloaded_bytes, total_bytes, owner_ip)"
+            " VALUES (?, 'https://example.com/model.gguf', ?, ?, ?, 1.0, 1.0, 8, 8, ?)",
+            (job_id, filename, dest, status, OWNER_IP))
         conn.commit()
         conn.close()
         return target
@@ -131,7 +143,7 @@ class OpenLocationTests(unittest.TestCase):
 
     def test_done_job_reveals_the_file_selected_in_explorer(self):
         target = self._job('done1')
-        result = asyncio.run(self.open_location('done1'))
+        result = asyncio.run(self.open_location(REQ, 'done1'))
         self.assertTrue(result['ok'])
         self.assertEqual(result['path'], target)
         self.assertEqual(len(self.popen_calls), 1)
@@ -141,7 +153,7 @@ class OpenLocationTests(unittest.TestCase):
 
     def test_part_file_is_selected_when_final_file_is_missing(self):
         target = self._job('run1', status='running', with_file=False, with_part=True)
-        result = asyncio.run(self.open_location('run1'))
+        result = asyncio.run(self.open_location(REQ, 'run1'))
         self.assertTrue(result['ok'])
         self.assertEqual(result['path'], target + '.part')
         self.assertEqual(self.popen_calls[0][1], '/select,' + target + '.part')
@@ -149,7 +161,7 @@ class OpenLocationTests(unittest.TestCase):
     def test_missing_file_with_existing_folder_opens_the_folder(self):
         target = self._job('gone1', with_file=False)
         folder = os.path.dirname(target)
-        result = asyncio.run(self.open_location('gone1'))
+        result = asyncio.run(self.open_location(REQ, 'gone1'))
         self.assertTrue(result['ok'])
         self.assertEqual(result['path'], folder)
         self.assertEqual(self.popen_calls[0][1], folder)
@@ -157,21 +169,21 @@ class OpenLocationTests(unittest.TestCase):
     def test_missing_file_and_folder_is_404(self):
         self._job('gone2', with_file=False, dir_exists=False)
         with self.assertRaises(Exception) as ctx:
-            asyncio.run(self.open_location('gone2'))
+            asyncio.run(self.open_location(REQ, 'gone2'))
         self.assertEqual(getattr(ctx.exception, 'status_code', None), 404)
         self.assertIn('no longer on disk', str(getattr(ctx.exception, 'detail', '')))
         self.assertEqual(self.popen_calls, [])
 
     def test_unknown_job_is_404(self):
         with self.assertRaises(Exception) as ctx:
-            asyncio.run(self.open_location('nope'))
+            asyncio.run(self.open_location(REQ, 'nope'))
         self.assertEqual(getattr(ctx.exception, 'status_code', None), 404)
 
     def test_subprocess_gate_blocks_spawning(self):
         self._job('done2')
         self.mod._subprocess_allowed = lambda: (False, 'subprocess forbidden by profile')
         with self.assertRaises(Exception) as ctx:
-            asyncio.run(self.open_location('done2'))
+            asyncio.run(self.open_location(REQ, 'done2'))
         self.assertEqual(getattr(ctx.exception, 'status_code', None), 403)
         self.assertIn('subprocess forbidden', str(getattr(ctx.exception, 'detail', '')))
         self.assertEqual(self.popen_calls, [])
@@ -191,13 +203,13 @@ class OpenLocationTests(unittest.TestCase):
 
     def test_state_exposes_path_and_has_file(self):
         target = self._job('state1')
-        data = asyncio.run(self.get_state())
+        data = asyncio.run(self.get_state(REQ))
         job = next(j for j in data['jobs'] if j['id'] == 'state1')
         self.assertEqual(job['path'], target)
         self.assertTrue(job['has_file'])
 
         os.remove(target)
-        data = asyncio.run(self.get_state())
+        data = asyncio.run(self.get_state(REQ))
         job = next(j for j in data['jobs'] if j['id'] == 'state1')
         self.assertEqual(job['path'], target, 'the tooltip path stays even without the file')
         self.assertFalse(job['has_file'], 'the button hides once nothing is on disk')

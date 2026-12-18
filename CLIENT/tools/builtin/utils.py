@@ -256,6 +256,33 @@ def get_published_working_root() -> Optional[str]:
     return _working_root_ctx.get()
 
 
+# ---------------------------------------------------------------------------
+# Workspace owner ip - per-turn ContextVar (2026-12-18)
+#
+# The workspace's owner client IP (conversations.ip_address) is published for the
+# duration of a turn the same way the working root is. Rows a turn creates OUTSIDE any
+# request context (background download jobs) are stamped with it, so the downloads
+# router can tell whose job a row is. None = nothing was published for this context.
+# ---------------------------------------------------------------------------
+
+_owner_ip_ctx = contextvars.ContextVar("_current_owner_ip", default=None)
+
+
+def owner_ip_scope(owner_ip) -> contextvars.Token:
+    """Publish the workspace owner's client IP for the current task (nested-safe)."""
+    return _owner_ip_ctx.set(str(owner_ip) if owner_ip else None)
+
+
+def reset_owner_ip_scope(token) -> None:
+    """Restore the previous owner ip (paired with owner_ip_scope)."""
+    _owner_ip_ctx.reset(token)
+
+
+def get_current_owner_ip() -> Optional[str]:
+    """Owner client IP published for this turn, or None when none was published."""
+    return _owner_ip_ctx.get()
+
+
 def get_working_root() -> str:
     """Return the working root for the CURRENT context.
 

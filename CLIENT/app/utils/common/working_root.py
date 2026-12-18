@@ -61,7 +61,9 @@ def _write_conversation_working_root(conv_id: str, path: str | None) -> bool:
     """Write *path* onto the conversation row (None = clear). Returns True on success.
 
     Never raises - bookkeeping must not break the working-root change itself.
-    The row is created when missing so a fresh workspace can pin its folder immediately.
+    A missing row is REFUSED: workspaces are created by POST /api/conversations with their
+    owner stamped, and inventing an ownerless row here would leave a workspace no sidebar
+    lists yet every client could reach.
     """
     if not conv_id or not str(conv_id).strip():
         return False
@@ -73,13 +75,10 @@ def _write_conversation_working_root(conv_id: str, path: str | None) -> bool:
             cursor.execute("SELECT 1 FROM conversations WHERE id = ?", (str(conv_id),))
             if cursor.fetchone() is None:
                 logger.warning(
-                    "Conversation %s missing in DB - creating row so working_root can be persisted",
+                    "Conversation %s missing in DB - refusing to create an ownerless row for its working_root",
                     str(conv_id)[:8],
                 )
-                cursor.execute(
-                    "INSERT INTO conversations (id, title) VALUES (?, 'New Workspace')",
-                    (str(conv_id),),
-                )
+                return False
             cursor.execute(
                 "UPDATE conversations SET working_root = ? WHERE id = ?",
                 (path, str(conv_id)),
@@ -152,6 +151,34 @@ def get_conversation_working_root(conv_id: str | None) -> str | None:
     folder) yields None so callers can fall back to the client start folder. Never raises.
     """
     return _effective_stored_root(get_stored_working_root_value(conv_id), conv_id)
+
+
+def get_conversation_owner_ip(conv_id: str | None) -> str | None:
+    """Owner client IP recorded on the workspace row, or None when it cannot be read.
+
+    The owner is stamped at creation (POST /api/conversations). A turn publishes it for
+    its duration (tools.utils.owner_ip_scope) so rows created outside a request context -
+    background download jobs - belong to the client that owns the workspace. Never raises.
+    """
+    if not conv_id or not str(conv_id).strip():
+        return None
+    try:
+        from app.db_manager import get_db_connection, close_db_connection
+        conn = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT ip_address FROM conversations WHERE id = ?", (str(conv_id).strip(),)
+            )
+            row = cursor.fetchone()
+        finally:
+            close_db_connection(conn)
+    except Exception as e:
+        logger.debug(f"Could not read owner ip for conversation {conv_id}: {e}")
+        return None
+    if not row or row[0] is None:
+        return None
+    return str(row[0]).strip() or None
 
 
 def resolve_working_root_for_conv(conv_id: str | None) -> str:

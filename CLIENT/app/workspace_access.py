@@ -24,11 +24,11 @@ from app.workspace_tree import is_workspace_id
 
 logger = logging.getLogger("COOLEMS")
 
-# Rows with no recorded owner: the schema default and the WebSocket fallback in
-# app/websocket/db_ops._ensure_conversation_exists() both leave ip_address 'unknown'.
+# Rows with no recorded owner: legacy workspaces that the schema default left as 'unknown'
+# (created before the create route stamped an owner and the chat socket refused new rows).
 # Such a workspace has no identity to compare against. It stays REACHABLE - rejecting it
-# would hide workspaces the CLIENT itself created over the chat socket - but every such
-# access is recorded as 'workspace_unowned', never waved through silently.
+# would hide workspaces that already hold history - but every such access is recorded as
+# 'workspace_unowned', never waved through silently.
 NO_OWNER = "unknown"
 
 NOT_FOUND = "Conversation not found"

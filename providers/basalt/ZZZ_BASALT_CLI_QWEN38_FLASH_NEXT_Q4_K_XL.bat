@@ -7,7 +7,7 @@ rem  ZZZ_BASALT_CLI_QWEN38_FLASH_NEXT_Q4_K_XL.bat - Basalt serve for Qwen3.8-FN-
 rem  Usage:  <this file>          write config, start the server
 rem          <this file> check    write config, print the GPU plan, exit
 rem  Env:    BASALT_ROOT=<dir>   run another checkout   BASALT_API_KEY=<key>   Bearer key on /v1/*
-rem  Pack:   E:\AI\Models\Basalt_qwen3.8-flash-next-q4\Qwen3.8-FN-UD-Q4_K_XL.basalt (.basalt v2, 107.39 GiB)
+rem  Pack:   F:\MODELS\Basalt_qwen3.8-flash-next-q4\Qwen3.8-FN-UD-Q4_K_XL.basalt (.basalt v2, 107.39 GiB)
 rem  Docs:   docs\models\qwen38-flash-next.md, docs\configuration\index.md,
 rem          docs\configuration\sampling.md, docs\configuration\gpus.md
 rem  Port 8082 is shared with ZZZ_BASALT_CLI_QWEN4_MXFP8.bat: one at a time (the
@@ -18,8 +18,8 @@ if defined BASALT_ROOT ( set "ROOT=%BASALT_ROOT%" & if not "!ROOT:~-1!"=="\" set
 set "MODE=%~1"
 
 rem ---- pack ----------------------------------------------------------------
-set "PACKJSON=E:/AI/Models/Basalt_qwen3.8-flash-next-q4/Qwen3.8-FN-UD-Q4_K_XL.basalt"
-set "PACK=E:\AI\Models\Basalt_qwen3.8-flash-next-q4\Qwen3.8-FN-UD-Q4_K_XL.basalt"
+set "PACKJSON=F:/MODELS/Basalt_qwen3.8-flash-next-q4/Qwen3.8-FN-UD-Q4_K_XL.basalt"
+set "PACK=F:\MODELS\Basalt_qwen3.8-flash-next-q4\Qwen3.8-FN-UD-Q4_K_XL.basalt"
 set "PACK_BYTES=115307561176"
 set "PACK_GIB=107.39"
 

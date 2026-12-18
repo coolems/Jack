@@ -180,11 +180,13 @@ function updateConnectStatus(message, type) {
 
 /**
  * (2026-11-24) Internal credential validation - no button calls this directly anymore;
- * it is triggered by setApiKeyToBackend() and maybeAutoConnect(). Validates BOTH email
- * AND API key against the server. The fetch override automatically injects X-API-Key
- * and X-User-Email headers, so the middleware's is_key_email_match() check runs on the
- * server side. On success it reloads the page so every WebSocket/HTTP session picks up
- * the fresh credentials (sockets opened before the key existed stay stale otherwise).
+ * it is triggered by setApiKeyToBackend() and maybeAutoConnect(). The fetch override
+ * automatically injects X-API-Key and X-User-Email headers. The CLIENT middleware
+ * (app/auth.py) only checks that the key is known locally and that the e-mail header is
+ * present - it does NOT match the e-mail against the key (real credential validation
+ * happens on the SERVER over WebSocket). On success it reloads the page so every
+ * WebSocket/HTTP session picks up the fresh credentials (sockets opened before the key
+ * existed stay stale otherwise).
  */
 async function connectWithCredentials() {
     const key = getStoredApiKey();
@@ -207,9 +209,10 @@ async function connectWithCredentials() {
 
     try {
         // The fetch override injects X-API-Key and X-User-Email automatically.
-        // Server middleware validates:
+        // CLIENT middleware (app/auth.py) checks:
         //   1. is_api_key_valid(key) - key exists and is active
-        //   2. is_key_email_match(key, email) - key belongs to the email
+        //   2. X-User-Email is present (it is NOT matched against the key locally;
+        //      real credential validation happens on the SERVER over WebSocket)
         const response = await fetch('/api/status', {
             headers: { 'X-API-Key': key, 'X-User-Email': email },
         });
@@ -624,21 +627,17 @@ async function saveConnectionMode() {
     };
 })();
 
-// ===== INJECT API KEY INTO WEBSOCKET URL =====
-
-function getWebSocketUrlWithKey(path) {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const key = getStoredApiKey();
-    const email = getStoredEmail();
-    const separator = path.includes('?') ? '&' : '?';
-    let url = protocol + '//' + window.location.host + path;
-    if (key) {
-        url = url + separator + 'api_key=' + encodeURIComponent(key);
-        if (email) {
-            url = url + '&email=' + encodeURIComponent(email);
-        }
-    }
-    return url;
+// ===== WEBSOCKET AUTH FRAME =====
+// (2026-12-18) Credentials travel in the socket's FIRST MESSAGE, never in its URL:
+// a query string ends up in browser history, access logs and crash dumps. The server
+// (app.auth.authenticate_websocket) accepts the socket and reads exactly this frame
+// before anything else. chat-socket-pool.js sends it on ws.onopen.
+function buildWebSocketAuthFrame() {
+    return JSON.stringify({
+        type: 'auth',
+        api_key: getStoredApiKey(),
+        email: getStoredEmail(),
+    });
 }
 
 // ===== INIT ON DOM LOAD =====
@@ -661,13 +660,5 @@ document.addEventListener('DOMContentLoaded', function () {
     // Skipped in setup mode: /api/settings is locked until a key exists.
     if (typeof loadServerAddressFromApi === 'function' && getStoredApiKey()) {
         setTimeout(() => loadServerAddressFromApi(), 1000);
-    }
-
-    // Override getWebSocketUrl to inject API key (must be after app.js loads)
-    if (typeof window.getWebSocketUrl === 'function') {
-        const originalWS = window.getWebSocketUrl;
-        window.getWebSocketUrl = function (path) {
-            return getWebSocketUrlWithKey(path);
-        };
     }
 });

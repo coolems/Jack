@@ -180,8 +180,8 @@ async def _run_authenticated_loop(ws, server_provider, user_info, conn_id, authe
                 if not res.accepted:
                     logger.warning("[SERVER] Chat request rejected for conv=%s: %s",
                                    conv_id, res.reason)
-                    if res.retryable:
-                        # Server-side rejection: do not charge the rate limiter for it.
+                    if res.retryable or res.refund:
+                        # Server-side rejection / transport-gone: do not charge the rate limiter.
                         await rate_limiter.refund(
                             authenticated_api_key,
                             user_info.get("max_rate_limit", PROFILE_DEFAULT_RATE_LIMIT),

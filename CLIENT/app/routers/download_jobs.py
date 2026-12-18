@@ -29,10 +29,12 @@ import subprocess
 import sys
 import time
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
+from app import security_events
 from app.database import DOWNLOAD_JOB_COLUMNS
 from app.db_manager import get_db_connection, get_db_path
+from app.helpers import get_client_ip
 
 logger = logging.getLogger("COOLEMS")
 
@@ -70,6 +72,48 @@ def _update(conn: sqlite3.Connection, job_id: str, **fields) -> None:
     conn.execute(f"UPDATE download_jobs SET {assignments} WHERE id=?",
                  (*fields.values(), job_id))
     conn.commit()
+
+
+# --- ownership ------------------------------------------------------------------
+# download_jobs.owner_ip is the client that queued the job (stamped by enqueue_job from
+# the turn's workspace owner). Every endpoint that acts on a job BY ID checks it first.
+
+# Same sentinel as app.workspace_access.NO_OWNER: rows created before the column
+# existed carry no owner. They stay reachable, and every access is reported.
+NO_OWNER = "unknown"
+
+
+def _is_unowned(owner) -> bool:
+    return owner in (None, "", NO_OWNER)
+
+
+def _visible_for(row: dict, current_ip: str) -> bool:
+    """True when *row* is this caller's job or a legacy row with no recorded owner."""
+    return _is_unowned(row.get("owner_ip")) or row.get("owner_ip") == current_ip
+
+
+def _authorize_job(row: dict, current_ip: str, job_id: str, action: str) -> None:
+    """Refuse another client's job (404) and report every legacy-unowned access.
+
+    A foreign job answers 404 - the same reply as a missing id - so the response never
+    confirms that another client's job exists. A row with no owner recorded (created
+    before owner_ip existed) stays reachable, like the workspace guard's 'unknown'
+    workspaces, and is reported as 'download_unowned' every time it is touched.
+    """
+    owner = row.get("owner_ip")
+    if _is_unowned(owner):
+        security_events.record(
+            "download_unowned", surface="downloads", client_ip=current_ip,
+            job_id=job_id, action=action,
+            owner_ip=owner if owner is not None else "NULL",
+        )
+        return
+    if owner != current_ip:
+        security_events.record(
+            "download_foreign", surface="downloads", client_ip=current_ip,
+            owner_ip=owner, job_id=job_id, action=action,
+        )
+        raise HTTPException(status_code=404, detail="download job not found")
 
 
 def _file_paths(row: dict) -> tuple:
@@ -380,26 +424,28 @@ def create_download_jobs_router() -> APIRouter:
     router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 
     @router.get("/state")
-    async def get_state():
-        """Every download job straight from the database, newest first."""
+    async def get_state(request: Request):
+        """Every download job of THIS client straight from the database, newest first."""
+        current_ip = get_client_ip(request)
         conn = _conn()
         try:
             _repair_orphaned_rows(conn)
             live = _live_worker_pid(conn)
-            rows = [_public_row(r, live) for r in _all_rows(conn)]
+            rows = [_public_row(r, live) for r in _all_rows(conn) if _visible_for(r, current_ip)]
         finally:
             conn.close()
         active = sum(1 for r in rows if r.get("status") in ACTIVE_STATUSES)
         return {"jobs": rows, "active_count": active, "source": "database"}
 
     @router.post("/{job_id}/cancel")
-    async def cancel_job(job_id: str):
+    async def cancel_job(request: Request, job_id: str):
         """Stop a transfer. The worker notices the status between chunks and drops the .part."""
         conn = _conn()
         try:
             row = _get_row(conn, job_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="download job not found")
+            _authorize_job(row, get_client_ip(request), job_id, "cancel")
             if row.get("status") in FINISHED_STATUSES:
                 return {"ok": True, "already_finished": True}
             _update(conn, job_id, status="cancelled", speed_bps=0, eta_s=None,
@@ -418,13 +464,14 @@ def create_download_jobs_router() -> APIRouter:
             conn.close()
 
     @router.post("/{job_id}/pause")
-    async def pause_job(job_id: str):
+    async def pause_job(request: Request, job_id: str):
         """Park an active download between chunks; the .part file is kept for a resume."""
         conn = _conn()
         try:
             row = _get_row(conn, job_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="download job not found")
+            _authorize_job(row, get_client_ip(request), job_id, "pause")
             status = row.get("status")
             if status == "paused":
                 return {"ok": True, "already_paused": True}
@@ -436,13 +483,14 @@ def create_download_jobs_router() -> APIRouter:
             conn.close()
 
     @router.post("/{job_id}/resume")
-    async def resume_job(job_id: str):
+    async def resume_job(request: Request, job_id: str):
         """Re-queue a paused job; the worker continues from the .part via HTTP Range."""
         conn = _conn()
         try:
             row = _get_row(conn, job_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="download job not found")
+            _authorize_job(row, get_client_ip(request), job_id, "resume")
             if row.get("status") != "paused":
                 return {"ok": True, "not_paused": True}
             _requeue(conn, row, restart=False)
@@ -451,13 +499,14 @@ def create_download_jobs_router() -> APIRouter:
             conn.close()
 
     @router.post("/{job_id}/retry")
-    async def retry_job(job_id: str):
+    async def retry_job(request: Request, job_id: str):
         """Re-queue a failed/interrupted/cancelled job (Range resume from the .part)."""
         conn = _conn()
         try:
             row = _get_row(conn, job_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="download job not found")
+            _authorize_job(row, get_client_ip(request), job_id, "retry")
             if row.get("status") in ("queued", "running"):
                 return {"ok": True, "already_active": True}
             _requeue(conn, row, restart=False)
@@ -466,20 +515,21 @@ def create_download_jobs_router() -> APIRouter:
             conn.close()
 
     @router.post("/{job_id}/restart")
-    async def restart_job(job_id: str):
+    async def restart_job(request: Request, job_id: str):
         """Re-download from scratch: remove the files on disk, reset progress, re-queue."""
         conn = _conn()
         try:
             row = _get_row(conn, job_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="download job not found")
+            _authorize_job(row, get_client_ip(request), job_id, "restart")
             _requeue(conn, row, restart=True)
             return {"ok": True}
         finally:
             conn.close()
 
     @router.post("/{job_id}/open-location")
-    async def open_location(job_id: str):
+    async def open_location(request: Request, job_id: str):
         """Reveal a job's downloaded file (or its folder) in the OS file manager.
 
         The target comes ONLY from the stored job row (dir + filename) - never from the
@@ -497,6 +547,7 @@ def create_download_jobs_router() -> APIRouter:
             conn.close()
         if row is None:
             raise HTTPException(status_code=404, detail="download job not found")
+        _authorize_job(row, get_client_ip(request), job_id, "open-location")
         final_path, part_path = _file_paths(row)
         if not final_path:
             raise HTTPException(status_code=400, detail="download job has no saved path")
@@ -515,8 +566,34 @@ def create_download_jobs_router() -> APIRouter:
             raise HTTPException(status_code=500, detail=str(e))
         return {"ok": True, "path": target}
 
+    # NOTE: /history MUST stay registered BEFORE /{job_id}. FastAPI matches routes in
+    # definition order, so a /{job_id} declared first swallows "history" as a job id and
+    # the UI's "Clear finished history" button silently gets a 404.
+    @router.delete("/history")
+    async def clear_history(request: Request):
+        """Delete every finished row OF THIS CLIENT. Files on disk are never touched here."""
+        current_ip = get_client_ip(request)
+        conn = _conn()
+        try:
+            rows = [r for r in _all_rows(conn) if _visible_for(r, current_ip)]
+            live = _live_worker_pid(conn)
+            finished = []
+            for row in rows:
+                status = row.get("status")
+                orphaned = status == "running" and int(row.get("pid") or 0) != int(live or -1)
+                if status in FINISHED_STATUSES or orphaned:
+                    finished.append(row["id"])
+            if finished:
+                placeholders = ",".join("?" * len(finished))
+                conn.execute(
+                    f"DELETE FROM download_jobs WHERE id IN ({placeholders})", finished)
+                conn.commit()
+            return {"ok": True, "dropped": len(finished)}
+        finally:
+            conn.close()
+
     @router.delete("/{job_id}")
-    async def erase_job(job_id: str, erase_file: bool = False):
+    async def erase_job(request: Request, job_id: str, erase_file: bool = False):
         """Two independent actions on one job row.
 
         erase_file=false ('Erase job'): the row is deleted from the database, so the entry
@@ -532,6 +609,7 @@ def create_download_jobs_router() -> APIRouter:
             row = _get_row(conn, job_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="download job not found")
+            _authorize_job(row, get_client_ip(request), job_id, "erase")
             if not erase_file:
                 conn.execute("DELETE FROM download_jobs WHERE id=?", (job_id,))
                 conn.commit()
@@ -559,28 +637,6 @@ def create_download_jobs_router() -> APIRouter:
                                     detail="could not move the file to the recycle bin")
             return {"ok": True, "erased": "file", "erased_file": removed,
                     "kept_job": True}
-        finally:
-            conn.close()
-
-    @router.delete("/history")
-    async def clear_history():
-        """Delete every finished row. Files on disk are never touched here."""
-        conn = _conn()
-        try:
-            rows = _all_rows(conn)
-            live = _live_worker_pid(conn)
-            finished = []
-            for row in rows:
-                status = row.get("status")
-                orphaned = status == "running" and int(row.get("pid") or 0) != int(live or -1)
-                if status in FINISHED_STATUSES or orphaned:
-                    finished.append(row["id"])
-            if finished:
-                placeholders = ",".join("?" * len(finished))
-                conn.execute(
-                    f"DELETE FROM download_jobs WHERE id IN ({placeholders})", finished)
-                conn.commit()
-            return {"ok": True, "dropped": len(finished)}
         finally:
             conn.close()
 

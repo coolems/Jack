@@ -56,6 +56,11 @@ class AgenticModeConfig(BaseModeConfig):
     # API key for role-based permission checking
     api_key: str = None
 
+    # The submitting connection's client IP. Published as the turn's owner_ip ContextVar
+    # (download jobs queued this turn are stamped with it) - a legacy workspace row has
+    # no owner of its own to copy.
+    owner_ip: str | None = None
+
 
 async def agentic_mode(
     config: AgenticModeConfig,
@@ -77,7 +82,12 @@ async def agentic_mode(
     # M7: ONE per-turn context owns mutable run state (working root, attachments, turn-private
     # tool schema, loop state, usage/outcome). The loop activates its ContextVars with reset
     # tokens, so a nested sub-agent restores the parent turn instead of clearing it.
-    turn_context = AgentTurnContext.from_config(config, working_root=turn_root)
+    # owner_ip = the submitting connection: from_config falls back to the workspace row's
+    # owner when it is None, which is 'unknown' for legacy rows.
+    turn_context = AgentTurnContext.from_config(
+        config, working_root=turn_root,
+        owner_ip=getattr(config, "owner_ip", None),
+    )
     turn_context.bind_config(config)
 
     # MCP server instructions are NOT appended here. An MCP server is an external process or

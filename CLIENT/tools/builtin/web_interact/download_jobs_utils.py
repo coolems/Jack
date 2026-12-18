@@ -41,6 +41,20 @@ def _heartbeat_age(conn) -> float:
     return time.time() - float(rec[0])
 
 
+def _current_owner_ip():
+    """Owner client IP published for this turn (tools.utils ContextVar), or None."""
+    try:
+        from tools.utils import get_current_owner_ip
+        return get_current_owner_ip()
+    except Exception:
+        pass
+    try:
+        from ..utils import get_current_owner_ip
+        return get_current_owner_ip()
+    except Exception:
+        return None
+
+
 def enqueue_job(url: str, filename: str, dest_dir: str) -> dict:
     """Insert one queued job row and return it (a dict with every column of the row)."""
     db_path = resolve_db_path()
@@ -61,6 +75,8 @@ def enqueue_job(url: str, filename: str, dest_dir: str) -> dict:
         "error": None,
         "started_at": None,
         "finished_at": None,
+        # the workspace owner this turn runs for (None outside a turn -> legacy row)
+        "owner_ip": _current_owner_ip(),
     }
     conn = connect(db_path)
     try:
@@ -68,12 +84,12 @@ def enqueue_job(url: str, filename: str, dest_dir: str) -> dict:
         conn.execute(
             "INSERT INTO download_jobs (id, url, filename, dir, status, created_at,"
             " updated_at, attempt, pid, downloaded_bytes, total_bytes, speed_bps, eta_s,"
-            " error, started_at, finished_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " error, started_at, finished_at, owner_ip)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             tuple(job[col] for col in (
                 "id", "url", "filename", "dir", "status", "created_at", "updated_at",
                 "attempt", "pid", "downloaded_bytes", "total_bytes", "speed_bps", "eta_s",
-                "error", "started_at", "finished_at")))
+                "error", "started_at", "finished_at", "owner_ip")))
         conn.commit()
     finally:
         conn.close()

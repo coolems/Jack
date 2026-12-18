@@ -280,6 +280,9 @@ async def run_generation_turn(channel, channel_ws: ChannelWebSocket, *, db_path:
                     tool_orchestrator=tool_orchestrator,
                     ollama_tools=ollama_tools,
                     api_key=ws_key,
+                    # the connection that submitted this turn: download jobs it queues
+                    # are owned by that client (not by the workspace row's legacy owner)
+                    owner_ip=prepared.get("client_ip"),
                     session_timer=session_timer,
                         # (2026-10-23 live steering) the running ReAct loop drains this
                         # channel's queue at each safe boundary; the callback persists each

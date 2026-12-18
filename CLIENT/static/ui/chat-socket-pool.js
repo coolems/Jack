@@ -219,6 +219,15 @@ const ChatSocketPool = {
 
         ws.onopen = () => {
             if (this.sockets[convId] !== entry) return;
+            // (2026-12-18) The FIRST frame is the auth frame: the server reads the API key
+            // and email from it now (never from the URL - see buildWebSocketAuthFrame in
+            // api-key.js). Anything sent later follows this frame on the same socket.
+            try {
+                ws.send(buildWebSocketAuthFrame());
+            } catch (e) {
+                logError('[ChatSocketPool] Auth frame send failed:', e);
+                return;
+            }
             entry.reconnecting = false;
             if (COOLEMS.currentConversation === convId) {
                 updateConnectionStatus('connected', 'Connected');

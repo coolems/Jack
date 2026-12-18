@@ -12,6 +12,7 @@ from .working_root import (
     set_working_root,
     get_working_root,
     get_conversation_working_root,
+    get_conversation_owner_ip,
     resolve_working_root_for_conv,
     resolve_working_root_from_row,
     WorkspaceFolderMissing,
@@ -66,6 +67,7 @@ from .file_io import (
 __all__ = [
     # working_root
     "get_conversation_working_root",
+    "get_conversation_owner_ip",
     "resolve_working_root_for_conv",
     "resolve_working_root_from_row",
     "WorkspaceFolderMissing",

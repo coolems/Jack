@@ -34,7 +34,31 @@ def registry():
 
 
 @pytest.fixture
-def client(monkeypatch, registry):
+def guard(monkeypatch):
+    """Ownership-gate stub: a conv_id passes unless it is 'foreign' or 'unknown'."""
+    import sys
+    from types import ModuleType
+
+    from fastapi import HTTPException
+
+    def authorize_workspace(conv_id, current_ip, surface="http"):
+        if conv_id == "foreign":
+            raise HTTPException(status_code=403, detail="This workspace belongs to another client")
+        if conv_id == "unknown":
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        return None
+
+    helpers = ModuleType("app.helpers")
+    helpers.get_client_ip = lambda request: "10.0.0.7"
+    monkeypatch.setitem(sys.modules, "app.helpers", helpers)
+
+    access = ModuleType("app.workspace_access")
+    access.authorize_workspace = authorize_workspace
+    monkeypatch.setitem(sys.modules, "app.workspace_access", access)
+
+
+@pytest.fixture
+def client(monkeypatch, registry, guard):
     """The abort endpoint on a bare router, wired to the real registry module."""
     import sys
     from types import ModuleType
@@ -112,4 +136,18 @@ def test_endpoint_404_after_call_finished(client, registry):
     registry.register("conv-y", "call-done")
     registry.unregister("conv-y", "call-done")
     resp = client.post("/api/pyexec-abort/conv-y/call-done")
+    assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------- ownership --
+
+def test_endpoint_refuses_foreign_workspace_before_aborting(client, registry, guard):
+    ev = registry.register("foreign", "call-9")
+    resp = client.post("/api/pyexec-abort/foreign/call-9")
+    assert resp.status_code == 403
+    assert not ev.is_set()          # refused before the registry was touched
+
+
+def test_endpoint_unknown_workspace_is_404(client, guard):
+    resp = client.post("/api/pyexec-abort/unknown/call-9")
     assert resp.status_code == 404

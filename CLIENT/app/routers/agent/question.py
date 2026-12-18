@@ -10,8 +10,11 @@ twice. The GET reads the channel's pending store, cleared the moment an answer a
 
 from typing import Dict
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+
+from app.helpers import get_client_ip
+from app.workspace_access import authorize_workspace
 
 import logging
 
@@ -23,11 +26,13 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
     """Attach the question endpoint group to *router*."""
 
     @router.post("/api/question/{conv_id}/{request_id}")
-    async def question_answer(conv_id: str, request_id: str, data: Dict):
+    async def question_answer(conv_id: str, request_id: str, data: Dict, request: Request):
         """Answer one ask_user_question card.
 
         Body: {"answer": "..."} - a chosen option or free text. 409 when no card is pending.
         """
+        # Ownership gate: answering a card feeds text into another client's live turn.
+        authorize_workspace(conv_id, get_client_ip(request), surface="agent")
         from app.chat_bus import get_chat_bus
 
         answer = str((data or {}).get("answer", "")).strip()
@@ -66,8 +71,10 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
         return {"status": "ok", "mode": "answered"}
 
     @router.get("/api/runtime/{conv_id}")
-    async def runtime_state(conv_id: str):
+    async def runtime_state(conv_id: str, request: Request):
         """Unanswered ask_user_question cards of one workspace, flattened for the card renderer."""
+        # Ownership gate: pending cards carry the questions asked in that workspace.
+        authorize_workspace(conv_id, get_client_ip(request), surface="agent")
         from app.chat_bus import get_chat_bus
 
         pending: list = []

@@ -69,7 +69,8 @@ DOWNLOAD_JOBS_SCHEMA = """
                     eta_s REAL,
                     error TEXT,
                     started_at REAL,
-                    finished_at REAL
+                    finished_at REAL,
+                    owner_ip TEXT
                 )
             """
 
@@ -90,7 +91,7 @@ DOWNLOAD_WORKER_SCHEMA = """
 DOWNLOAD_JOB_COLUMNS = (
     "id", "url", "filename", "dir", "status", "created_at", "updated_at", "attempt",
     "pid", "downloaded_bytes", "total_bytes", "speed_bps", "eta_s", "error",
-    "started_at", "finished_at",
+    "started_at", "finished_at", "owner_ip",
 )
 
 # Console-panel history store (2026-12-16): one row per shell command the USER typed in
@@ -129,10 +130,17 @@ def _create_download_jobs_table(cursor) -> None:
     url, target path, status, bytes, speed, ETA, attempt, pid, error and timestamps. It is
     the queue, the live progress store and the history at once - there is no state file.
     download_worker holds the detached worker's pid + heartbeat. No foreign key: job rows
-    are global, not owned by a conversation/workspace.
+    are global, not owned by a conversation/workspace - owner_ip (the client that queued
+    the job) is what the downloads router checks per request.
     """
     cursor.execute(DOWNLOAD_JOBS_SCHEMA)
     cursor.execute(DOWNLOAD_WORKER_SCHEMA)
+    cursor.execute("PRAGMA table_info(download_jobs)")
+    job_cols = {row[1] for row in cursor.fetchall()}
+    if "owner_ip" not in job_cols:
+        # (2026-12-18) ownership column for the downloads router (existing databases)
+        cursor.execute("ALTER TABLE download_jobs ADD COLUMN owner_ip TEXT")
+        logger.info("Added owner_ip column to download_jobs")
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS idx_download_jobs_created ON download_jobs (created_at)"
     )

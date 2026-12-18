@@ -68,7 +68,9 @@ def test_prompt_size_went_down():
     full = _full_prompt()
     # 2026-12-15: the general HOW TO WORK rules (read first / quote to prove / exact
     # arguments / one step at a time) apply to every model, not a per-engine section.
-    assert len(full) < 10_500, len(full)  # was 11 068 before dedupe
+    # 2026-12-17: +1 REMEMBER bullet (Downloads: use the download_file tool, 232 chars);
+    # measured 10 701 (was 10 469). Still under the pre-dedupe 11 068.
+    assert len(full) < 10_800, len(full)  # was 11 068 before dedupe
 
 
 def test_general_work_rules_are_in_the_shared_contract():

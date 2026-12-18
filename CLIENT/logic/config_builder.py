@@ -67,6 +67,7 @@ def build_agentic_config(
     steer_source: Any = None,       # (2026-10-23) live mid-run steering queue (ChatChannel)
     on_steer_applied: Any = None,   # async callback: persist one applied steering message
     cycle: Any = None,              # (2026-11-08) this turn's app.cycle_recorder.CycleRecorder
+    owner_ip: str | None = None,    # the submitting connection's IP (download-job ownership)
 ) -> "AgenticModeConfig":
     """Build an AgenticModeConfig with defaults from config.py."""
     # Lazy import to break circular dependency chain
@@ -90,4 +91,5 @@ def build_agentic_config(
         steer_source=steer_source,
         on_steer_applied=on_steer_applied,
         cycle=cycle,
+        owner_ip=owner_ip,
     )

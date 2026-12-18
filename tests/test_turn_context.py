@@ -169,6 +169,28 @@ class AgentContextSchemaTests(unittest.TestCase):
             self.assertIs(ex.channel, chan)
 
 
+class OwnerIpTests(unittest.TestCase):
+    def test_explicit_owner_ip_wins_over_the_workspace_row(self):
+        """A turn started from a WS connection passes the connection's IP as owner_ip;
+        from_config must use it (a legacy workspace row has no owner to copy)."""
+        with client_import_root():
+            from logic.react_loop.turn_context import AgentTurnContext
+            # the import scope evicted the tools.utils alias loaded at module top: put
+            # the same module objects back so turn_context's owner_ip_scope resolves here
+            _sys.modules.setdefault("tools", _pkg)
+            _sys.modules["tools.utils"] = _mod
+            from tools.utils import get_current_owner_ip
+
+            cfg = SimpleNamespace(ollama_tools=[], conversation_id=None)
+            ctx = AgentTurnContext.from_config(cfg, owner_ip="10.0.0.5")
+            self.assertEqual(ctx.owner_ip, "10.0.0.5")
+            tokens = ctx.activate()
+            try:
+                self.assertEqual(get_current_owner_ip(), "10.0.0.5")
+            finally:
+                ctx.deactivate(tokens)
+
+
 class RunOutcomeTests(unittest.TestCase):
     def test_loop_returns_structured_outcome_and_keeps_default_str(self):
         with client_import_root():

@@ -13,7 +13,7 @@ __tool_description__ = {
     "type": "function",
     "function": {
         "name": "python_exec",
-        "description": "Execute Python code (calculations, data processing, git, subprocess). stdin is closed; output truncated ~10 KB. PARALLELISM: for repetitive independent tasks (file scanning, compilation checks, bulk reads, URL checks) use concurrent.futures.ThreadPoolExecutor inside the code -- it works in the sandbox and turns sequential walks into parallel ones. ProcessPoolExecutor/multiprocessing are BLOCKED. Only use sequential code when steps genuinely depend on each other.",
+        "description": "Execute Python code (calculations, data processing, git, subprocess). NOT for file downloads - use the download_file tool (non-blocking, detached background worker) instead; never write your own urllib/requests download code. stdin is closed; output truncated ~10 KB. PARALLELISM: for repetitive independent tasks (file scanning, compilation checks, bulk reads, URL checks) use concurrent.futures.ThreadPoolExecutor inside the code -- it works in the sandbox and turns sequential walks into parallel ones. ProcessPoolExecutor/multiprocessing are BLOCKED. Only use sequential code when steps genuinely depend on each other.",
         "parameters": {
             "type": "object",
             "properties": {

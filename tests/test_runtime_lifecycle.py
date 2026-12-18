@@ -56,6 +56,29 @@ def test_queue_rejects_closed_sink_even_with_space():
     asyncio.run(scenario())
 
 
+def test_transport_cancelled_enqueue_is_refundable():
+    """A request refused because its stop signal / connection died never ran: the result
+    carries refund=True so the caller returns the rate-limit token it consumed for it."""
+    async def scenario():
+        queue = RequestQueue()
+        closed = request("closed")
+        closed.sink.is_closed = True
+        result = await queue.enqueue(closed)
+        assert not result.accepted and result.refund and not result.retryable
+
+        cancelled = request("cancelled")
+        cancelled.stop_event.set()
+        result = await queue.enqueue(cancelled)
+        assert not result.accepted and result.refund
+
+        # the ordinary "no model" rejection is NOT a transport refund
+        no_model = ChatRequest("x", SimpleNamespace(is_closed=False), model_key="")
+        result = await queue.enqueue(no_model)
+        assert not result.accepted and not result.refund
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("remove_first", [True, False])
 def test_workers_retire_and_replacement_gets_own_workers(remove_first):
     async def scenario():

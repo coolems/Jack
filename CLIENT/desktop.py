@@ -20,6 +20,12 @@ Usage:
   python desktop.py provider=coolems_client
   python desktop.py --host 0.0.0.0 --port 8000     # POSIX only: LAN access
                                             (env: COOLEMS_CLIENT_HOST / COOLEMS_CLIENT_PORT)
+  python desktop.py --web_interface [--host 0.0.0.0] [--port 8000]
+                                            # ANY platform (incl. Windows): skip the native
+                                            # window and serve the SAME app over HTTP with
+                                            # uvicorn, exactly like the POSIX/Pi mode. Open
+                                            # http://127.0.0.1:<port>/ locally or
+                                            # http://<pc-ip>:<port>/ from a phone on the LAN.
 """
 
 import asyncio
@@ -34,6 +40,12 @@ if CLIENT_DIR not in sys.path:
 
 #: Windows runs the WebView2 desktop shell; every other OS runs the headless HTTP client.
 IS_WINDOWS = os.name == "nt"
+
+#: --web_interface forces the headless HTTP server on ANY platform (including Windows),
+#: skipping the native WebView2 window and using the same uvicorn path POSIX uses. A phone
+#: or another machine on the LAN can then open http://<ip>:<port>/ in a browser. Combine
+#: with --host 0.0.0.0 to bind all interfaces (default stays loopback 127.0.0.1).
+WEB_INTERFACE = "--web_interface" in sys.argv[1:]
 
 # Interpreter floor: this codebase needs Python 3.12+. Checked before any project
 # import so an older interpreter reports this instead of failing with a SyntaxError
@@ -78,7 +90,7 @@ if not IS_WINDOWS:
 # Windows only: the page's origin (served from memory by shell/webview2_host.py) for the
 # CORS allowlist. The headless HTTP client does not set it - endpoints.create_app builds
 # its allowlist from the real http://localhost:<port> / http://127.0.0.1:<port> origins.
-if IS_WINDOWS:
+if IS_WINDOWS and not WEB_INTERFACE:
     os.environ.setdefault("COOLEMS_CORS_ORIGINS", "https://coolems.local")
 
 from client_config import (
@@ -100,9 +112,9 @@ from app.initialization_client import init_provider_and_app, resolve_provider_an
 # == Logging Setup ==
 # console=True on POSIX: the headless client has no desktop shell, so logs also go to the
 # terminal. The Windows shell keeps console=False (pythonw.exe has no console window).
-logger = setup_logging(console=not IS_WINDOWS)
+logger = setup_logging(console=(not IS_WINDOWS) or WEB_INTERFACE)
 
-if IS_WINDOWS:
+if IS_WINDOWS and not WEB_INTERFACE:
     # pythonw.exe has no console: stdout/stderr writes go into the COOLEMS log stream
     # (files + Settings > Client Logs tab) instead of raising AttributeError.
     from shell.stdio_redirect import install_stdio_logging
@@ -119,7 +131,8 @@ MODEL_NAME = CONFIG_MODEL_NAME
 PROVIDER_DEFAULT_TIMEOUT = CONFIG_PROVIDER_DEFAULT_TIMEOUT
 
 lifecycle(logger, "COOLEMS CLIENT starting (%s, provider=%s, timeout=%ss)",
-          "desktop shell" if IS_WINDOWS else "headless web", CONFIG_PROVIDER, PROVIDER_DEFAULT_TIMEOUT)
+          "desktop shell" if (IS_WINDOWS and not WEB_INTERFACE) else "headless web",
+          CONFIG_PROVIDER, PROVIDER_DEFAULT_TIMEOUT)
 
 # ===== Config Bootstrap =====
 # Create missing CLIENT config data files from their shipped example templates so a
@@ -270,10 +283,11 @@ def main() -> int:
         atexit.register(lambda: logger.info(f"{agent.get_name()} says goodbye. Until next time!"))
         deferred_boot = None
 
-    # 4. Build the FastAPI app. server_port: the real HTTP port on POSIX (CORS allowlist +
-    # startup log); the Windows shell calls the ASGI app in-process, so 0 (the page origin
-    # https://coolems.local comes from COOLEMS_CORS_ORIGINS instead).
-    if IS_WINDOWS:
+    # 4. Build the FastAPI app. server_port: the real HTTP port whenever we serve over
+    # HTTP (POSIX always, or Windows with --web_interface) - it feeds the CORS allowlist and
+    # the startup log. The Windows WebView2 shell calls the ASGI app in-process, so 0 (the
+    # page origin https://coolems.local comes from COOLEMS_CORS_ORIGINS instead).
+    if IS_WINDOWS and not WEB_INTERFACE:
         host, server_port = "", 0
     else:
         host, server_port = _headless_bind()
@@ -294,8 +308,9 @@ def main() -> int:
         deferred_boot=deferred_boot,   # None in normal boots; background boot task in setup mode
     )
 
-    # POSIX: serve over HTTP - the UI is a normal browser page, so there is no window to open.
-    if not IS_WINDOWS:
+    # Serve over HTTP: POSIX always; Windows only when --web_interface was passed (same
+    # uvicorn path as the Pi) - the UI is a normal browser page, so there is no window.
+    if not IS_WINDOWS or WEB_INTERFACE:
         return _serve_http(app, host, server_port)
 
     # 5. In-process ASGI host (lifespan = startup_event: ChatBus, MCP, addons)

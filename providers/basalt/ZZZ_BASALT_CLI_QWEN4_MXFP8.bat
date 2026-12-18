@@ -36,8 +36,8 @@ set "VISION=dynamic"
 set "VRAM_RESERVE=4096"
 set "RAM_RESERVE=4096"
 set "SPEC=8"
-rem MXFP8 pack has Q8_0 n-gram table (~20.3 GiB). direct reads from SSD, ram locks in RAM for faster decode.
-set "PLE_IO=ram"
+rem MXFP8 pack has Q8_0 n-gram table (~20.3 GiB). direct streams experts from SSD so the endpoint fits in ~52 GB RAM; ram would lock it all in memory for faster decode.
+set "PLE_IO=direct"
 rem heartbeat timeout: an SSD expert read can run past the 60 s default (#1076).
 set "STALL_SECONDS=180"
 set "TEMPERATURE=1"
@@ -50,9 +50,9 @@ set "PENALTY_LAST_N=600"
 rem answer-room: auto (engine default) keeps a quarter of the request's output cap
 rem for the answer and cuts thinking early; 0 = no reserve, N = fixed reserve.
 set "ANSWER_ROOM=0"
-rem free-RAM gate: 54 GiB (55296 MiB) is what this endpoint needs on the 96 GB card.
-rem If this still refuses, lower RAM_RESERVE or set PLE_IO=direct.
-set "NEED_FREE_MIB=55296"
+rem free-RAM gate: squeezed to ~52 GiB (53248 MiB); PLE_IO=direct keeps the expert/n-gram data on SSD.
+rem If this still refuses, lower MAX_CONTEXT (shrinks the int8 KV cache) or RAM_RESERVE.
+set "NEED_FREE_MIB=53248"
 rem PREWARM=0 = engine only.
 set "PREWARM=1"
 set "PREWARM_BLOCK_MIB=8"

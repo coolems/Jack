@@ -527,8 +527,8 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
     ))
 
     # ===== WEBSOCKET =====
-    # The WebSocket handler now receives api_keys for authentication
-    # and passes the API key through to the tool orchestrator
+    # The socket authenticates from its FIRST FRAME (app.auth.authenticate_websocket) and
+    # passes that key through to the tool orchestrator.
     ws_handler = create_websocket_handler(
         db_path=db_path,
         provider=provider,
@@ -538,7 +538,6 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
         tool_orchestrator=tool_orchestrator,
         stop_events=stop_events,
         bus=chat_bus,
-        api_keys=get_api_keys(),  # Pass API keys for authentication
     )
     app.websocket("/ws/chat/{conv_id}")(ws_handler)
 

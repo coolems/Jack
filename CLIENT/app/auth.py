@@ -14,11 +14,13 @@ tools_response messages carry the authoritative role, allowed_models and allowed
 CLIENT never resolves permissions from disk locally.
 """
 
+import asyncio
 import ipaddress
+import json
 import logging
 from typing import Optional
 
-from fastapi import WebSocket
+from fastapi import WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from starlette.status import HTTP_401_UNAUTHORIZED, HTTP_403_FORBIDDEN
 
@@ -425,13 +427,23 @@ class APIMiddleware:
 
 # ---------- WebSocket Authentication (CLIENT - minimal) ----------
 
-async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str = "") -> tuple:
-    """Validate API key on a WebSocket connection.
+# How long a freshly accepted socket has to send its auth frame (seconds).
+WS_AUTH_FRAME_TIMEOUT_SEC = 5.0
+
+
+async def authenticate_websocket(websocket: WebSocket) -> tuple:
+    """Accept the socket and validate the API key from the FIRST text frame.
+
+    Wire protocol: the client's very first message after open must be a JSON object
+    whose type field is "auth", carrying the api_key and the email fields
+    (the same handshake shape the SERVER's direct WS uses - direct_ws/ws_auth.py).
+    Credentials therefore never appear in the URL: no browser history, access log,
+    Referer header or crash dump carries the master key.
 
     CLIENT does NOT enforce max-connections or role-based restrictions locally.
     That is handled by SERVER via the coolems_client/coolems_server WebSocket protocol.
 
-    SETUP MODE: when no real key exists yet, NO chat is possible at all —
+    SETUP MODE: when no real key exists yet, NO chat is possible at all -
     not even from loopback. The only thing allowed before a key exists is setting one
     (POST /api/auth/set-key over HTTP). Checked per connection so the very next WS
     attempt after a key was set already runs KEYED MODE auth.
@@ -440,11 +452,10 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
         (True, key, session_id) if authenticated
         (False, None, None) if rejected
     """
+    host = websocket.client.host if websocket.client else "unknown"
+
     # SETUP MODE: no real API key configured yet -> refuse every WebSocket connection.
     if _is_local_mode():
-        client = websocket.client
-        host = client.host if client else "unknown"
-
         is_localhost = False
         try:
             is_localhost = _is_loopback_host(host) and _is_local_host_header(
@@ -453,6 +464,7 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
         except Exception:
             logger.debug("Non-critical exception caught at CLIENT/app/auth.py")
 
+        await websocket.accept()
         logger.warning(f"Setup mode rejected WebSocket from {host} (no API key configured yet)")
         if is_localhost:
             await websocket.close(
@@ -466,21 +478,42 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
             )
         return False, None, None
 
-    # Extract key from query params
-    key = websocket.query_params.get("api_key", "").strip()
+    await websocket.accept()
 
-    if not email:
-        email = websocket.query_params.get("email", "").strip()
+    # The first frame MUST be the auth frame; a socket that never authenticates is closed
+    # instead of sitting on a connection slot.
+    try:
+        raw_auth = await asyncio.wait_for(
+            websocket.receive_text(), timeout=WS_AUTH_FRAME_TIMEOUT_SEC
+        )
+    except asyncio.TimeoutError:
+        await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
+        logger.warning(f"WebSocket rejected: no auth frame from {host}")
+        return False, None, None
+    except WebSocketDisconnect:
+        return False, None, None
+
+    try:
+        auth_msg = json.loads(raw_auth)
+    except (json.JSONDecodeError, TypeError):
+        auth_msg = None
+    if not isinstance(auth_msg, dict) or auth_msg.get("type") != "auth":
+        await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
+        logger.warning(f"WebSocket rejected: first frame was not an auth frame from {host}")
+        return False, None, None
+
+    key = str(auth_msg.get("api_key") or "").strip()
+    email = str(auth_msg.get("email") or "").strip()
 
     if not key:
         await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
-        logger.warning(f"WebSocket rejected: missing API key from {websocket.client.host if websocket.client else 'unknown'}")
+        logger.warning(f"WebSocket rejected: missing API key from {host}")
         return False, None, None
 
     # Basic local validation (real auth happens on SERVER)
     if not is_api_key_valid(key):
         await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
-        logger.warning(f"WebSocket rejected: invalid API key from {websocket.client.host if websocket.client else 'unknown'}")
+        logger.warning(f"WebSocket rejected: invalid API key from {host}")
         return False, None, None
 
     # (2026-09-29) remember the UI-presented key IN MEMORY for outbound provider auth.
@@ -489,11 +522,11 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
         _npk(key)
     except Exception:
         pass
-    
+
     # Email is MANDATORY
     if not email:
         await websocket.close(code=4001, reason="Authentication failed. Please check your credentials.")
-        logger.warning(f"WebSocket rejected: missing email from {websocket.client.host if websocket.client else 'unknown'}")
+        logger.warning(f"WebSocket rejected: missing email from {host}")
         return False, None, None
 
     # Role from LOCAL key entry (display/logging only).
@@ -517,7 +550,7 @@ async def authenticate_websocket(websocket: WebSocket, api_keys=None, email: str
 
 
 def release_websocket_session(key: str, session_id: Optional[str] = None, force: bool = False) -> None:
-    """Release the WebSocket session for a key (call on disconnect)."""
+    """Disconnect hook - LOG ONLY; there is no session store to release."""
     if key == "local":
         return
     logger.debug("Released WebSocket session")

@@ -58,6 +58,7 @@ class AgentTurnContext:
     config: Any = None
     conversation_id: Optional[str] = None
     working_root: Optional[str] = None
+    owner_ip: Optional[str] = None
     attachments: Dict[str, str] = field(default_factory=dict)
     tool_schema: List[Dict[str, Any]] = field(default_factory=list)
     sink: Any = None
@@ -71,7 +72,8 @@ class AgentTurnContext:
     _activation_stack: List[list] = field(default_factory=list, repr=False)
 
     @classmethod
-    def from_config(cls, config: Any, working_root: Optional[str] = None) -> "AgentTurnContext":
+    def from_config(cls, config: Any, working_root: Optional[str] = None,
+                    owner_ip: Optional[str] = None) -> "AgentTurnContext":
         """Build a context from a mode config, copying mutable inputs (never aliasing them)."""
         seed = list(getattr(config, "ollama_tools", None) or [])
         image_data = list(getattr(config, "image_data", None) or [])
@@ -89,10 +91,18 @@ class AgentTurnContext:
                 working_root = get_published_working_root()
             except Exception:
                 working_root = None
+        conversation_id = getattr(config, "conversation_id", None)
+        if owner_ip is None:
+            try:
+                from app.utils.common import get_conversation_owner_ip
+                owner_ip = get_conversation_owner_ip(conversation_id)
+            except Exception:
+                owner_ip = None
         ctx = cls(
             config=config,
-            conversation_id=getattr(config, "conversation_id", None),
+            conversation_id=conversation_id,
             working_root=working_root,
+            owner_ip=owner_ip,
             attachments=attachments,
             tool_schema=seed,
             sink=getattr(config, "websocket", None),
@@ -151,6 +161,12 @@ class AgentTurnContext:
                 tokens.append(("working_root", working_root_scope(self.working_root)))
             except Exception:
                 pass
+        if self.owner_ip is not None:
+            try:
+                from tools.utils import owner_ip_scope
+                tokens.append(("owner_ip", owner_ip_scope(self.owner_ip)))
+            except Exception:
+                pass
         try:
             from tools.utils import turn_attachments_scope
             tokens.append(("attachments", turn_attachments_scope(self.attachments)))
@@ -173,6 +189,9 @@ class AgentTurnContext:
                 if kind == "working_root":
                     from tools.utils import reset_working_root_scope
                     reset_working_root_scope(token)
+                elif kind == "owner_ip":
+                    from tools.utils import reset_owner_ip_scope
+                    reset_owner_ip_scope(token)
                 elif kind == "attachments":
                     from tools.utils import reset_turn_attachments_scope
                     reset_turn_attachments_scope(token)

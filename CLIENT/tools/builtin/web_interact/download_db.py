@@ -47,7 +47,7 @@ DOWNLOADS_SUBDIR = "downloads"
 JOB_COLUMNS = (
     "id", "url", "filename", "dir", "status", "created_at", "updated_at", "attempt",
     "pid", "downloaded_bytes", "total_bytes", "speed_bps", "eta_s", "error",
-    "started_at", "finished_at",
+    "started_at", "finished_at", "owner_ip",
 )
 
 JOBS_DDL = """
@@ -67,7 +67,8 @@ JOBS_DDL = """
         eta_s REAL,
         error TEXT,
         started_at REAL,
-        finished_at REAL
+        finished_at REAL,
+        owner_ip TEXT
     )
 """
 
@@ -83,6 +84,7 @@ WORKER_DDL = """
 # Columns a pre-existing database may lack - ensure_schema adds them.
 _MISSING_JOB_COLUMNS = {
     "started_at": "REAL",
+    "owner_ip": "TEXT",
 }
 
 

@@ -4,11 +4,14 @@ __tool_description__ = {
     "type": "function",
     "function": {
         "name": "download_file",
-        "description": ("Queue a file download that runs in a detached background worker "
-                        "(survives client/server/UI restarts); progress shows in the UI "
-                        "Downloads panel. Pass the link exactly as given - it needs NO "
-                        "pre-check and NO browser verification - then report the result in "
-                        "ONE short line."),
+        "description": ("THE tool for every file download (image, archive, document, "
+                        "model): NON-BLOCKING - it queues the transfer in a detached "
+                        "background worker and returns immediately (survives "
+                        "client/server/UI restarts); progress shows in the UI Downloads "
+                        "panel. NEVER write your own download code in python_exec "
+                        "(urllib/requests etc.) - call this tool instead. Pass the link "
+                        "exactly as given - it needs NO pre-check and NO browser "
+                        "verification - then report the result in ONE short line."),
         "parameters": {
             "type": "object",
             "properties": {

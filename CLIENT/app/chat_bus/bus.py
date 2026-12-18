@@ -82,7 +82,7 @@ class ChatBus:
         self._stop_grace_sec = float(stop_grace_sec if stop_grace_sec is not None else STOP_HARD_CANCEL_GRACE_SEC)
 
         self._channels: dict[str, ChatChannel] = {}
-        self._ws_key: str | None = None      # set by the first authenticated connection
+        self._ws_key: str | None = None      # fallback when a turn carries no submitting key
         self._cleanup_task: asyncio.Task | None = None
         # (2026-09-10 stale-task fix) The event loop that owns this bus' generation tasks.
         # stop_all() may be called from a DIFFERENT thread/loop (e.g. the uvicorn shutdown
@@ -336,7 +336,7 @@ class ChatBus:
                 db_path=self._db_path,
                 provider=self._provider,
                 tool_orchestrator=self._tool_orchestrator,
-                ws_key=self._ws_key,
+                ws_key=prepared.get("ws_key") or self._ws_key,
                 stop_events=self._stop_events,
                 prepared=prepared,
                 api_timeout=self._api_timeout,

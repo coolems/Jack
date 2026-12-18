@@ -16,6 +16,9 @@ from typing import Dict
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.helpers import get_client_ip
+from app.workspace_access import authorize_workspace
+
 import logging
 
 logger = logging.getLogger("COOLEMS")
@@ -25,8 +28,10 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
              agent, stop_events) -> None:
     """Attach the exec-approval and stop endpoints to *router*."""
     @router.post("/api/stop/{conv_id}")
-    async def stop_generation(conv_id: str):
+    async def stop_generation(conv_id: str, request: Request):
         """Stop the current generation for a conversation."""
+        # Ownership gate: a conv_id alone must never reach another client's live session.
+        authorize_workspace(conv_id, get_client_ip(request), surface="agent")
         from app.chat_bus import get_chat_bus
 
         bus = get_chat_bus()
@@ -64,8 +69,10 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
     # "EXECUTION ABORTED BY USER" result instead of waiting out the full timeout.
 
     @router.post("/api/pyexec-abort/{conv_id}/{call_id}")
-    async def pyexec_abort_call(conv_id: str, call_id: str):
+    async def pyexec_abort_call(conv_id: str, call_id: str, request: Request):
         """Abort one running python_exec call. 404 when no such call is live."""
+        # Ownership gate: only the workspace's own client may abort its running call.
+        authorize_workspace(conv_id, get_client_ip(request), surface="agent")
         from app.chat_bus import pyexec_abort
 
         if pyexec_abort.abort(conv_id, call_id):
@@ -83,7 +90,7 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
     # app.chat_bus.exec_approval.deliver_decision() so they cannot drift apart.
 
     @router.post("/api/exec-approval/{conv_id}/{request_id}")
-    async def exec_approval_decision(conv_id: str, request_id: str, data: Dict):
+    async def exec_approval_decision(conv_id: str, request_id: str, data: Dict, request: Request):
         """Resolve a pending consent card for one chat (fallback transport).
 
                 Body: {"decision": "allow" | "deny" | "allow_category_until_done" | "explain"}
@@ -96,6 +103,8 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                 in between), 400 on an unknown decision.
 
         """
+        # Ownership gate: consent for a workspace's code execution is the owner's to give.
+        authorize_workspace(conv_id, get_client_ip(request), surface="agent")
         from app.chat_bus import get_chat_bus
         from app.chat_bus.exec_approval import deliver_decision
 

@@ -1,7 +1,9 @@
 """WebSocket database operations.
 
-All SQLite interactions for the WebSocket chat handler live here: conversation creation
-and lookup and message persistence. Working-folder settings are not written by message saves.
+All SQLite interactions for the WebSocket chat handler live here: message persistence and
+the existence check for the workspace row. Rows are created by POST /api/conversations
+with their owner stamped - this module never creates one. Working-folder settings are not
+written by message saves.
 
 Both message helpers return the inserted ID. The user-message helper can also
 notify its caller when it changes the workspace title.
@@ -18,17 +20,16 @@ logger = logging.getLogger("COOLEMS.WebSocket.DB")
 
 
 def _ensure_conversation_exists(cursor, conv_id: str) -> None:
-    """Create the workspace row if needed before inserting its messages."""
+    """Refuse to write messages for a workspace row that does not exist.
+
+    Workspaces are created by POST /api/conversations with their owner stamped
+    (conversations.ip_address) and the chat socket only attaches to an existing workspace
+    (app.workspace_access). Re-creating a missing row here would resurrect a workspace the
+    user deleted while its turn was finishing - as an ownerless row no sidebar ever lists.
+    """
     cursor.execute("SELECT 1 FROM conversations WHERE id = ?", (conv_id,))
     if cursor.fetchone() is None:
-        logger.warning(
-            "Conversation %s missing in DB - creating row so working_root can be persisted",
-            conv_id,
-        )
-        cursor.execute(
-            "INSERT INTO conversations (id, title) VALUES (?, 'New Workspace')",
-            (conv_id,),
-        )
+        raise RuntimeError(f"Conversation {conv_id} does not exist - refusing to write its messages")
 
 
 def save_user_message(

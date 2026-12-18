@@ -32,7 +32,7 @@ DEAD_PID = 9999
 COLUMNS = (
     "id", "url", "filename", "dir", "status", "created_at", "updated_at", "attempt",
     "pid", "downloaded_bytes", "total_bytes", "speed_bps", "eta_s", "error",
-    "started_at", "finished_at",
+    "started_at", "finished_at", "owner_ip",
 )
 
 SCHEMA = """
@@ -40,7 +40,7 @@ CREATE TABLE download_jobs (
     id TEXT PRIMARY KEY, url TEXT, filename TEXT, dir TEXT, status TEXT,
     created_at REAL, updated_at REAL, attempt INTEGER, pid INTEGER,
     downloaded_bytes INTEGER DEFAULT 0, total_bytes INTEGER, speed_bps INTEGER DEFAULT 0,
-    eta_s REAL, error TEXT, started_at REAL, finished_at REAL
+    eta_s REAL, error TEXT, started_at REAL, finished_at REAL, owner_ip TEXT
 );
 CREATE TABLE download_worker (
     id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER,
@@ -48,9 +48,13 @@ CREATE TABLE download_worker (
 );
 """
 
+# The caller identity the endpoint guards read through app.helpers.get_client_ip.
+REQ = types.SimpleNamespace(headers={}, client=types.SimpleNamespace(host='127.0.0.1'))
+OWNER_IP = '127.0.0.1'
+
 
 def _load_router_module(db_path):
-    """Load the downloads router against *db_path*, with its two imports stubbed."""
+    """Load the downloads router against *db_path*, with its app.* imports stubbed."""
     app_pkg = types.ModuleType('app')
     app_pkg.__path__ = [str(CLIENT / 'app')]
     sys.modules['app'] = app_pkg
@@ -64,6 +68,14 @@ def _load_router_module(db_path):
     dbm.get_db_path = lambda: db_path
     sys.modules['app.db_manager'] = dbm
 
+    helpers = types.ModuleType('app.helpers')
+    helpers.get_client_ip = lambda request: request.client.host
+    sys.modules['app.helpers'] = helpers
+
+    events = types.ModuleType('app.security_events')
+    events.record = lambda kind, **fields: {'kind': kind, **fields}
+    sys.modules['app.security_events'] = events
+
     spec = importlib.util.spec_from_file_location(
         'app.routers.download_jobs', CLIENT / 'app' / 'routers' / 'download_jobs.py')
     module = importlib.util.module_from_spec(spec)
@@ -76,8 +88,8 @@ class EraseFileGuardTests(unittest.TestCase):
         # The stubbed 'app.*' modules are process-global; put the real ones back afterwards
         # so a later test in the same pytest run imports the genuine package.
         self._saved_modules = {name: sys.modules.get(name) for name in
-                               ('app', 'app.database', 'app.db_manager',
-                                'app.routers.download_jobs')}
+                               ('app', 'app.database', 'app.db_manager', 'app.helpers',
+                                'app.security_events', 'app.routers.download_jobs')}
         self.addCleanup(self._restore_modules)
 
         self._tmp = tempfile.TemporaryDirectory()
@@ -113,9 +125,9 @@ class EraseFileGuardTests(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         conn.execute(
             "INSERT INTO download_jobs (id, url, filename, dir, status, created_at,"
-            " updated_at, pid, downloaded_bytes, total_bytes)"
-            " VALUES (?, 'https://example.com/m.gguf', ?, ?, ?, 1.0, 1.0, ?, 16, 16)",
-            (job_id, os.path.basename(target), self._tmp.name, status, pid))
+            " updated_at, pid, downloaded_bytes, total_bytes, owner_ip)"
+            " VALUES (?, 'https://example.com/m.gguf', ?, ?, ?, 1.0, 1.0, ?, 16, 16, ?)",
+            (job_id, os.path.basename(target), self._tmp.name, status, pid, OWNER_IP))
         conn.commit()
         conn.close()
         return target
@@ -130,7 +142,7 @@ class EraseFileGuardTests(unittest.TestCase):
     def test_done_job_owned_by_a_busy_worker_can_be_erased(self):
         """The reported case: work is done, the worker is busy elsewhere -> must erase."""
         target = self._job('done1', 'done', LIVE_PID)
-        result = asyncio.run(self.erase('done1', erase_file=True))
+        result = asyncio.run(self.erase(REQ, 'done1', erase_file=True))
         self.assertTrue(result['ok'])
         self.assertTrue(result['erased_file'])
         self.assertEqual(result['erased'], 'file')
@@ -140,21 +152,21 @@ class EraseFileGuardTests(unittest.TestCase):
     def test_running_job_owned_by_the_live_worker_is_refused(self):
         target = self._job('run1', 'running', LIVE_PID)
         with self.assertRaises(Exception) as ctx:
-            asyncio.run(self.erase('run1', erase_file=True))
+            asyncio.run(self.erase(REQ, 'run1', erase_file=True))
         self.assertEqual(getattr(ctx.exception, 'status_code', None), 409)
         self.assertIn('being transferred', str(getattr(ctx.exception, 'detail', '')))
         self.assertTrue(os.path.exists(target))
 
     def test_finished_job_of_a_dead_worker_can_be_erased(self):
         target = self._job('done2', 'done', DEAD_PID)
-        result = asyncio.run(self.erase('done2', erase_file=True))
+        result = asyncio.run(self.erase(REQ, 'done2', erase_file=True))
         self.assertTrue(result['ok'])
         self.assertFalse(os.path.exists(target))
 
     def test_orphaned_running_job_can_be_erased(self):
         """'running' under a pid that is not the live worker: nobody writes it."""
         target = self._job('run2', 'running', DEAD_PID)
-        result = asyncio.run(self.erase('run2', erase_file=True))
+        result = asyncio.run(self.erase(REQ, 'run2', erase_file=True))
         self.assertTrue(result['ok'])
         self.assertFalse(os.path.exists(target))
 
@@ -164,7 +176,7 @@ class EraseFileGuardTests(unittest.TestCase):
         with open(part, 'wb') as f:
             f.write(b'y' * 8)
         os.remove(target)
-        result = asyncio.run(self.erase('err1', erase_file=True))
+        result = asyncio.run(self.erase(REQ, 'err1', erase_file=True))
         self.assertTrue(result['ok'])
         self.assertFalse(os.path.exists(part))
 
@@ -175,8 +187,8 @@ class WorkerSpawnWindowTests(unittest.TestCase):
 
     def setUp(self):
         self._saved_modules = {name: sys.modules.get(name) for name in
-                               ('app', 'app.database', 'app.db_manager',
-                                'app.routers.download_jobs')}
+                               ('app', 'app.database', 'app.db_manager', 'app.helpers',
+                                'app.security_events', 'app.routers.download_jobs')}
         self.addCleanup(self._restore_modules)
 
         self._tmp = tempfile.TemporaryDirectory()

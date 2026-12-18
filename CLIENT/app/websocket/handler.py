@@ -17,9 +17,8 @@ Coordinates:
 import asyncio
 import json
 import logging
-from typing import Set
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
 from app.helpers import get_ws_client_ip
 from app.prompts import (
@@ -27,6 +26,7 @@ from app.prompts import (
     with_response_language_tag, with_show_images_rule,
 )
 from app.schemas import WebSocketChatMessage
+from app.workspace_access import authorize_workspace
 from app.workspace_tree import is_workspace_id
 from client_config import load_search_engines
 
@@ -88,7 +88,6 @@ def create_websocket_handler(
     tool_orchestrator,
     stop_events: dict,
     bus=None,
-    api_keys: Set[str] | None = None,
 ):
     """Factory function that creates the WebSocket chat handler.
 
@@ -100,7 +99,6 @@ def create_websocket_handler(
         agent: The agent DNA instance.
         tool_orchestrator: Tool orchestrator instance.
         stop_events: Dict mapping conv_id -> asyncio.Event for stop control.
-        api_keys: Set of valid API keys for authentication.
 
     Returns:
         The websocket_chat async function.
@@ -129,15 +127,15 @@ def create_websocket_handler(
         """
         # authenticate_websocket / release_websocket_session are imported at factory level
         # (see create_websocket_handler) so the finally-block of websocket_chat can also see them.
-        email_param = websocket.query_params.get("email", "").strip()
-        authenticated, ws_key, ws_session_id = await authenticate_websocket(websocket, api_keys, email=email_param)
+        # (2026-12-18) The KEY comes from the first WS frame, not the URL; the function also
+        # ACCEPTS the socket, so every branch below runs on an accepted connection.
+        authenticated, ws_key, ws_session_id = await authenticate_websocket(websocket)
         if not authenticated:
             # Connection already closed by authenticate_websocket
             return None
 
         if not is_workspace_id(conv_id):
             try:
-                await websocket.accept()
                 await send_error(
                     websocket, "This workspace ID is out of date. Reload the page and reopen the workspace.", code=409
                 )
@@ -147,9 +145,22 @@ def create_websocket_handler(
                     release_websocket_session(ws_key, session_id=ws_session_id)
             return None
 
-        await websocket.accept()
-
         client_ip = get_ws_client_ip(websocket)
+
+        # (2026-12-18) Workspace ownership gate - the SAME rule the HTTP routers enforce
+        # (app.workspace_access). Runs BEFORE register/attach: a caller who only
+        # knows the conv_id must never reach the chat's channel, its replayed frames, its
+        # stored history or the agent's tools. 404 = unknown workspace, 403 = another client's.
+        try:
+            authorize_workspace(conv_id, client_ip, surface="websocket")
+        except HTTPException as exc:
+            try:
+                await send_error(websocket, exc.detail, code=exc.status_code)
+                await websocket.close(code=1008)
+            finally:
+                if ws_key:
+                    release_websocket_session(ws_key, session_id=ws_session_id)
+            return None
 
         register_connection(websocket, client_ip=client_ip, conv_id=conv_id)
 
@@ -159,7 +170,6 @@ def create_websocket_handler(
 
         logger.debug(f"WebSocket connected for conversation at {client_ip}")
 
-        stop_event = asyncio.Event()
         # (2026-09-08 multi-chat) this connection SUBSCRIBES to the chat's channel:
         # generation runs as a background task owned by the ChatBus, so switching chats
         # in the browser never kills another chat's session. The channel owns the stop
@@ -220,8 +230,8 @@ def create_websocket_handler(
 
         Handles: field extraction, stop/capture reset, /search short-circuit, media file
         processing, user-message persistence and history load/trim, role-based tool
-        filtering. Returns the prepared dict, or None when the message was fully handled
-        by /search (caller should just `continue`).
+        filtering. Returns the prepared dict, or None when no turn may start - the /search
+        command handled the message, or the workspace row is gone (caller just `continue`s).
 
         Mutates ctx in place for shared per-connection state: response_in_progress, history.
         """
@@ -291,13 +301,26 @@ def create_websocket_handler(
         # with request_tools.
         # --- Save user message ---
         changed_titles = []
-        await asyncio.to_thread(
-            save_user_message,
-            db_path, cid, user_msg,
-            media_urls=media_files,
-            file_contents=file_contents,
-            on_title_changed=changed_titles.append,
-        )
+        try:
+            await asyncio.to_thread(
+                save_user_message,
+                db_path, cid, user_msg,
+                media_urls=media_files,
+                file_contents=file_contents,
+                on_title_changed=changed_titles.append,
+            )
+        except RuntimeError as e:
+            # The workspace row is gone (deleted while this socket was open) and db_ops
+            # refuses to re-create it. The DB text is internal - log it, tell the UI only
+            # what the user can act on, and drop this turn.
+            logger.warning(f"[WS] Message not saved for conv={cid}: {e}")
+            await send_error(
+                ws,
+                "This workspace no longer exists. Reload the page and create a new workspace.",
+                code=404,
+            )
+            ctx["response_in_progress"] = False
+            return None
         if changed_titles:
             frame = {"type": "workspace_title_changed"}
             channel = bus.channels.get(cid) if bus is not None else None
@@ -361,6 +384,12 @@ def create_websocket_handler(
             "file_contents": file_contents,
             "media_files": media_files,
             "ollama_tools": ollama_tools,
+            # the SUBMITTING connection's key: the turn runs in the background and must
+            # use this user's credential (not whichever key connected to the bus first)
+            "ws_key": ws_key,
+            # the SUBMITTING connection's IP: the download jobs this turn queues are
+            # stamped with it (a legacy workspace row has no owner to copy)
+            "client_ip": client_ip,
         }
 
 

@@ -19,6 +19,11 @@
 aiohttp==3.14.3
 beautifulsoup4==4.12.2
 
+# cryptography: fingerprints a .pem/.crt relay pin file (app/providers/coolems_client/
+# ssl_pinning.py). Without it ONLY the 'sha256/<b64>' pin form works and a pin-file
+# path fails closed with a warning that looks like a bad certificate.
+cryptography==50.0.1
+
 # ddgs: the DuckDuckGo provider of web_search (tools/web_tools/_search_providers.py).
 # Same pin as the SERVER requirements.txt. Without it the ddgs provider reports
 # 'package not installed' on the CLIENT, which was the case here until 2026-11-06.
@@ -51,6 +56,10 @@ pyautogui==0.9.54
 comtypes==1.4.6
 
 pillow==12.3.0   # image downscaling for attached vision images (encode_image_to_base64)
+
+# psutil: interface-list fallback for LAN-IP auto-detection (client_config/config.py
+# _get_local_lan_ip). Without it a failed UDP-probe falls all the way back to localhost.
+psutil==7.2.2
 pydantic==2.13.3
 pytest==9.0.3
 python-multipart==0.0.32
@@ -58,6 +67,11 @@ pytz==2024.1
 requests==2.31.0
 starlette==1.6.0
 urllib3==2.6.3
+
+# uvicorn: serves the FastAPI app over HTTP for the headless path of desktop.py - always on
+# POSIX (shell/posix_bootstrap.py installs this same pin) and on Windows only with the
+# --web_interface flag. The native WebView2 shell calls the ASGI app in-process instead.
+uvicorn[standard]==0.50.1
 websockets==12.0
 
 # pywebview: the desktop shell (shell/) renders the UI in the Windows WebView2 control.

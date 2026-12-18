@@ -51,6 +51,10 @@ class EnqueueResult:
     retryable: bool = False
     retry_after_sec: int = 0
     model_key: str = ""
+    # True when the request never entered the queue because its connection/stop signal
+    # was gone (transport-caused, not the user's fault): the caller refunds the
+    # rate-limit token it consumed for this frame.
+    refund: bool = False
 
 
 class _LegacyQueueView:
@@ -185,7 +189,7 @@ class RequestQueue:
         the user and no backend is blamed.
         """
         if req.is_cancelled():
-            return EnqueueResult(False, "already cancelled", model_key=req.model_key)
+            return EnqueueResult(False, "already cancelled", model_key=req.model_key, refund=True)
         if not req.model_key:
             return EnqueueResult(False, "no model specified in the request", model_key="")
 
@@ -198,7 +202,7 @@ class RequestQueue:
                 # Check on every wake-up, even when capacity has just become available.
                 if req.is_cancelled() or getattr(req.sink, "is_closed", False):
                     return EnqueueResult(False, "request cancelled or connection closed",
-                                         model_key=key)
+                                         model_key=key, refund=True)
                 if len(self._by_model.get(key, ())) < self._max_pending:
                     break
                 remaining = deadline - loop.time()
