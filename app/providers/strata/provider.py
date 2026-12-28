@@ -176,6 +176,9 @@ class StrataProvider(LlamaProvider):
                 temperature=temperature,
                 headers=self._headers,
                 thinking_mode=enable_thinking if isinstance(enable_thinking, str) else None,
+                # Strata's MODEL_CARD_SAMPLING picks thinking vs non-thinking sampling per
+                # model; the app's temperature/top_p defaults would override it.
+                omit_sampling=True,
             )
         except Exception as exc:  # noqa: BLE001 - re-worded below, never swallowed
             raise self._strata_error(exc) from exc

@@ -16,6 +16,7 @@
 !/_strata_common.ps1
 !/STRATA_GET_GGUF.bat
 !/ZZZ_STRATA_GGUF.bat
+!/ZZZ_STRATA_QWEN38_FN_NVFP4_GPTQ.bat
 
 # control\: the tree stays out (guarded by control\.gitignore too), but its
 # .gitignore itself must be tracked so the rule ships with the repo.

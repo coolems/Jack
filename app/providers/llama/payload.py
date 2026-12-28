@@ -26,12 +26,17 @@ def build_llama_payload(
     presence_penalty: Optional[float] = None,
     thinking_kwargs: Dict = None,
     cache_prompt: bool = False,
+    omit_sampling: bool = False,
 ) -> Dict:
     """Build an OpenAI-compatible /v1/chat/completions payload.
 
     thinking_kwargs: chat_template_kwargs for reasoning control, already translated to this
     model's vocabulary by ThinkingPolicy. payload.py never invents a kwarg - a strict
     template raises on an undeclared variable - so empty/None sends no thinking keys.
+
+    omit_sampling: drop temperature/top_p/top_k/min_p so the endpoint's own per-model
+    sampling applies (Strata's MODEL_CARD_SAMPLING: different values for thinking vs
+    non-thinking). Sending the app defaults would override those.
     """
     # Use config defaults if not explicitly overridden
     if temperature is None:
@@ -54,13 +59,18 @@ def build_llama_payload(
         "model": model,
         "messages": messages,
         "stream": stream,
-        "temperature": temperature,
         "max_tokens": max_tokens,
-        # ---- Sampling parameters optimized for reliable task completion ----
-        "top_p": top_p,
-        "top_k": top_k,
-        "min_p": min_p,
     }
+
+    # ---- Sampling ----
+    # Sent unless the endpoint owns the per-model values (omit_sampling=True): a request
+    # field always wins over Strata's model card, so omitting them lets the card pick the
+    # thinking vs non-thinking sampling for the loaded model.
+    if not omit_sampling:
+        payload["temperature"] = temperature
+        payload["top_p"] = top_p
+        payload["top_k"] = top_k
+        payload["min_p"] = min_p
 
     # Only when asked for: an omitted field lets the endpoint's server default apply.
     # (Basalt: per-request fields win over the config's presence-penalty, so sending 0.0

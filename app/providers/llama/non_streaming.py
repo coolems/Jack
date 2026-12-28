@@ -24,12 +24,15 @@ async def chat_non_streaming(
     temperature: float = 0.7,
     headers: Optional[dict] = None,
     thinking_mode: Optional[str] = None,
+    omit_sampling: bool = False,
 ) -> str:
     """One non-streaming llama.cpp completion via the shared async client pool.
 
     headers: per-request headers (Bearer auth); None keeps the plain llama.cpp request.
     thinking_mode: canonical reasoning level ("none"/"low"/"medium"/"high") translated by the
     serving node's ThinkingPolicy; None sends no thinking keys.
+    omit_sampling: drop temperature/top_p/top_k/min_p so the endpoint's own sampling applies
+    (Strata's MODEL_CARD_SAMPLING).
     """
     messages = convert_messages_for_vision(messages)
 
@@ -43,6 +46,7 @@ async def chat_non_streaming(
         temperature=temperature,
         max_tokens=CONTEXT_WINDOW_TOKENS,
         thinking_kwargs=thinking_kwargs,
+        omit_sampling=omit_sampling,
     )
 
     try:

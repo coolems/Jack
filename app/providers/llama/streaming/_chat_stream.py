@@ -274,6 +274,9 @@ async def chat_stream(
         # Prompt KV-cache reuse is a llama.cpp extension; Strata reuses this same
         # chat_stream with provider_name="strata", so gate it to the real llama path.
         cache_prompt=(provider_name == "llama"),
+        # Strata's MODEL_CARD_SAMPLING owns sampling per model and thinking state; the
+        # app's temperature/top_p/top_k/min_p would override it on every request.
+        omit_sampling=(provider_name == "strata"),
     )
 
     if tools:

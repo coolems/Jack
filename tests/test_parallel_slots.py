@@ -169,10 +169,19 @@ def _bat_knobs():
 
 
 def _strata_8081():
+    """The LOCAL endpoint the Gemma bat starts (127.0.0.1:8081).
+
+    A remote node may also listen on 8081 on another host (it has its own slot count),
+    so match host as well as port - the coherence check is about the local endpoint.
+    """
     entries = json.loads(
         (ROOT / "config" / "strata_servers.json").read_text(encoding="utf-8")
     )
-    return next(entry for entry in entries if entry.get("port") == 8081)
+    local = [entry for entry in entries
+             if entry.get("port") == 8081
+             and str(entry.get("host", "")).lower() in ("127.0.0.1", "localhost", "::1")]
+    assert local, "strata_servers.json has no local 8081 endpoint (127.0.0.1:8081)"
+    return local[0]
 
 
 def test_shipped_config_is_coherent_for_the_shipped_parallel_sessions():
