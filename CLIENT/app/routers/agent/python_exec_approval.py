@@ -12,6 +12,7 @@ generation task, so a plain set_result is safe.
 """
 
 from typing import Dict
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -74,6 +75,13 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
         # Ownership gate: only the workspace's own client may abort its running call.
         authorize_workspace(conv_id, get_client_ip(request), surface="agent")
         from app.chat_bus import pyexec_abort
+
+        # (2026-12-18) The UI builds this URL with encodeURIComponent(call_id): the ':'
+        # of the "<conv8>:<hex8>" call id arrives as %3A on the Windows in-process ASGI
+        # host (shell/app_host.py keeps scope["path"] percent-encoded; uvicorn unquotes),
+        # so decode it here or the registry lookup misses a LIVE call and the Abort
+        # button settles on "finished" without stopping anything.
+        call_id = unquote(call_id)
 
         if pyexec_abort.abort(conv_id, call_id):
             return {"status": "ok", "message": "Abort signalled"}

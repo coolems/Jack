@@ -139,6 +139,59 @@ def test_endpoint_404_after_call_finished(client, registry):
     assert resp.status_code == 404
 
 
+def _post_raw_encoded_path(app, path):
+    """POST *path* AS-IS (percent-encoded, not decoded) into the ASGI app.
+
+    Same scope shell/app_host.py builds for the Windows in-process host:
+    scope["path"] = urlsplit(path).path stays percent-encoded (uvicorn unquotes it).
+    Starlette matches the route on that string and hands the raw "%3A" to the endpoint."""
+    import asyncio
+
+    async def run():
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1", "method": "POST", "scheme": "https",
+            "path": path, "raw_path": path.encode("latin-1"), "query_string": b"",
+            "root_path": "", "state": {},
+            "headers": [(b"host", b"127.0.0.1"), (b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 0), "server": ("127.0.0.1", 443),
+        }
+        sent = {"body": False}
+
+        async def receive():
+            if not sent["body"]:
+                sent["body"] = True
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+            return {"type": "http.disconnect"}
+
+        out = {"status": None, "body": b""}
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                out["status"] = message["status"]
+            elif message["type"] == "http.response.body":
+                out["body"] += message.get("body", b"")
+
+        await app(scope, receive, send)
+        return out
+
+    return asyncio.run(run())
+
+
+def test_endpoint_finds_live_call_when_call_id_is_percent_encoded(client, registry):
+    """The UI URL-encodes the call id: the ':' of "<conv8>:<hex8>" travels as %3A.
+
+    On the Windows desktop shell the in-process ASGI host does not unquote scope["path"]
+    (shell/app_host.py), so the endpoint saw "abcd1234%3Adeadbeef" instead of the
+    registered "abcd1234:deadbeef" -> 404 -> the Abort button read "finished" and the
+    call kept running (2026-12-18). The endpoint unquotes before the registry lookup."""
+    ev = registry.register("conv-z", "abcd1234:deadbeef")
+    res = _post_raw_encoded_path(client.app, "/api/pyexec-abort/conv-z/abcd1234%3Adeadbeef")
+    assert res["status"] == 200
+    assert b'"ok"' in res["body"]
+    assert ev.is_set()
+
+
 # ---------------------------------------------------------------- ownership --
 
 def test_endpoint_refuses_foreign_workspace_before_aborting(client, registry, guard):
