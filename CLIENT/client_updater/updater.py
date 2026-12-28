@@ -152,11 +152,20 @@ def build_candidates(settings: dict, root: str) -> list:
         if a not in addresses:
             addresses.append(a)
     direct_verify = bool(settings.get("direct_verify_ssl_certs", False))
+    direct_pin = str(settings.get("direct_cert_pin_fingerprint") or "").strip()
     for addr in addresses:
         host, port = _split_host_port(addr, DEFAULT_DIRECT_PORT)
-        ctx = _verifying_context(root) if direct_verify else _unverified_context()
+        if direct_pin.startswith("sha256/"):
+            # (2026-12-18 H1) exact-fingerprint pin for the DIRECT link (same settings.json
+            # value the main client reads); the pin is the whole trust decision, so the
+            # chain check stays off (mirrors the relay-pin candidate below).
+            ctx, pin = _unverified_context(), direct_pin
+        elif direct_verify:
+            ctx, pin = _verifying_context(root), ""
+        else:
+            ctx, pin = _unverified_context(), ""
         candidates.append({"kind": "direct", "host": host, "port": port,
-                           "ssl_context": ctx, "pin": ""})
+                           "ssl_context": ctx, "pin": pin})
 
     relay_host = str(settings.get("relay_host") or "").strip()
     if settings.get("use_relay") is True and relay_host:

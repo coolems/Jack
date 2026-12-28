@@ -139,6 +139,7 @@ async def _bootstrap_fetch_once() -> dict | None:
         get_web_relay_address,
         get_relay_verify_ssl_certs,
         get_relay_cert_pin_fingerprint,
+        get_direct_cert_pin_fingerprint,
         WEB_RELAY_DEFAULT_PORT,
         COOLEMS_DIRECT_WS_PORT,
         WS_HANDSHAKE_TIMEOUT,
@@ -146,7 +147,6 @@ async def _bootstrap_fetch_once() -> dict | None:
         WEB_RELAY_HEARTBEAT_INTERVAL,
         WEB_RELAY_HEARTBEAT_TIMEOUT,
         COOLEMS_DIRECT_VERIFY_SSL_CERTS,
-        COOLEMS_SERVER_CERT_PATH,
         )
     from app.providers.coolems_client import (
         _build_websocket_url,
@@ -154,20 +154,13 @@ async def _bootstrap_fetch_once() -> dict | None:
         apply_auth_info,
         connect_with_failover,
     )
-    from app.providers.coolems_client.ssl_helper import (
-        _build_verifying_ssl_context,
-        _build_no_verify_ssl_context,
-    )
+    from app.providers.coolems_client.ssl_helper import _build_direct_ssl_context
     from app.keys import load_coolems_api_key
 
     # Determine the ordered URL + SSL candidate list (mirrors CoolemsClientProvider._get_ws_candidates).
     # Direct mode gets ONE candidate per configured address - local first, failover order.
     def _direct_ssl():
-        return (
-            _build_verifying_ssl_context(COOLEMS_SERVER_CERT_PATH)
-            if COOLEMS_DIRECT_VERIFY_SSL_CERTS
-            else _build_no_verify_ssl_context()
-        )
+        return _build_direct_ssl_context(COOLEMS_DIRECT_VERIFY_SSL_CERTS, get_direct_cert_pin_fingerprint())
 
     # (2026-09-23) Relay mode: the RELAY address from settings.json is the ONLY input -
     # no home-SERVER address involved. Fail-closed like every other relay path:
@@ -318,6 +311,74 @@ def _refresh_phase(budget: float) -> None:
     _status["phase"] = "bootstrapping" if has_key else "waiting_key"
     _status["budget_sec"] = float(budget)
 
+def _host_of_address(addr: str) -> str:
+    """Host part of a 'host[:port]' / '[v6]:port' address string, lowercased."""
+    a = str(addr or "").strip()
+    if a.startswith("["):
+        end = a.find("]")
+        return (a[1:end] if end != -1 else a.strip("[]")).strip().lower()
+    if ":" in a:
+        return a.rsplit(":", 1)[0].strip().lower()
+    return a.lower()
+
+
+def _is_loopback_host(host: str) -> bool:
+    """True when *host* names the loopback interface (localhost / 127.0.0.0/8 / ::1)."""
+    import ipaddress as _ip
+    h = str(host or "").strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return _ip.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+_direct_tls_warned = False
+
+
+def _warn_unverified_direct_tls_once() -> None:
+    """LOUD startup warning when the DIRECT link runs without certificate verification (H1).
+
+    Direct mode is encrypted, but by default the CLIENT accepts ANY certificate the SERVER
+    presents (COOLEMS_DIRECT_VERIFY_SSL_CERTS=False, no direct_cert_pin_fingerprint): on a
+    shared/routed network an on-path attacker can impersonate the SERVER and capture the
+    API key from the first auth frame. On a trusted LAN this is the documented trade-off.
+    Silent for loopback-only targets (nothing leaves this machine) and for relay mode.
+    """
+    global _direct_tls_warned
+    if _direct_tls_warned:
+        return
+    try:
+        from client_config import (
+            get_connection_mode, get_server_address_list, get_direct_cert_pin_fingerprint,
+            COOLEMS_DIRECT_VERIFY_SSL_CERTS, COOLEMS_CLIENT_SERVER_ADDRESS,
+        )
+        if get_connection_mode() != "direct":
+            return
+        if COOLEMS_DIRECT_VERIFY_SSL_CERTS or get_direct_cert_pin_fingerprint():
+            return
+        addrs = [a for a in get_server_address_list() if a] or [COOLEMS_CLIENT_SERVER_ADDRESS]
+        non_local = [a for a in addrs if not _is_loopback_host(_host_of_address(a))]
+        if not non_local:
+            return
+        _direct_tls_warned = True
+        logger.warning(
+            "[CLIENT] SECURITY: direct-mode TLS certificate verification is OFF "
+            "(COOLEMS_DIRECT_VERIFY_SSL_CERTS=False, no direct_cert_pin_fingerprint) for "
+            "non-local SERVER address(es) %s. The link is encrypted but the certificate is not "
+            "authenticated: on a shared or routed network an on-path attacker can impersonate the "
+            "SERVER and capture the API key from the first auth frame. On a trusted LAN this is "
+            "the documented trade-off. Fix: set direct_cert_pin_fingerprint in "
+            "CLIENT/client_config/settings.json to the SHA-256 pin the SERVER logs at startup, or "
+            "copy the SERVER cert to CLIENT/certs/server_ca.crt and set "
+            "COOLEMS_DIRECT_VERIFY_SSL_CERTS = True.",
+            ", ".join(non_local),
+        )
+    except Exception as e:  # a warning must never break the boot
+        logger.debug(f"[CLIENT] direct TLS warning skipped: {type(e).__name__}: {e}")
+
+
 def _all_addresses_loopback() -> bool:
     """True when EVERY configured SERVER address is a loopback one (LAN hint).
 
@@ -332,21 +393,10 @@ def _all_addresses_loopback() -> bool:
         return False  # cannot tell - do not print a possibly-wrong hint
     if not addrs:
         return False
-    import ipaddress as _ip
-
-    def _host_of(addr: str) -> str:
-        h = addr[1:addr.find("]")] if addr.startswith("[") else (addr.rsplit(":", 1)[0] if ":" in addr else addr)
-        return h.strip().lower()
-
     for a in addrs:
-        h = _host_of(a)
-        if h in ("localhost", "::1"):
+        if _is_loopback_host(_host_of_address(a)):
             continue
-        try:
-            if not _ip.ip_address(h).is_loopback:
-                return False
-        except ValueError:
-            return False  # hostname we cannot resolve here - assume non-local, stay quiet
+        return False  # non-local host (or a hostname we cannot resolve here - stay quiet)
     return True
 
 async def bootstrap_framework() -> dict | None:
@@ -361,6 +411,9 @@ async def bootstrap_framework() -> dict | None:
     or None once the budget is exhausted.
     Raises ConnectionError on a protocol mismatch: fatal, do not retry.
     """
+    # (H1) loud one-time notice when direct mode would run with an unverified TLS cert.
+    _warn_unverified_direct_tls_once()
+
     from client_config import (
         BOOTSTRAP_MAX_WAIT_SEC,
         BOOTSTRAP_RETRY_INITIAL_DELAY,

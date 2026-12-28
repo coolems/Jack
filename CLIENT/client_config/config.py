@@ -381,6 +381,20 @@ def get_relay_cert_pin_fingerprint() -> str:
         return ""
 
 
+def get_direct_cert_pin_fingerprint() -> str:
+    """Direct-mode certificate pin - settings.json 'direct_cert_pin_fingerprint' (default '').
+
+    Opt-in authentication for the DIRECT (LAN) link: same formats as the relay pin
+    ("sha256/<base64-of-DER>" or a .pem/.crt path). When set, the CLIENT accepts only the
+    SERVER certificate with this fingerprint - how the auto-generated self-signed cert is
+    trusted without a CA (H1).
+    """
+    try:
+        return str(_load_settings().get("direct_cert_pin_fingerprint") or "").strip()
+    except Exception:
+        return ""
+
+
 def get_web_relay_address() -> Optional[str]:
     """Host and port of the web relay.
 
@@ -644,6 +658,15 @@ BOOTSTRAP_ATTEMPT_TIMEOUT: float = 60.0     # per-attempt ceiling so a hung hand
 #   relay_cert_pin_fingerprint: str (default "") - "sha256/<base64-of-DER>" pin or path to
 #       the relay .pem/.crt; every other certificate is rejected at handshake time, before
 #       any API key crosses the wire.
+# (2026-12-18 H1) DIRECT mode (LAN link) defaults to NO certificate verification: the SERVER
+# serves an auto-generated self-signed cert that no CA vouches for, and this keeps existing
+# installs working. The link is still encrypted, but on a shared/routed network an on-path
+# attacker can present any certificate and capture the API key from the first auth frame -
+# a startup warning is logged when that applies. Opt-in fixes:
+#   * 'direct_cert_pin_fingerprint' in settings.json (same "sha256/<base64-of-DER>" format,
+#     or a .pem/.crt path) - authenticates the SERVER's exact certificate, no CA needed;
+#     read live by get_direct_cert_pin_fingerprint();
+#   * or COOLEMS_DIRECT_VERIFY_SSL_CERTS = True + the SERVER cert in CLIENT/certs/server_ca.crt.
 COOLEMS_DIRECT_VERIFY_SSL_CERTS: bool = False
 
 # Path to the SERVER's CA certificate file for TLS verification.

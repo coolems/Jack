@@ -31,6 +31,32 @@ def _build_no_verify_ssl_context() -> ssl_mod.SSLContext:
     return ctx
 
 
+def _build_direct_ssl_context(verify_certs, pin_fingerprint) -> ssl_mod.SSLContext:
+    """SSL context for DIRECT-mode connections (LAN link to the SERVER).
+
+    Trust order:
+      1. a usable 'direct_cert_pin_fingerprint' (settings.json) - exact SHA-256 pin of the
+         SERVER certificate; authenticates the auto-generated self-signed cert, no CA needed;
+      2. verify_certs (COOLEMS_DIRECT_VERIFY_SSL_CERTS) - CA verification via
+         COOLEMS_SERVER_CERT_PATH;
+      3. else the legacy UNVERIFIED context (CERT_NONE) - the documented trusted-LAN
+         trade-off. The startup warning in bootstrap.py flags non-loopback targets.
+    """
+    if pin_fingerprint:
+        ctx = _build_pinned_ssl_context(pin_fingerprint)
+        if ctx is not None:
+            return ctx
+        logger.warning(
+            "[TLS-PIN] direct_cert_pin_fingerprint unusable (%r) - falling back to the "
+            "direct-mode default TLS policy", str(pin_fingerprint)[:48])
+    if verify_certs:
+        from client_config import COOLEMS_SERVER_CERT_PATH  # lazy: ssl_helper must stay import-light
+        logger.info("[TLS] Direct mode: certificate verification ENABLED")
+        return _build_verifying_ssl_context(COOLEMS_SERVER_CERT_PATH)
+    logger.debug("[TLS] Direct mode: certificate verification DISABLED")
+    return _build_no_verify_ssl_context()
+
+
 # ---------------------------------------------------------------------------
 # (2026-09-23 v4) FAIL-CLOSED relay TLS builder.
 # The web relay runs on a PUBLIC host - the client->relay link is internet-facing,

@@ -36,6 +36,8 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
             settings.setdefault("relay_port", "")
             settings["relay_verify_ssl_certs"] = settings.get("relay_verify_ssl_certs") is True
             settings["relay_cert_pin_fingerprint"] = str(settings.get("relay_cert_pin_fingerprint") or "")
+            # (2026-12-18 H1) direct-mode certificate pin (opt-in authentication of the LAN link)
+            settings["direct_cert_pin_fingerprint"] = str(settings.get("direct_cert_pin_fingerprint") or "")
 
             # (2026-10-02) Runtime tab: python_exec dialog behavior + auto-approve delay.
             # Read live from settings.json so the UI always shows the current values.
@@ -94,7 +96,8 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
             # Connection target before this save - a change retires the persistent chat
             # sockets below so the NEXT chat dials the new address / mode.
             _conn_keys = ("use_relay", "relay_host", "relay_port", "relay_verify_ssl_certs",
-                          "relay_cert_pin_fingerprint", "server_address", "server_addresses")
+                          "relay_cert_pin_fingerprint", "direct_cert_pin_fingerprint",
+                          "server_address", "server_addresses")
             _conn_before = {k: current.get(k) for k in _conn_keys}
 
             def _validate_addr(addr):
@@ -132,6 +135,16 @@ def register(router: APIRouter, provider, model_name: str, api_timeout: int,
                         content={"detail": "relay_cert_pin_fingerprint must be 'sha256/<base64>' or a path to a .pem/.crt file"}
                     )
                 current["relay_cert_pin_fingerprint"] = pin
+
+            # (2026-12-18 H1) Direct-mode cert pin: same accepted shapes as the relay pin.
+            if "direct_cert_pin_fingerprint" in data:
+                pin = str(data.get("direct_cert_pin_fingerprint") or "").strip()
+                if pin and not pin.lower().startswith("sha256/") and not pin.lower().endswith((".pem", ".crt")):
+                    return JSONResponse(
+                        status_code=400,
+                        content={"detail": "direct_cert_pin_fingerprint must be 'sha256/<base64>' or a path to a .pem/.crt file"}
+                    )
+                current["direct_cert_pin_fingerprint"] = pin
 
             if "relay_host" in data:
                 relay_host = str(data.get("relay_host") or "").strip()

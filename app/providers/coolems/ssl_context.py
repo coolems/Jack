@@ -18,6 +18,37 @@ def _config_dir() -> str:
                                          "..", "..", "..", "config"))
 
 
+def direct_ws_cert_file(cert_path: str = "", key_path: str = "") -> str:
+    """Path of the certificate the direct WS listener serves (user-provided or generated)."""
+    if cert_path and key_path:
+        return cert_path
+    return os.path.join(_config_dir(), "coolems_direct_ws_cert.pem")
+
+
+def direct_ws_cert_fingerprint(cert_path: str = "", key_path: str = "") -> str:
+    """'sha256/<base64-of-DER-hash>' of the direct WS certificate, or '' when unreadable.
+
+    This is the value CLIENT/client_config/settings.json 'direct_cert_pin_fingerprint'
+    accepts (same format as the relay pin), so the generated self-signed cert can be
+    pinned without a CA. Stdlib-only: the PEM body IS the base64 DER certificate.
+    """
+    try:
+        import base64
+        import hashlib
+        with open(direct_ws_cert_file(cert_path, key_path), "rb") as fh:
+            pem = fh.read().decode("ascii", "ignore")
+        begin = pem.find("-----BEGIN CERTIFICATE-----")
+        end = pem.find("-----END CERTIFICATE-----")
+        if begin == -1 or end == -1 or end < begin:
+            return ""
+        body = "".join(pem[begin + len("-----BEGIN CERTIFICATE-----"):end].split())
+        der = base64.b64decode(body)
+        return "sha256/" + base64.b64encode(hashlib.sha256(der).digest()).decode()
+    except Exception as e:
+        logger.debug(f"[SERVER] Could not fingerprint the direct WS certificate: {e}")
+        return ""
+
+
 def _existing_cert_is_usable(cert_file: str, key_file: str) -> bool:
     """True when a previously generated self-signed pair can be reused as-is.
 

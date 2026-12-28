@@ -38,6 +38,47 @@ logger = logging.getLogger("COOLEMS.Provider.CoolemsServer")
 _MODULE_T0 = time.monotonic()
 
 
+def _is_loopback_host(host: str) -> bool:
+    """True when *host* names the loopback interface (localhost / 127.0.0.0/8 / ::1)."""
+    import ipaddress
+    h = str(host or "").strip().strip("[]").lower()
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _warn_unverified_direct_tls(host: str, cert_path: str, key_path: str) -> None:
+    """LOUD startup notice: direct WS binds a non-loopback address with unverified-by-default TLS.
+
+    The listener serves a self-signed cert (auto-generated unless COOLEMS_DIRECT_WS_CERT_PATH
+    is set) while CLIENTs verify it only when configured (COOLEMS_DIRECT_VERIFY_SSL_CERTS /
+    direct_cert_pin_fingerprint): encrypted but unauthenticated - an on-path attacker on a
+    shared/routed network can impersonate this SERVER and steal the API key from the first
+    auth frame. On a trusted LAN this is the documented trade-off. ERROR level on purpose:
+    the default LOG_MODE ("min") drops WARNING records at the logger level, and this is the
+    one line an operator must not miss. Prints the certificate's SHA-256 pin.
+    """
+    from .ssl_context import direct_ws_cert_fingerprint
+    pin = direct_ws_cert_fingerprint(cert_path, key_path)
+    what = ("the auto-generated self-signed certificate" if not (cert_path and key_path)
+            else "its TLS certificate")
+    pin_hint = (f'set direct_cert_pin_fingerprint="{pin}" in CLIENT/client_config/settings.json'
+                if pin else "set direct_cert_pin_fingerprint in CLIENT/client_config/settings.json")
+    logger.error(
+        "[SERVER][SECURITY] Direct WS listener binds %s (not loopback) and serves %s, which "
+        "CLIENTs do NOT verify by default (COOLEMS_DIRECT_VERIFY_SSL_CERTS=False, no "
+        "direct_cert_pin_fingerprint). The link is encrypted but unauthenticated: on a shared or "
+        "routed network an on-path attacker can impersonate this SERVER and capture the API key "
+        "from the first auth frame. On a trusted LAN this is the documented trade-off. To pin this "
+        "certificate %s (or enable CA verification with COOLEMS_DIRECT_VERIFY_SSL_CERTS=True + "
+        "CLIENT/certs/server_ca.crt).",
+        host, what, pin_hint,
+    )
+
+
 class CoolemsServerProvider(BaseProvider):
 
     def __init__(self, api_url: str, timeout: int = PROVIDER_DEFAULT_TIMEOUT):
@@ -166,6 +207,7 @@ class CoolemsServerProvider(BaseProvider):
         from .port_rescue import is_port_bind_conflict, resolve_port_conflict
 
         max_bind_attempts = 3
+        tls_notice_logged = False
         for attempt in range(1, max_bind_attempts + 1):
             try:
                 async with websockets.serve(
@@ -180,6 +222,12 @@ class CoolemsServerProvider(BaseProvider):
                     lifecycle(logger, "[SERVER] Listening on %s://%s:%s (boot took %.1fs)",
                               scheme, host, port, time.monotonic() - _MODULE_T0)
                     self._listening_event.set()
+
+                    # (2026-12-18 H1) LOUD startup notice when this listener is reachable from
+                    # other machines: CLIENTs do NOT verify the self-signed cert by default.
+                    if not tls_notice_logged and not _is_loopback_host(host):
+                        tls_notice_logged = True
+                        _warn_unverified_direct_tls(host, COOLEMS_DIRECT_WS_CERT_PATH, COOLEMS_DIRECT_WS_KEY_PATH)
 
                     # Run until shutdown flag is set
                     while self._running:

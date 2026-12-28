@@ -26,8 +26,8 @@ from client_config import (
     # Relay TLS knobs live in the preserved settings.json (read live on every connect):
     get_relay_verify_ssl_certs,
     get_relay_cert_pin_fingerprint,
+    get_direct_cert_pin_fingerprint,
     COOLEMS_DIRECT_VERIFY_SSL_CERTS,
-    COOLEMS_SERVER_CERT_PATH,
     COOLEMS_DIRECT_WS_PORT,
     WEB_RELAY_DEFAULT_PORT,
     MODEL_SWITCH_CLIENT_BUDGET_SEC,
@@ -216,25 +216,19 @@ class CoolemsClientProvider(BaseProvider):
 
     def _build_direct_ssl_context(self):
 
-        """SSL context for DIRECT mode (honors COOLEMS_DIRECT_VERIFY_SSL_CERTS)."""
+        """SSL context for DIRECT mode: pin > COOLEMS_DIRECT_VERIFY_SSL_CERTS > unverified.
+
+        'direct_cert_pin_fingerprint' (settings.json, read live) authenticates the SERVER's
+        self-signed cert by exact SHA-256 fingerprint - no CA needed (H1). Without it the
+        legacy COOLEMS_DIRECT_VERIFY_SSL_CERTS / unverified-lan behavior is unchanged."""
 
         if not self._use_direct_ssl:
 
             return None
 
-        from ..ssl_helper import _build_verifying_ssl_context, _build_no_verify_ssl_context
+        from ..ssl_helper import _build_direct_ssl_context as _build_direct_ctx
 
-        if COOLEMS_DIRECT_VERIFY_SSL_CERTS:
-
-            ctx = _build_verifying_ssl_context(COOLEMS_SERVER_CERT_PATH)
-
-            logger.info("[TLS] Direct mode: certificate verification ENABLED")
-
-            return ctx
-
-        logger.debug("[TLS] Direct mode: certificate verification DISABLED")
-
-        return _build_no_verify_ssl_context()
+        return _build_direct_ctx(COOLEMS_DIRECT_VERIFY_SSL_CERTS, get_direct_cert_pin_fingerprint())
 
 
 

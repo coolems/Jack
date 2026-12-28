@@ -39,6 +39,7 @@ from .config import (
     get_web_relay_address,      # relay host[:port] from settings.json (or None)
     get_relay_verify_ssl_certs,     # relay TLS CA verification flag from settings.json
     get_relay_cert_pin_fingerprint, # relay cert pin from settings.json
+    get_direct_cert_pin_fingerprint,  # (H1) direct-mode cert pin from settings.json
     WEB_RELAY_HEARTBEAT_INTERVAL,
     WEB_RELAY_HEARTBEAT_TIMEOUT,
     WS_HANDSHAKE_TIMEOUT,
