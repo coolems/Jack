@@ -49,10 +49,12 @@ set "PRESENCE=1.5"
 set "PENALTY_LAST_N=600"
 rem answer-room: auto (engine default) keeps a quarter of the request's output cap
 rem for the answer and cuts thinking early; 0 = no reserve, N = fixed reserve.
-set "ANSWER_ROOM=0"
+set "ANSWER_ROOM=auto"
+rem idle-park: a conversation with no turn for this long leaves VRAM (cells back to the KV pool and expert cache); 0 = never.
+set "IDLE_SECONDS=900"
 rem free-RAM gate: squeezed to ~52 GiB (53248 MiB); PLE_IO=direct keeps the expert/n-gram data on SSD.
 rem If this still refuses, lower MAX_CONTEXT (shrinks the int8 KV cache) or RAM_RESERVE.
-set "NEED_FREE_MIB=53248"
+set "NEED_FREE_MIB=50248"
 rem PREWARM=0 = engine only.
 set "PREWARM=1"
 set "PREWARM_BLOCK_MIB=8"
@@ -72,6 +74,10 @@ rem ---- preflight ------------------------------------------------------------
 if not exist "%EXE%" ( echo  [x] Engine missing: %EXE% & pause & exit /b 2 )
 if not exist "%PY%" call :make_venv
 if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% and it could not be created - see above. & pause & exit /b 2 )
+rem An update can move uv.lock past the packages this .venv holds, and `basalt serve`
+rem refuses such a tree before it loads anything. Repair it here instead of failing.
+call :check_env "%ROOT%"
+if errorlevel 1 ( echo  [x] The .venv does not match uv.lock and could not be repaired - see above. & pause & exit /b 8 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
     echo      Download: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/tree/main
@@ -119,6 +125,7 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "reasoning-effort": "%REASONING_EFFORT%",
 >> "%CFG%" echo     "presence-penalty": %PRESENCE%,
 >> "%CFG%" echo     "penalty-last-n": %PENALTY_LAST_N%,
+>> "%CFG%" echo     "conversation-idle-seconds": %IDLE_SECONDS%,
 >> "%CFG%" echo     "answer-room": %ANSWER_ROOM_JSON%
 >> "%CFG%" echo   }],
 >> "%CFG%" echo   "engine": {
@@ -160,7 +167,7 @@ echo   engine   v%ENGINEV%  %EXE%
 echo   pack     %PACK%  ^(%PACK_GIB% GiB^)
 echo   cards    %GPU%  mode %GPU_MODE%  context %MAX_CONTEXT%  max-running %MAX_RUNNING%
 echo   kv %KV%  spec %SPEC%  vision %VISION%  ple-io %PLE_IO%  stall %STALL_SECONDS%s
-echo   sampling temp %TEMPERATURE%  effort %REASONING_EFFORT%  presence %PRESENCE%  last-n %PENALTY_LAST_N%  answer-room %ANSWER_ROOM%
+echo   sampling temp %TEMPERATURE%  effort %REASONING_EFFORT%  presence %PRESENCE%  last-n %PENALTY_LAST_N%  answer-room %ANSWER_ROOM%  idle-park %IDLE_SECONDS%s
 echo   reserves vram %VRAM_RESERVE% MiB  ram %RAM_RESERVE% MiB  need free %NEED_FREE_MIB% MiB
 if /i "%PREWARM%"=="0" ( echo   prewarm  off ) else ( echo   prewarm  %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead, log cli\prewarm.log )
 echo   api key  %BASALT_API_KEY%
@@ -251,3 +258,41 @@ if errorlevel 1 (
 )
 echo         .venv created with %PYC% and requirements.txt.
 goto :eof
+
+:check_env
+rem %* = the Basalt tree to check (%ROOT%, or the DAWNC fork's folder). Sets ERRORLEVEL 0
+rem when %PY% holds exactly what that tree's uv.lock pins, 1 when it does not and could
+rem not be repaired. Asks the engine's own check (serve\doctor.py) so the answer is the
+rem one `basalt serve` gives, then repairs with `uv sync --frozen` - which installs from
+rem that same uv.lock - and asks once more.
+set "ENV_TREE=%~1"
+if not defined ENV_TREE set "ENV_TREE=%ROOT%"
+set "ENV_PROB="
+for /f "usebackq delims=" %%p in (`"%PY%" "%ROOT%tools\env_check.py" "%ENV_TREE%" 2^>nul`) do if not defined ENV_PROB set "ENV_PROB=%%p"
+if not defined ENV_PROB exit /b 0
+echo  [warn] the .venv does not match %ENV_TREE%\uv.lock:
+echo         !ENV_PROB!
+echo         repairing with uv sync ...
+where uv >nul 2>nul
+if errorlevel 1 goto :check_env_pip
+set "VIRTUAL_ENV="
+pushd "%ENV_TREE%"
+uv sync --frozen
+popd
+for /f "usebackq delims=" %%p in (`"%PY%" "%ROOT%tools\env_check.py" "%ENV_TREE%" 2^>nul`) do set "ENV_PROB=%%p"
+if not defined ENV_PROB (
+    echo         .venv now matches %ENV_TREE%\uv.lock.
+    exit /b 0
+)
+echo  [warn] still off after uv sync: !ENV_PROB!
+exit /b 1
+:check_env_pip
+echo  [warn] uv is not installed - falling back to pip and requirements.txt.
+"%PY%" -m pip install --disable-pip-version-check --quiet -r "%ROOT%requirements.txt"
+for /f "usebackq delims=" %%p in (`"%PY%" "%ROOT%tools\env_check.py" "%ENV_TREE%" 2^>nul`) do set "ENV_PROB=%%p"
+if not defined ENV_PROB (
+    echo         .venv now matches %ENV_TREE%\uv.lock.
+    exit /b 0
+)
+echo  [x] still off after pip: !ENV_PROB!
+exit /b 1

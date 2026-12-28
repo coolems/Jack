@@ -20,7 +20,9 @@ rem       (release notes, markdown stripped, paged with `more`)
 rem    4. asks first; on yes it copies bin\ serve\ tools\ data\ docs\ to
 rem       _backup\, downloads the release archive, checks its size and sha256,
 rem       unpacks it and mirrors those five folders in, then re-syncs .venv
-rem       from requirements.txt (a missing .venv is created with Python 3.12+).
+rem       from uv.lock with `uv sync --frozen` (pip and requirements.txt when uv
+rem       is missing), and verifies the result against uv.lock. A missing .venv
+rem       is created with Python 3.12+.
 rem       pyproject.toml and uv.lock are copied in too: `basalt serve` checks
 rem       the packages .venv holds against uv.lock and refuses a tree without it.
 rem
@@ -254,11 +256,31 @@ set "PY=%ROOT%.venv\Scripts\python.exe"
 if not exist "%PY%" call :make_venv
 if exist "%PY%" (
     echo.
+    rem uv.lock is what `basalt serve` compares the .venv against, so sync from it
+    rem first; requirements.txt can lag a release behind and leave a stale package.
+    where uv >nul 2>nul
+    if errorlevel 1 goto :resync_pip
+    echo  syncing .venv from uv.lock ^(uv sync --frozen^) ...
+    set "VIRTUAL_ENV="
+    pushd "%ROOT%"
+    call uv sync --frozen
+    popd
+    if errorlevel 1 goto :resync_pip
+    goto :resync_done
+:resync_pip
     echo  syncing .venv from requirements.txt ...
     "%PY%" -m pip install --disable-pip-version-check --quiet -r "%ROOT%requirements.txt"
     if errorlevel 1 (
         echo  [X] pip reported a problem. The files are updated; fix the venv with:
         echo      .venv\Scripts\pip install -r requirements.txt
+    )
+:resync_done
+    echo  [OK] .venv checked against uv.lock:
+    "%PY%" "%ROOT%tools\env_check.py" "%ROOT%"
+    if errorlevel 1 (
+        echo  [X] The .venv still does not match uv.lock - the starters will refuse to start.
+        echo      Install uv ^(https://docs.astral.sh/uv/getting-started/installation/^) and run:
+        echo      cd /d "%ROOT%" ^&^& uv sync --frozen
     ) else (
         echo         .venv is up to date.
     )
