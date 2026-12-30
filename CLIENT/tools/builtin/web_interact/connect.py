@@ -279,6 +279,12 @@ async def connect(_attempts: int = 0) -> str:
 
         page_title = await wi.page.title() if wi.page else "New Tab"
         page_url = wi.page.url if wi.page else "about:blank"
+        # Phase 3: console/network capture starts with the connection, not the first tool.
+        try:
+            from .shared_instance import attach_capture_for_current
+            attach_capture_for_current()
+        except Exception as e:
+            logger.debug(f"connect: capture attach skipped: {e}")
         return f"""Connected to Chrome browser!
 
 Current Page: {page_title}

@@ -41,6 +41,184 @@ def _ensure_anchor():
 # Runs once per exec'd copy; idempotent -- later copies reuse the same anchor.
 _anchor = _ensure_anchor()
 
+# ── Console / network capture (Phase 3, 2026-12-29) ─────────────────────────────────
+# Buffers live on the anchor, not in this module: the loader re-execs shared_instance.py
+# once per tool compile, so a module-level list would diverge between copies (the same
+# 'goto: No page available' trap as the instance itself). Listeners are attached exactly
+# once per Page / Context via id() registries on the anchor -- reconnects and repeated
+# ensure_page() calls must never double-register (that duplicated every entry).
+CAPTURE_LIMIT = 500  # ring-buffer cap per stream (console and network independently)
+
+
+def _ensure_capture_state():
+    """Create the capture state on the anchor (idempotent across exec'd copies)."""
+    if not hasattr(_anchor, "console_messages"):
+        _anchor.console_messages = []
+        _anchor.network_requests = []
+        _anchor._captured_pages = set()     # id(page) already wired
+        _anchor._captured_contexts = set()  # id(context) already wired
+        _anchor._pending_requests = {}      # id(request) -> network entry awaiting a response
+    return _anchor
+
+
+def _push_capped(buffer, entry):
+    buffer.append(entry)
+    if len(buffer) > CAPTURE_LIMIT:
+        del buffer[:len(buffer) - CAPTURE_LIMIT]
+
+
+def _timing_values(timing):
+    """Playwright Request.timing() values: numeric ms (float/int), dropping the
+    unfilled -1 sentinel and anything non-numeric. Real timing dicts have many
+    keys; keep the dict bounded to the numeric entries."""
+    return {
+        key: value for key, value in timing.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value != -1
+    }
+
+
+def _safe_str(value, cap=500):
+    """Stringify a captured value defensively; capture handlers must never raise."""
+    try:
+        text = str(value)
+    except Exception:
+        return "<unprintable>"
+    return text if len(text) <= cap else text[:cap] + "... [truncated]"
+
+
+def _console_handler(page):
+    def _on_console(msg):
+        try:
+            entry = {"type": msg.type, "text": _safe_str(msg.text), "url": page.url}
+            _push_capped(_ensure_capture_state().console_messages, entry)
+        except Exception:
+            pass  # capture must never break page operation
+    return _on_console
+
+
+def _pageerror_handler(page):
+    def _on_pageerror(error):
+        try:
+            entry = {"type": "pageerror", "text": _safe_str(error), "url": page.url}
+            _push_capped(_ensure_capture_state().console_messages, entry)
+        except Exception:
+            pass
+    return _on_pageerror
+
+
+def _request_handler(page):
+    def _on_request(request):
+        try:
+            state = _ensure_capture_state()
+            entry = {
+                "method": request.method,
+                "url": request.url,
+                "resource_type": request.resource_type,
+                "status": None,
+                "headers": {},
+                "timing": {},
+                "page_url": page.url,
+            }
+            _push_capped(state.network_requests, entry)
+            state._pending_requests[id(request)] = entry
+        except Exception:
+            pass
+    return _on_request
+
+
+def _response_handler(page):
+    def _on_response(response):
+        try:
+            state = _ensure_capture_state()
+            entry = state._pending_requests.pop(id(response.request), None)
+            if entry is None:
+                return  # request predates attach (e.g. navigation that started earlier)
+            entry["status"] = response.status
+            try:
+                entry["headers"] = dict(response.headers)
+            except Exception:
+                entry["headers"] = {}
+            try:
+                entry["timing"] = _timing_values(response.request.timing())
+            except Exception:
+                entry["timing"] = {}
+        except Exception:
+            pass
+    return _on_response
+
+
+def attach_capture_listeners(page):
+    """Attach console/pageerror/request/response listeners to *page* (once per page).
+
+    Returns True when newly attached, False when already wired. Call for every page
+    after acquire -- including new tabs from context.on('page').
+    """
+    if page is None:
+        return False
+    state = _ensure_capture_state()
+    if id(page) in state._captured_pages:
+        return False
+    try:
+        page.on("console", _console_handler(page))
+        page.on("pageerror", _pageerror_handler(page))
+        page.on("request", _request_handler(page))
+        page.on("response", _response_handler(page))
+    except Exception as e:
+        logger.debug(f"attach_capture_listeners: failed for page {page.url}: {e}")
+        return False
+    state._captured_pages.add(id(page))
+    return True
+
+
+def attach_context_listener(context):
+    """Wire context.on('page') so popup/new tabs get capture listeners (once per context)."""
+    if context is None:
+        return False
+    state = _ensure_capture_state()
+    if id(context) in state._captured_contexts:
+        return False
+
+    def _on_new_page(new_page):
+        attach_capture_listeners(new_page)
+
+    try:
+        context.on("page", _on_new_page)
+    except Exception as e:
+        logger.debug(f"attach_context_listener: failed: {e}")
+        return False
+    state._captured_contexts.add(id(context))
+    return True
+
+
+def attach_capture_for_current():
+    """Wire capture for the current instance (wi.context + wi.page). Safe to call often."""
+    try:
+        wi = get_web_interact()
+        if wi is None:
+            return False
+        attach_context_listener(getattr(wi, "context", None))
+        return attach_capture_listeners(getattr(wi, "page", None))
+    except Exception:
+        return False
+
+
+def get_console_messages():
+    """Copy of the captured console/pageerror buffer (oldest first)."""
+    return list(_ensure_capture_state().console_messages)
+
+
+def get_network_requests():
+    """Copy of the captured network buffer (oldest first, headers included)."""
+    return list(_ensure_capture_state().network_requests)
+
+
+def clear_capture_buffers():
+    """Empty both capture buffers (listeners stay attached)."""
+    state = _ensure_capture_state()
+    state.console_messages.clear()
+    state.network_requests.clear()
+    state._pending_requests.clear()
+
 
 def get_web_interact():
     """Get or create the global WebInteract instance (anchor-backed,).
@@ -213,6 +391,7 @@ async def ensure_page():
 
         p = await _acquire_live_page(wi)
         if p is not None:
+            attach_capture_for_current()  # Phase 3: listeners once per page/context
             return p
 
         # browser/context gone -> full reconnect (connect probes liveness + resets stale state)
@@ -224,4 +403,7 @@ async def ensure_page():
         wi = get_web_interact()
         if wi is None:
             return None
-        return await _acquire_live_page(wi)
+        p = await _acquire_live_page(wi)
+        if p is not None:
+            attach_capture_for_current()
+        return p
