@@ -29,16 +29,19 @@ def _load(name, relative_path):
     return module
 
 
-# Synthetic 'web_interact' package so the relative import in download_jobs_utils
+# Synthetic 'exec_tools' package so the relative import in download_jobs_utils
 # ('from .download_db import ...') resolves without importing the real tools package
 # (which pulls in config / Playwright / etc.).
-_pkg = types.ModuleType('web_interact')
-_pkg.__path__ = [str(ROOT / 'CLIENT' / 'tools' / 'builtin' / 'web_interact')]
-sys.modules['web_interact'] = _pkg
+_pkg = types.ModuleType('exec_tools')
+_pkg.__path__ = [str(ROOT / 'CLIENT' / 'tools' / 'builtin' / 'exec_tools')]
+# download_jobs_utils lives in the exec_tools/download subfolder; its
+# 'from .download_db import ...' resolves against this package path.
+_pkg.__path__.append(str(ROOT / 'CLIENT' / 'tools' / 'builtin' / 'exec_tools' / 'download'))
+sys.modules['exec_tools'] = _pkg
 
-download_db = _load('web_interact.download_db', 'CLIENT/tools/builtin/web_interact/download_db.py')
+download_db = _load('exec_tools.download.download_db', 'CLIENT/tools/builtin/exec_tools/download/download_db.py')
 download_jobs_utils = _load(
-    'web_interact.download_jobs_utils', 'CLIENT/tools/builtin/web_interact/download_jobs_utils.py')
+    'exec_tools.download.download_jobs_utils', 'CLIENT/tools/builtin/exec_tools/download/download_jobs_utils.py')
 
 
 class DownloadQueueTests(unittest.TestCase):
@@ -121,7 +124,7 @@ class DownloadQueueTests(unittest.TestCase):
         when the suite runs here). Both are replaced so ONLY the delivered-source
         materialization can provide the script - exactly the CLIENT situation."""
         self.addCleanup(setattr, download_jobs_utils, '__file__', download_jobs_utils.__file__)
-        download_jobs_utils.__file__ = '<remote_web_interact.download_jobs_utils>'
+        download_jobs_utils.__file__ = '<remote_exec_tools.download.download_jobs_utils>'
         self.addCleanup(setattr, download_jobs_utils, '_candidate_roots',
                         download_jobs_utils._candidate_roots)
         download_jobs_utils._candidate_roots = lambda: []
@@ -138,10 +141,10 @@ class DownloadQueueTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.pop('COOLEMS_CLIENT_ROOT', None))
         os.environ['COOLEMS_CLIENT_ROOT'] = client_root
 
-        fake_mod = types.ModuleType('tools.web_interact.bg_download_worker')
+        fake_mod = types.ModuleType('tools.exec_tools.download.bg_download_worker')
         fake_mod.__remote_source__ = '# delivered worker source\n'
-        sys.modules['tools.web_interact.bg_download_worker'] = fake_mod
-        self.addCleanup(lambda: sys.modules.pop('tools.web_interact.bg_download_worker', None))
+        sys.modules['tools.exec_tools.download.bg_download_worker'] = fake_mod
+        self.addCleanup(lambda: sys.modules.pop('tools.exec_tools.download.bg_download_worker', None))
 
         self._neutralize_disk_candidates()
         path = download_jobs_utils._worker_script_path()
@@ -161,10 +164,10 @@ class DownloadQueueTests(unittest.TestCase):
         self.addCleanup(lambda: os.environ.pop('COOLEMS_CLIENT_ROOT', None))
         os.environ['COOLEMS_CLIENT_ROOT'] = client_root
 
-        fake_mod = types.ModuleType('tools.web_interact.bg_download_worker')
+        fake_mod = types.ModuleType('tools.exec_tools.download.bg_download_worker')
         fake_mod.__remote_source__ = '# new worker\n'
-        sys.modules['tools.web_interact.bg_download_worker'] = fake_mod
-        self.addCleanup(lambda: sys.modules.pop('tools.web_interact.bg_download_worker', None))
+        sys.modules['tools.exec_tools.download.bg_download_worker'] = fake_mod
+        self.addCleanup(lambda: sys.modules.pop('tools.exec_tools.download.bg_download_worker', None))
 
         self._neutralize_disk_candidates()
         path = download_jobs_utils._worker_script_path()
@@ -324,8 +327,8 @@ class WorkerBeatTests(unittest.TestCase):
         conn = download_db.connect(self.db_path)
         download_db.ensure_schema(conn)
         conn.close()
-        self.worker = _load('web_interact.bg_download_worker',
-                            'CLIENT/tools/builtin/web_interact/bg_download_worker.py')
+        self.worker = _load('exec_tools.download.bg_download_worker',
+                            'CLIENT/tools/builtin/exec_tools/download/bg_download_worker.py')
         self.addCleanup(self._tmp.cleanup)
 
     def _register(self, pid, beat):

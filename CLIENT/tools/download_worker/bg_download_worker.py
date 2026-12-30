@@ -34,7 +34,7 @@ from urllib.request import Request, urlopen
 
 logger = logging.getLogger("coolems.download.worker")
 
-# Same complete Chrome UA contract as tools/web_interact/download_file.py BROWSER_HEADERS
+# Same complete Chrome UA contract as tools/exec_tools/download_file.py BROWSER_HEADERS
 # (truncated UAs ending at AppleWebKit/537.36 are a known bot signature). Duplicated on
 # purpose: standalone process, stdlib only.
 BROWSER_HEADERS = {

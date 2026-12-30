@@ -5,7 +5,7 @@ Endpoints: GET /state, POST /{id}/cancel|pause|resume|retry|restart|open-locatio
 
 THE DATABASE IS THE ONLY STORE. One table (chat_history.db -> download_jobs) holds every
 job with ALL of its information and is the single source of truth: there is no state file,
-no heartbeat file and no log file. The detached worker (tools/web_interact/
+no heartbeat file and no log file. The detached worker (tools/exec_tools/download/
 bg_download_worker.py, stdlib-only process) writes its progress straight into that row, so
 the panel always renders database facts - live progress, speed, ETA, percentage and final
 status included. The worker's own liveness lives in the download_worker table (single row:
@@ -40,7 +40,7 @@ logger = logging.getLogger("COOLEMS")
 
 FINISHED_STATUSES = {"done", "error", "cancelled"}
 ACTIVE_STATUSES = {"queued", "running", "paused"}
-WORKER_SCRIPT_REL = os.path.join("tools", "builtin", "web_interact", "bg_download_worker.py")
+WORKER_SCRIPT_REL = os.path.join("tools", "builtin", "exec_tools", "download", "bg_download_worker.py")
 HB_STALE_S = 15.0          # heartbeat older than this means the worker is gone
 
 
@@ -282,7 +282,7 @@ def _worker_script() -> str:
     # standalone CLIENT has on disk, so the router must find it too - otherwise Retry /
     # Resume / orphan-repair could never restart the worker outside the SERVER repo.
     try:
-        from tools.web_interact import download_jobs_utils as _dju
+        from tools.exec_tools.download import download_jobs_utils as _dju
         return _dju.worker_script_path()
     except Exception as e:
         logger.debug(f"download jobs: delivered-worker fallback unavailable ({e})")

@@ -1,7 +1,7 @@
 """Shared plumbing for the background download system: enqueue a job, keep the worker alive.
 
 The database is the ONLY store (see download_db). This module is what the tool
-(tools/web_interact/download_file.py) calls to add a row and make sure a detached worker
+(tools/exec_tools/download_file.py) calls to add a row and make sure a detached worker
 process is watching it:
 
     enqueue_job(url, filename, dest_dir) -> job row (status='queued')
@@ -11,7 +11,7 @@ process is watching it:
 Worker liveness is a database fact: the single ``download_worker`` row holds its pid and a
 heartbeat that the worker refreshes every couple of seconds (and deletes when it exits).
 
-Delivered copies: shipped to CLIENTs as shared source 'web_interact.download_jobs_utils',
+Delivered copies: shipped to CLIENTs as shared source 'exec_tools.download.download_jobs_utils',
 where __file__ is synthetic ('<remote_...>'), so the worker script is located through the
 candidate roots below instead of this module's own path.
 """
@@ -25,10 +25,10 @@ import logging
 
 from .download_db import (connect, ensure_schema, resolve_db_path)
 
-logger = logging.getLogger("COOLEMS.Tools.WebInteract")
+logger = logging.getLogger("COOLEMS.Tools.Exec")
 
 WORKER_SCRIPT_NAME = "bg_download_worker.py"
-WORKER_MODULE_KEY = "web_interact.bg_download_worker"
+WORKER_MODULE_KEY = "exec_tools.download.bg_download_worker"
 HB_STALE_S = 15.0        # a heartbeat older than this means the worker is gone
 SPAWN_TIMEOUT_S = 12.0   # how long to wait for a freshly spawned worker to prove itself
 
@@ -49,7 +49,7 @@ def _current_owner_ip():
     except Exception:
         pass
     try:
-        from ..utils import get_current_owner_ip
+        from ...utils import get_current_owner_ip
         return get_current_owner_ip()
     except Exception:
         return None
@@ -97,7 +97,7 @@ def enqueue_job(url: str, filename: str, dest_dir: str) -> dict:
 
 
 def _candidate_roots() -> list:
-    """Directories that may hold tools/web_interact/bg_download_worker.py, best first."""
+    """Directories that may hold tools/exec_tools/download/bg_download_worker.py, best first."""
     roots = []
 
     def add(value):
@@ -120,11 +120,15 @@ def _candidate_roots() -> list:
     except Exception:
         pass
     try:
-        from ..utils import get_working_root  # server-side package-relative import
+        from ...utils import get_working_root  # server-side package-relative import
         add(get_working_root())
     except Exception:
         pass
-    add(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    # This module is two levels deeper than before (exec_tools/download/); the
+    # distribution root is six levels up, not four: .../download -> exec_tools ->
+    # builtin -> tools -> CLIENT -> repo root.
+    add(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))))
     add(os.getcwd())
     return roots
 
@@ -179,6 +183,20 @@ def _worker_script_path() -> str:
     if here:
         candidates.append(os.path.join(here, WORKER_SCRIPT_NAME))
     for root in _candidate_roots():
+        # New home first; the old locations stay as fallbacks for distributions
+        # that have not moved the worker yet. The builtin home is under
+        # CLIENT/tools/builtin/ - a root that is the repo root needs that prefix,
+        # a root that is already CLIENT/ needs only tools/builtin/.
+        candidates.append(os.path.normpath(
+            os.path.join(root, "CLIENT", "tools", "builtin", "exec_tools", "download",
+                         WORKER_SCRIPT_NAME)))
+        candidates.append(os.path.normpath(
+            os.path.join(root, "tools", "builtin", "exec_tools", "download",
+                         WORKER_SCRIPT_NAME)))
+        candidates.append(os.path.normpath(
+            os.path.join(root, "tools", "exec_tools", "download", WORKER_SCRIPT_NAME)))
+        candidates.append(os.path.normpath(
+            os.path.join(root, "tools", "exec_tools", WORKER_SCRIPT_NAME)))
         candidates.append(os.path.normpath(
             os.path.join(root, "tools", "web_interact", WORKER_SCRIPT_NAME)))
     for candidate in candidates:

@@ -50,7 +50,7 @@ import re
 import time
 from urllib.parse import unquote
 
-logger = logging.getLogger("COOLEMS.Tools.WebInteract")
+logger = logging.getLogger("COOLEMS.Tools.Exec")
 
 # Full browser-like headers for the direct-HTTP fallback path. Shared by download_file()
 # and save_current_image(). Keep this a COMPLETE Chrome UA: truncated UAs ending at
@@ -377,7 +377,7 @@ async def download_file(url: str, filename: str = None, download_dir: str = "", 
     # client/server/UI crashes can never kill an in-flight download. The job row in the
     # CLIENT database holds everything about it; the UI Downloads panel reads that row.
     try:
-        from .download_jobs_utils import enqueue_job, ensure_worker_running, job_start_state, mark_job_error
+        from .download.download_jobs_utils import enqueue_job, ensure_worker_running, job_start_state, mark_job_error
         job = enqueue_job(url=url, filename=filename, dest_dir=download_dir)
         try:
             pid = ensure_worker_running()

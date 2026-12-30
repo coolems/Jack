@@ -282,7 +282,7 @@ def init_db(db_path: str):
             # Cycle history for pre-existing databases (added 2026-12-04).
             _create_turn_log_table(cursor)
             # Background download jobs store (added 2026-12-08, user request): every
-            # transfer queued through tools/web_interact/download_file.py is mirrored here
+            # transfer queued through tools/exec_tools/download_file.py is mirrored here
             # by the downloads router so the panel serves live data from the database and
             # history survives restarts. Idempotent - safe on existing databases.
             _create_download_jobs_table(cursor)

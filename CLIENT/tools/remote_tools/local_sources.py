@@ -33,9 +33,11 @@ _SHARED_FILES = (
     ("tool_bootstrap.bootstrap", "tool_bootstrap/bootstrap.py"),
     ("web_interact", "web_interact/__init__.py"),
     ("web_interact.shared_instance", "web_interact/shared_instance.py"),
-    ("web_interact.download_db", "web_interact/download_db.py"),
-    ("web_interact.download_jobs_utils", "web_interact/download_jobs_utils.py"),
-    ("web_interact.bg_download_worker", "web_interact/bg_download_worker.py"),
+    # The download subfolder modules are keyed under their real package name;
+    # the tool file itself stays flat in exec_tools/ (scanner is one level deep).
+    ("exec_tools.download.download_db", "exec_tools/download/download_db.py"),
+    ("exec_tools.download.download_jobs_utils", "exec_tools/download/download_jobs_utils.py"),
+    ("exec_tools.download.bg_download_worker", "exec_tools/download/bg_download_worker.py"),
 )
 
 
@@ -107,9 +109,13 @@ def get_tool_bundle(tool_name: str) -> dict:
 
     deps = _find_same_package_imports(source, tool_name)
     for dep_mod in deps:
-        dep_path = os.path.join(tool_dir, "__init__.py" if dep_mod == "__init__" else f"{dep_mod}.py")
+        # Dotted deps (e.g. 'download.download_jobs_utils') live in nested folders
+        # below the tool file -- walk the path segments, then the file itself.
+        parts = dep_mod.split(".")
+        dep_path = os.path.join(tool_dir, *parts[:-1],
+                                "__init__.py" if parts[-1] == "__init__" else parts[-1] + ".py")
         if os.path.exists(dep_path):
             result["shared_deps"][dep_mod] = _read_text(dep_path)
         else:
-            logger.warning("Dependency file for '%s' not found in %s", dep_mod, tool_dir)
+            logger.warning("Dependency file for '%s' not found under %s", dep_mod, tool_dir)
     return result

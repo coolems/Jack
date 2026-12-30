@@ -23,6 +23,17 @@ from urllib.parse import unquote
 
 logger = logging.getLogger("COOLEMS.Tools.WebInteract")
 
+# Local copy of download_file's BROWSER_HEADERS (now tools/exec_tools/download_file.py).
+# Duplicated on purpose: a cross-folder import would be neutralized to "pass" by the
+# source transform, because only same-folder deps and _SHARED_FILES modules are
+# injected into exec globals. Same pattern as bg_download_worker.py.
+BROWSER_HEADERS = {
+    'User-Agent': ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                   '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'),
+    'Accept': '*/*',
+    'Accept-Language': 'en-US,en;q=0.9'
+}
+
 async def save_current_image(filename: str = None, download_dir: str = "") -> str:
     """Save the currently displayed image from the browser page.
     This is useful for sites that block direct downloads but display images.
@@ -200,11 +211,10 @@ async def save_current_image(filename: str = None, download_dir: str = "") -> st
             cookies = await wi.context.cookies()
             cookie_header = '; '.join([f"{c['name']}={c['value']}" for c in cookies])
             
-            # Full browser-like headers (shared with download_file, 2026-09 debug): the old
-            # truncated UA ending at 'AppleWebKit/537.36' is a bot signature that WAFs block
-            # on many sites -- a complete Chrome UA passes those checks. Image Accept +
-            # session cookies kept here.
-            from .download_file import BROWSER_HEADERS
+            # Full browser-like headers (local BROWSER_HEADERS copy of download_file's,
+            # 2026-09 debug): the old truncated UA ending at 'AppleWebKit/537.36' is a
+            # bot signature that WAFs block on many sites -- a complete Chrome UA passes
+            # those checks. Image Accept + session cookies kept here.
             headers = {
                 **BROWSER_HEADERS,
                 'Accept': 'image/webp,image/apng,image/*,*/*;q=0.8',

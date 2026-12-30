@@ -28,7 +28,7 @@ Nothing is created when no candidate exists: a missing database raises, because 
 a brand-new empty database would split the store in two - exactly the failure this module
 exists to prevent.
 
-Delivered copies: shipped to CLIENTs as shared source ``web_interact.download_db``, so it
+Delivered copies: shipped to CLIENTs as shared source ``exec_tools.download.download_db``, so it
 must stay stdlib-only and must never import ``tools.*`` or ``app.*`` at module level.
 """
 
@@ -117,8 +117,11 @@ def _workspace_roots() -> list:
         add(_app_root())
     except Exception:
         pass
-    # The folder containing tools/web_interact -> the distribution root of this copy.
-    add(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    # The folder containing tools/exec_tools/download -> the distribution root of
+    # this copy (six levels up, not four: .../download -> exec_tools -> builtin ->
+    # tools -> CLIENT -> repo root).
+    add(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))))
     add(os.getcwd())
     return roots
 
