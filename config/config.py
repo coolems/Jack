@@ -330,7 +330,7 @@ LLAMA_SERVER_PRESERVE_THINKING: bool = False # Preserve thinking in output
 # Sent as chat_template_kwargs.thinking_budget only when the model's template declares it
 # (ThinkingPolicy.budget); 0 disables that level's cap. Overridable per server with a
 # "thinking": {"budgets": {...}} block in config/llama_servers.json.
-LLAMA_THINKING_BUDGET: dict = {"low": 512, "medium": 1536, "high": 4096}
+LLAMA_THINKING_BUDGET: dict = {"low": 512, "medium": 1536, "high": 4096, "xhigh": 8192}
 
 # --- Timeouts ---
 OCR_TIMEOUT: int = 120                                  # Timeout (s) for OCR API

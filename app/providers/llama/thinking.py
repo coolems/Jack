@@ -12,7 +12,7 @@ chat_template_caps. An endpoint whose chat_template is a dialect LABEL rather th
 text (Basalt Qwen4: "qwen4 encoder (...)") reports its effort tiers in the `reasoning` block
 of its /v1/models row instead, and from_reasoning() reads that (the caller fetches it).
 The UI and the wire only ever carry the canonical levels
-none / low / medium / high; a policy translates them into the model's own spellings and
+none / low / medium / high / xhigh; a policy translates them into the model's own spellings and
 produces chat_template_kwargs. An operator can pin the truth with a `thinking` block on a
 server entry in config/llama_servers.json or config/strata_servers.json (from_override);
 discovery still wins for anything the override does not state.
@@ -25,8 +25,11 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional, Sequence
 
-# Canonical levels the UI can offer, cheapest first.
-MODES = ("none", "low", "medium", "high")
+# Canonical levels the UI can offer, cheapest first. 'xhigh' is the rung above 'high':
+# a model that declares both (Muse Glimmer, Qwen4) gets both offered; a model whose
+# strongest effort is 'high' still maps 'xhigh' onto it, but levels() only offers 'xhigh'
+# when it names a wire value 'high' does not already send (see levels()).
+MODES = ("none", "low", "medium", "high", "xhigh")
 
 # Anything the wire may carry for a mode (bools, aliases, hand-written requests).
 # '' is deliberately absent: an empty value means "no instruction", not "disable".
@@ -34,7 +37,7 @@ _ALIASES = {
     "off": "none", "false": "none", "no": "none", "disabled": "none",
     "on": "medium", "auto": "medium", "true": "medium", "enabled": "medium",
     "think": "medium", "default": "medium",
-    "xhigh": "high", "highest": "high", "max": "high", "extra": "high",
+    "highest": "high", "max": "high", "extra": "high",
     "minimal": "low", "brief": "low", "short": "low",
 }
 
@@ -135,6 +138,13 @@ class ThinkingPolicy:
 
         A toggle with no named efforts has exactly one thing to switch on, so 'medium' is offered
         for it; with no knob but reasoning possible (emit_only) the levels only decide display.
+
+        'xhigh' is offered only when it names a wire value distinct from 'high': on a
+        model with only low/medium/high, 'high' already means the strongest effort, so a
+        second rung would just duplicate it; on a model declaring both 'high' and 'xhigh'
+        (Muse Glimmer, Qwen4) 'xhigh' is a distinct top rung. A model whose
+        strongest effort is a spelling ranked ABOVE 'high' (e.g. 'max') therefore also
+        gets a distinct rung - 'high' maps to 'high', 'xhigh' maps to 'max'.
         """
         out: List[str] = []
         if self.can_disable:
@@ -142,6 +152,8 @@ class ThinkingPolicy:
         for mode in ("low", "medium", "high"):
             if self.map(mode) is not None:
                 out.append(mode)
+        if self.map("xhigh") is not None and self.map("xhigh") != self.map("high"):
+            out.append("xhigh")
         if not out:
             if self.toggle:
                 out = ["none", "medium"]
@@ -155,10 +167,13 @@ class ThinkingPolicy:
     def map(self, mode: str) -> Optional[str]:
         """This model's spelling for a canonical level, or None when it has none.
 
-        'high' is the top of the canonical scale, so it names the model's STRONGEST effort
-        (Qwen4 low/high/xhigh -> xhigh; Qwen3.8 without 'high' -> xhigh) - otherwise a model
-        offering both 'high' and 'xhigh' could never be asked for xhigh. 'low' and 'medium'
-        keep their own spelling when the model has it, else the closest rank.
+        A level the model declares maps to its own spelling (Glimmer
+        low/medium/high/xhigh -> high, xhigh). A level it lacks falls back to the
+        closest rank, with 'high' and 'xhigh' both naming the STRONGEST effort:
+        so a model whose top spelling is 'high' (no xhigh) cannot offer 'xhigh' -
+        both canonical rungs would send the same word - while a model declaring
+        both 'high' and 'xhigh' (Muse Glimmer, Qwen4) gets 'xhigh' as its own
+        distinct top rung.
         """
         mode = normalize_mode(mode)
         if not mode or mode == "none" or not self.efforts:
@@ -167,10 +182,10 @@ class ThinkingPolicy:
         ranked += [e for e in self.efforts if e not in ranked and e != "none"]
         if not ranked:
             return None
-        if mode == "high":
-            return ranked[-1]
         if mode in ranked:
             return mode
+        if mode in ("high", "xhigh"):
+            return ranked[-1]
         want = {"low": 0, "medium": 1}[mode]
         return min(ranked, key=lambda e: abs(ranked.index(e) - want))
 
@@ -251,7 +266,7 @@ class ThinkingPolicy:
             "preserve": self.preserve,
             "budget": self.budget,
             # Per-level token caps actually in force for this model (0 = uncapped).
-            "budgets": {m: self.budget_for(m) for m in ("low", "medium", "high")},
+            "budgets": {m: self.budget_for(m) for m in MODES if m != "none"},
             "enforced": self.enforced,
             "source": self.source,
             "hint": self.hint,
@@ -489,7 +504,9 @@ class ThinkingPolicy:
         merged_budgets: Optional[Dict[str, int]] = None
         if stated:
             merged_budgets = {}
-            for m in ("low", "medium", "high"):
+            for m in MODES:
+                if m == "none":
+                    continue
                 vals = [b.get(m) for b in stated if b.get(m)]
                 if vals:
                     merged_budgets[m] = min(int(v) for v in vals)

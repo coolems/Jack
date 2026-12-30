@@ -44,13 +44,24 @@ class OpenAIThinkingPolicy(ThinkingPolicy):
         mode = self.normalize(mode)
         if not mode or mode == "none":
             return None
+        if mode == "xhigh":
+            # Own 'xhigh' spelling when the model reports one, else its strongest
+            # effort - the same word 'high' names, so xhigh is only a distinct
+            # rung when the model actually declares it.
+            if "xhigh" in self.efforts:
+                return "xhigh"
+            return self.efforts[-1] if self.efforts else None
         wanted = _LEVEL_TO_EFFORT.get(mode)
         if wanted and wanted in self.efforts:
             return wanted
         if not self.efforts:
             return None
         # A model with an unexpected level list: take the closest one we do have.
-        ranked = [e for e in OPENAI_EFFORTS if e in self.efforts]
+        # Rank by the model's own declared order (self.efforts, already ordered
+        # cheapest-first by from_model), NOT by OPENAI_EFFORTS alone: a model
+        # declaring only ['low', 'xhigh'] has no 'medium'/'high' rung, so 'high'
+        # must fall to its strongest effort ('xhigh'), not to 'low'.
+        ranked = list(self.efforts)
         if not ranked:
             return None
         if mode == "high":
@@ -88,6 +99,8 @@ class OpenAIThinkingPolicy(ThinkingPolicy):
         for mode in ("low", "medium", "high"):
             if self.map(mode) is not None:
                 out.append(mode)
+        if self.map("xhigh") is not None and self.map("xhigh") != self.map("high"):
+            out.append("xhigh")
         return out or ["none"]
 
     @classmethod

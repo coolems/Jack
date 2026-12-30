@@ -39,6 +39,13 @@ class DeepSeekThinkingPolicy(ThinkingPolicy):
         mode = self.normalize(mode)
         if not mode or mode == "none":
             return None
+        if mode == "xhigh":
+            # Own 'xhigh' spelling when the model reports one, else its strongest
+            # effort ('max') - the same word 'high' names, so xhigh is only a
+            # distinct rung when the model actually declares it.
+            if "xhigh" in self.efforts:
+                return "xhigh"
+            return self.efforts[-1] if self.efforts else None
         wanted = _LEVEL_TO_EFFORT.get(mode)
         if wanted and wanted in self.efforts:
             return wanted
@@ -83,6 +90,8 @@ class DeepSeekThinkingPolicy(ThinkingPolicy):
         for mode in ("low", "medium", "high"):
             if self.map(mode) is not None:
                 out.append(mode)
+        if self.map("xhigh") is not None and self.map("xhigh") != self.map("high"):
+            out.append("xhigh")
         return out or ["none", "medium"]
 
     @classmethod

@@ -15,7 +15,7 @@ def build_normal_config(
     *,
     model: str = MODEL_NAME,
     temperature: float = PROVIDER_DEFAULT_TEMPERATURE,
-    # enable_thinking: bool or canonical level ("none"/"low"/"medium"/"high").
+    # enable_thinking: bool or canonical level ("none"/"low"/"medium"/"high"/"xhigh").
     enable_thinking: Any = False,
     provider: Optional[BaseProvider] = None,
     system_prompt: str = "",
@@ -50,7 +50,7 @@ def build_agentic_config(
     *,
     model: str = MODEL_NAME,
     temperature: float = PROVIDER_DEFAULT_TEMPERATURE,
-    # enable_thinking: bool or canonical level ("none"/"low"/"medium"/"high").
+    # enable_thinking: bool or canonical level ("none"/"low"/"medium"/"high"/"xhigh").
     enable_thinking: Any = False,
     provider: Optional[BaseProvider] = None,
     system_prompt: str = "",

@@ -22,7 +22,7 @@ function updateAgentUI() {
  * Capability comes from the SERVER catalog entry's `thinking` block, built by the brain
  * from the serving endpoint's /props chat_template (ThinkingPolicy), so the chip never
  * promises a level a model cannot honor:
- *   levels declared by the template -> none / low / medium / high (mapped server-side)
+ *   levels declared by the template -> none / low / medium / high / xhigh (mapped server-side)
  *   toggle only                     -> none / medium
  *   no knob, capability unknown     -> "Think: n/a" (nothing is sent)
  * Default is THINK_DEFAULT ('medium') for every workspace that never got a level; only a
@@ -36,8 +36,8 @@ function updateAgentUI() {
  * reads as "the model's own default" (NOT "off") - so a request cannot carry a thinking
  * level that was never checked against the model.
  * =================================================================== */
-const THINK_LEVELS = ['none', 'low', 'medium', 'high'];
-const THINK_LABELS = { none: 'Think: off', low: 'Think: low', medium: 'Think: medium', high: 'Think: high' };
+const THINK_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh'];
+const THINK_LABELS = { none: 'Think: off', low: 'Think: low', medium: 'Think: medium', high: 'Think: high', xhigh: 'Think: xhigh' };
 /* Level a workspace starts at when the user never picked one. */
 const THINK_DEFAULT = 'medium';
 /** Level this workspace WANTS: the user's own pick, else THINK_DEFAULT.

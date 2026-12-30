@@ -6,11 +6,11 @@ from typing import Any, List, Optional
 # the UI. Levels are the only vocabulary sent - each model's own effort names
 # (xhigh / medium / low / thinking_budget...) are decided by the serving endpoint's
 # ThinkingPolicy from its chat template, so a client never sends a model-specific value.
-THINKING_MODES = ("none", "low", "medium", "high")
+THINKING_MODES = ("none", "low", "medium", "high", "xhigh")
 _THINKING_ALIASES = {
     "off": "none", "false": "none", "disabled": "none",
     "on": "medium", "auto": "medium", "true": "medium", "think": "medium",
-    "xhigh": "high", "highest": "high", "max": "high",
+    "highest": "high", "max": "high",
     "minimal": "low", "brief": "low",
 }
 
@@ -74,7 +74,7 @@ class WebSocketChatMessage(BaseModel):
     enable_thinking: Any = Field(
         False,
         description="Thinking: legacy bool (show reasoning) or a canonical level "
-                    "'none' | 'low' | 'medium' | 'high' chosen from the model's capabilities"
+                    "'none' | 'low' | 'medium' | 'high' | 'xhigh' chosen from the model's capabilities"
     )
     # (2026-10-23 live steering) While an agentic turn is running the UI sends a normal
     # message payload with steer=True instead of submitting a new turn. The text is queued

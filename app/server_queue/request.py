@@ -32,7 +32,7 @@ class ChatRequest:
     messages: list = field(default_factory=list)
     temperature: float = 0.7
     # Thinking: bool (show reasoning) or canonical level string
-    # "none"/"low"/"medium"/"high" chosen from the serving model's capabilities. Kept
+    # "none"/"low"/"medium"/"high"/"xhigh" chosen from the serving model's capabilities. Kept
     # verbatim to the provider, which translates it via ThinkingPolicy.
     enable_thinking: Any = False
     conv_id: str = ""
