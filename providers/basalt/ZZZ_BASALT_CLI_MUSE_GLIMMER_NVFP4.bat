@@ -31,14 +31,14 @@ set "PORT=8082"
 set "HOST=0.0.0.0"
 set "ALIAS=muse-glimmer-1.5-30b-nvfp4"
 set "MAX_RUNNING=1"
-rem One card: weights 14.6 GiB + fp16 KV (~3.25 GiB at 256K, global layers only)
+rem One card: weights 14.6 GiB + int8 KV (~3.45 GiB at 512K, global layers only)
 rem + DFlash 2 drafter 1.74 GiB fits the 32 GB card with room; --spec 16 is
 rem documented for this pack on one card.
-set "MAX_CONTEXT=262144"
-rem fp16 KV: full-precision cells for the 13 global layers (13 KiB per position).
-rem int8 would be ~1.7 GiB at 256K and nvfp4 ~0.9 GiB - switch KV to int8/nvfp4
-rem if you want 512K+ or a bigger concurrent pool.
-set "KV=fp16"
+set "MAX_CONTEXT=524288"
+rem int8 KV: 6.9 KiB per position for the 13 global layers. fp16 would be
+rem ~6.5 GiB at 512K (still fits, but halves the headroom) and nvfp4 ~1.85 GiB
+rem if you want the most room; int8 is the measured setting for this pack.
+set "KV=int8"
 set "GPU=0"
 set "GPU_MODE="
 rem vision dynamic stages the 1.61 GiB tower in pinned host RAM and loads it only when an
