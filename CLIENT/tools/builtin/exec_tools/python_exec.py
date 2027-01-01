@@ -190,27 +190,36 @@ def _get_caller_context():
 # EXPLAIN REQUEST STASH (2026-07-18 unified consent dialog). When the user clicks
 # "Explain request" on a file/network consent card raised from INSIDE this
 # python_exec call, the relay denies that one operation (fail-closed) and stashes
-# the AI-facing instruction here; drain_explain_instructions() appends it to this
-# tool call's result so the ReAct loop sees it in THIS turn. Thread-safe: the relay
-# runs on daemon threads while the main thread drains after the child exits.
+# the AI-facing instruction on THIS call's context dict (the per-call dict the
+# orchestrator stores on the threading.local anchor). drain_explain_instructions()
+# pops only that call's entries and appends them to THIS tool call's result.
+# Per-call storage (not a module global): concurrent chats run python_exec in
+# parallel, and a late click after a timeout must never leak into the next call.
 # ============================================================================
 import threading as _threading
 
-_EXPLAIN_STASH = []          # list[str] - pending explain instructions for this run
+_EXPLAIN_CTX_KEY = "_explain_instructions"   # ctx-dict key: list[str] for one call
 _EXPLAIN_LOCK = _threading.Lock()
 
 
-def stash_explain_instruction(text):
-    """Relay-side: remember an Explain-request instruction to surface in the result."""
+def stash_explain_instruction(text, ctx=None):
+    """Relay-side: remember an Explain-request instruction on *ctx* (this call's dict)."""
+    if not isinstance(ctx, dict):
+        ctx = _get_caller_context()
+    if not isinstance(ctx, dict):
+        return
     with _EXPLAIN_LOCK:
-        _EXPLAIN_STASH.append(str(text))
+        ctx.setdefault(_EXPLAIN_CTX_KEY, []).append(str(text))
 
 
-def drain_explain_instructions():
-    """Main-thread side: pop ALL stashed instructions, one joined block (or empty string)."""
+def drain_explain_instructions(ctx=None):
+    """Main-thread side: pop THIS call's stashed instructions, one joined block (or '')."""
+    if not isinstance(ctx, dict):
+        ctx = _get_caller_context()
+    if not isinstance(ctx, dict):
+        return ""
     with _EXPLAIN_LOCK:
-        items = list(_EXPLAIN_STASH)
-        del _EXPLAIN_STASH[:]
+        items = list(ctx.pop(_EXPLAIN_CTX_KEY, None) or [])
     if not items:
         return ""
     return "\n\n" + "\n\n".join(items)
@@ -323,7 +332,7 @@ def _make_net_ask_callback(ctx, working_dir, decision_dir=None):
                 # operation (fail-closed - asking for info allows nothing) and stash the
                 # instruction so drain_explain_instructions() surfaces it in this tool call's
                 # result. The AI then explains + re-issues python_exec -> a fresh card appears.
-                stash_explain_instruction(explain_instruction(kind, payload[:200]))
+                stash_explain_instruction(explain_instruction(kind, payload[:200]), ctx)
                 return "deny"
             return "allow" if decision in ("allow", "allow_category_until_done") else "deny"
         except BaseException:
@@ -1162,10 +1171,19 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
     _err_thread.start()
 
     def _close_proc_pipes():
-        """Close every pipe exactly once, so repeated calls leak no handles."""
-        for _p in (proc.stdin, proc.stdout, proc.stderr):
+        """Close every pipe whose thread has FINISHED -- never block on a live reader.
+
+        A BufferedReader.close() waits for the buffer lock a thread blocked in read()
+        holds. With a surviving grandchild keeping the write end open that read never
+        returns -> close() deadlocked the whole python_exec call past its timeout
+        (2027-01-01: a blender.exe spawned by the approved code outlived the Windows
+        direct-child kill and the strip stayed "running 2:44 / 0:40"). A pipe whose
+        thread is still alive is left to that daemon thread (it dies with the process).
+        """
+        for _p, _t in ((proc.stdin, _feed_thread), (proc.stdout, _out_thread),
+                       (proc.stderr, _err_thread)):
             try:
-                if _p is not None:
+                if _p is not None and not _t.is_alive():
                     _p.close()
             except Exception:
                 pass
@@ -1226,19 +1244,60 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
         except Exception:
             pass
 
+    def _cleanup_net_requests():
+        """Drop ONLY this run's request/decision files (the delta vs the pre-run snapshot).
+
+        Runs on the normal-exit path AND after a timeout/abort kill (the killed path
+        used to raise past the cleanup and leave its request file in .temp/.jack_netreq).
+        Files that existed BEFORE this run belong to a concurrent run -- deleting them
+        would break that run's pending ask (verified audit 2026-11-24).
+        """
+        if net_ask_callback is None:
+            return
+        try:
+            for _f in list(_net_seen - _net_pre):
+                os.remove(os.path.join(_net_req_dir, _f))
+        except Exception:
+            pass
+
+    def _kill_child_tree():
+        """Kill the child AND every descendant it spawned (timeout + abort share this).
+
+        POSIX: the child runs in its own session (start_new_session=True) -> killpg
+        reaches its whole process group. Windows has no process groups and proc.kill()
+        is TerminateProcess on the DIRECT child only: a grandchild started by the
+        approved code (e.g. blender.exe) survived, kept the inherited stdout/stderr
+        pipes open, and the drain threads never saw EOF (2027-01-01 hang). taskkill /T
+        walks the parent->child table and kills the whole tree; proc.kill() stays as
+        the fallback (and finishes a child taskkill could not reach).
+        """
+        if not _is_win and hasattr(os, "killpg"):
+            os.killpg(proc.pid, 9)      # SIGKILL the whole group (child + grandchildren)
+            return
+        if _is_win:
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
+            except Exception as _tke:
+                _pyexec_dbg("#9.5.2 taskkill failed: %r" % (_tke,), working_dir)
+        proc.kill()                     # non-Windows without killpg / taskkill fallback
+
     def _terminate_and_collect():
         """Kill the child tree and collect the partial output (timeout + abort share this)."""
         # Unblock the feed thread first: closing the write end turns a pending
-        # pipe write into BrokenPipeError instead of letting it linger.
+        # pipe write into BrokenPipeError instead of letting it linger. Skipped while
+        # the feed thread is still alive -- close() would wait on the lock its blocked
+        # write holds; killing the child makes that write fail, then the thread closes
+        # the pipe itself (same lock rule as _close_proc_pipes).
         try:
-            proc.stdin.close()
+            if not _feed_thread.is_alive():
+                proc.stdin.close()
         except Exception:
             pass
         try:
-            if not _is_win and hasattr(os, "killpg"):
-                os.killpg(proc.pid, 9)      # SIGKILL the whole group (child + grandchildren)
-            else:
-                proc.kill()                 # Windows / no killpg: direct child only
+            _kill_child_tree()
         except Exception as _ke:
             _pyexec_dbg("#9.5.1 kill raised %r" % (_ke,), working_dir)
         try:
@@ -1252,6 +1311,7 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
         out = bytes(_out_chunks).decode("utf-8", "replace")
         err = bytes(_err_chunks).decode("utf-8", "replace")
         _close_proc_pipes()
+        _cleanup_net_requests()
         return out, err
 
     _hb_next = _t_start + 10.0
@@ -1292,14 +1352,8 @@ def _run_sandboxed_subprocess(wrapped_code, working_dir, effective_timeout,
 
     # OUT-OF-SANDBOX NETWORK CONSENT cleanup: drop ONLY this run's request/decision
     # files (the delta vs the pre-run snapshot) so .temp/.jack_netreq stays empty
-    # between runs. Files that existed BEFORE this run belong to a concurrent run --
-    # deleting them would break that run's pending ask (verified audit 2026-11-24).
-    if net_ask_callback is not None:
-        try:
-            for _f in list(_net_seen - _net_pre):
-                os.remove(os.path.join(_net_req_dir, _f))
-        except Exception:
-            pass
+    # between runs. Same helper the timeout/abort kill path calls.
+    _cleanup_net_requests()
 
     # Pipes were closed right after the drain threads in the normal-exit path.
     # Decode at the edge (2026-09-22): pipes are binary; errors='replace' keeps a
@@ -1508,7 +1562,7 @@ def python_exec(code, timeout=None):
         # (2026-07-18 unified consent dialog) surface any "Explain request" instructions the
         # user triggered on file/network cards DURING this run, so the AI gets them in THIS
         # tool result and can answer + re-issue python_exec.
-        _explain_block = drain_explain_instructions()
+        _explain_block = drain_explain_instructions(_net_ctx)
         _pyexec_dbg("#10 output captured (stdout=%d, stderr=%d chars), total %.1fs" % (len(stdout), len(stderr), time.time() - _pe_t0), working_dir)
 
         if proc.returncode != 0:
@@ -1520,12 +1574,12 @@ def python_exec(code, timeout=None):
 
     except AbortedByUserError as exc:
         _pyexec_dbg("#9.6 USER ABORT fired after %.1fs -- child killed" % exc.elapsed, working_dir)
-        return _format_aborted(exc, effective_timeout) + drain_explain_instructions()
+        return _format_aborted(exc, effective_timeout) + drain_explain_instructions(_net_ctx)
 
     except subprocess.TimeoutExpired as exc:
         _pyexec_dbg("#9.5 TIMEOUT fired after %ss -- child did not finish in time" % effective_timeout, working_dir)
         # Always append any Explain instruction stashed by a consent card during the run.
-        return _format_timeout(exc, effective_timeout) + drain_explain_instructions()
+        return _format_timeout(exc, effective_timeout) + drain_explain_instructions(_net_ctx)
 
     except Exception as e:
         _pyexec_dbg("#12 EXCEPTION in python_exec(): %r (total %.1fs)" % (e, time.time() - _pe_t0), working_dir)
@@ -1536,7 +1590,7 @@ def python_exec(code, timeout=None):
             % (str(e), tb),
             FILE_EXEC_ERROR_TRUNCATE_CHARS,
             "traceback truncated",
-        ) + drain_explain_instructions()
+        ) + drain_explain_instructions(_net_ctx)
 
     finally:
         # The decision mailbox is per-run and lives outside working_root: remove it when

@@ -12,7 +12,10 @@ CLIENT the import root for each test and this module's autouse fixture imports t
 under that root.
 """
 
+import json
 import os
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -299,9 +302,136 @@ class PythonExecRegressionTests(unittest.TestCase):
         self.assertIn("--- partial stderr (before abort) ---\nwarn", out)
         self.assertIn("Do NOT simply re-run", out)
 
+    # ---- TIMEOUT KILL MUST REACH GRANDCHILDREN (2027-01-01 hang regression) ----
+
+    @staticmethod
+    def _pid_alive(pid):
+        if os.name == "nt":
+            r = subprocess.run(["tasklist", "/FI", "PID eq %d" % pid, "/NH", "/FO", "CSV"],
+                               capture_output=True, text=True, timeout=15)
+            return ('"%d"' % pid) in (r.stdout or "")
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    @staticmethod
+    def _allow_subprocess_callback(workdir):
+        """Consent relay stub: approve every subprocess request via its decision file."""
+        req_dir = os.path.join(workdir, ".temp", ".jack_netreq")
+        seen = []
+
+        def _cb(req):
+            rid = str(req.get("request_id", ""))
+            seen.append(rid)
+            try:
+                with open(os.path.join(req_dir, rid + ".decision.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"request_id": rid, "decision": "allow"}, fh)
+            except Exception:
+                pass
+        return _cb, seen
+
+    def test_timeout_kills_grandchild_holding_pipes(self):
+        """A grandchild that inherited stdout/stderr must not hang the timeout path.
+
+        2027-01-01: a python_exec(timeout=40) spawned blender.exe; the Windows kill was
+        proc.kill() (direct child only) -> blender.exe survived, kept the inherited pipes
+        open, the drain threads never saw EOF and _close_proc_pipes() blocked forever on
+        BufferedReader.close() -> the tool stayed 'running 2:44 / 0:40' and Abort could
+        not stop it."""
+        wd = os.path.join(self.workdir, "grandchild_wd")
+        os.makedirs(os.path.join(wd, ".temp", ".jack_netreq"), exist_ok=True)
+        cb, seen = self._allow_subprocess_callback(wd)
+        code = (
+            "import subprocess, sys, time\n"
+            "gc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "print('GRANDCHILD-PID=%d' % gc.pid, flush=True)\n"
+            "time.sleep(120)\n"
+        )
+        t0 = time.time()
+        with self.assertRaises(subprocess.TimeoutExpired) as cm:
+            pe._run_sandboxed_subprocess(pe._wrap_user_code(code), wd, 4.0,
+                                         net_ask_callback=cb)
+        elapsed = time.time() - t0
+        self.assertLess(elapsed, 30.0,
+                        "timeout path must return promptly, took %.1fs" % elapsed)
+        out = cm.exception.output or ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        m = re.search(r"GRANDCHILD-PID=(\d+)", out)
+        self.assertIsNotNone(m, "child output missing; got: %r" % out[:500])
+        gpid = int(m.group(1))
+        alive = True
+        for _ in range(25):
+            if not self._pid_alive(gpid):
+                alive = False
+                break
+            time.sleep(0.2)
+        self.assertFalse(alive, "grandchild pid %d survived the timeout kill" % gpid)
+        if seen:
+            self.assertFalse(os.path.exists(os.path.join(wd, ".temp", ".jack_netreq",
+                                                          seen[0] + ".json")),
+                             "the killed path must clean up its consent request file")
+
+    def test_abort_event_reaches_python_exec_without_websocket(self):
+        """Abort must still work when the chat's websocket is gone (view reload).
+
+        _call_pyexec_with_context used to set local.context = None unless websocket,
+        conversation_id and loop were all present -> abort_event was dropped ->
+        python_exec saw no abort event and the UI Abort button did nothing."""
+        from tools.remote_tools.orchestrator import RemoteToolOrchestrator
+        ev = threading.Event()
+        seen = {}
+
+        def fake_tool(**kwargs):
+            seen["ctx"] = pe._get_caller_context()
+            return "ok"
+
+        try:
+            result = RemoteToolOrchestrator._call_pyexec_with_context(
+                fake_tool, {}, websocket=None, conversation_id="conv-x", loop=None,
+                cycle=None, abort_event=ev)
+            self.assertEqual(result, "ok")
+            ctx = seen.get("ctx")
+            self.assertIsInstance(ctx, dict)
+            self.assertIs(ctx.get("abort_event"), ev)
+            # No websocket -> the network-consent relay must stay off (same as before).
+            self.assertIsNone(pe._make_net_ask_callback(ctx, self.workdir))
+            # The context is thread-local state: cleared when the call returns.
+            self.assertIsNone(pe._get_caller_context())
+        finally:
+            sys.modules.pop(pe._PYEXEC_CTX_KEY, None)
+
     def test_invalid_timeout_has_clear_message(self):
         result = pe.python_exec("print(1)\n", timeout="soon")
         self.assertIn("timeout must be a number", result)
+
+    # ---- EXPLAIN STASH IS PER CALL (not a process-global list) ----
+
+    def test_explain_stash_is_per_call_context(self):
+        """One call's Explain instruction must never drain into another call's result."""
+        ctx_a = {"abort_event": None}
+        ctx_b = {"abort_event": None}
+        pe.stash_explain_instruction("explain-A", ctx_a)
+        self.assertEqual(pe.drain_explain_instructions(ctx_b), "")
+        self.assertIn("explain-A", pe.drain_explain_instructions(ctx_a))
+        self.assertEqual(pe.drain_explain_instructions(ctx_a), "")
+
+    def test_explain_stash_resolves_thread_context_when_ctx_omitted(self):
+        """Without an explicit ctx both helpers use the call's thread-local context."""
+        import types
+        anchor = types.ModuleType(pe._PYEXEC_CTX_KEY)
+        anchor.context_local = threading.local()
+        ctx = {"abort_event": None}
+        anchor.context_local.context = ctx
+        sys.modules[pe._PYEXEC_CTX_KEY] = anchor
+        try:
+            pe.stash_explain_instruction("explain-T")
+            self.assertIn("explain-T", pe.drain_explain_instructions())
+            self.assertNotIn(pe._EXPLAIN_CTX_KEY, ctx)
+        finally:
+            sys.modules.pop(pe._PYEXEC_CTX_KEY, None)
 
     def test_path_scope_allows_route_strings(self):
         old = self._with_default_blocklist()

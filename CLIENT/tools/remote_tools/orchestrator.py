@@ -544,6 +544,12 @@ class RemoteToolOrchestrator:
                              "loop": loop,
                              "cycle": cycle,
                              "abort_event": abort_event}
+        elif abort_event is not None:
+            # No live websocket (reattached chat / view reload): the network-consent
+            # relay cannot run, but the UI Abort button must still reach the call.
+            # python_exec reads abort_event from this context and the relay helper
+            # returns None without a websocket (no cards; abort still works).
+            local.context = {"abort_event": abort_event}
         else:
             local.context = None
         try:
