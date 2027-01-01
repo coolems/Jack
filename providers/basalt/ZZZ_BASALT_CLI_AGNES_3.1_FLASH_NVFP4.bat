@@ -1,79 +1,73 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Basalt CLI - Muse Glimmer 1.5 30B UD-Q6_K_XL (port 8084)
+title Basalt CLI - Agnes 3.1 Flash NVFP4 (port 8082)
 
-rem  ZZZ_BASALT_CLI_MUSE_GLIMMER_Q6_K_XL.bat - Basalt serve for
-rem  Muse-Glimmer-1.5-30B-UD-Q6_K_XL.basalt (Tanju42's re-quant of Meta's Muse Glimmer 1.5 30B,
-rem  Unsloth UD-Q6_K_XL imatrix allocation: 265 Q8_0 + 153 Q6_K text tensors, vision tower and
-rem  DFlash 2 drafter byte-identical to Meta's NVFP4 release). Recommended single-card pack:
-rem  KLD 0.00236 / top-1 98.55%% vs BF16, ~125 tok/s with the drafter.
-rem  *** ENGINE - PARKED *** This pack is a mixed Q8_0/Q6_K (ggml) pack. Stock upstream
-rem  Basalt (0.12.0 and earlier) has NO Q6_K support for museglimmer: it refuses the
-rem  pack with "output.weight is not NVFP4_PLANES [202112][6656]" (it only accepts
-rem  NVFP4_PLANES). It runs only on Tanju42's fork (github.com/Tanju42/basalt, branch
-rem  museglimmer-gguf-q6, tip fcb5e78b1: Q6_K engine 22441db, dynamic-KV 1aca098,
-rem  embedding host-RAM 368ac2e), which ships no prebuilt binary yet. Building it
-rem  locally needs Visual Studio 2022 + CMake + CUDA - parked until a prebuilt
-rem  binary is published. The preflight below refuses a stock engine, so running
-rem  this file now exits with that message instead of failing mid-load. When a
-rem  Q6_K engine is available, point BASALT_ROOT at its tree and run this file.
-rem  Downloaded alongside: ...-UD-Q6_K_XL-q6head.basalt (Q6_K head, 0.30 GiB smaller, more context
-rem  headroom) and ...-Q8_0.basalt (reference quality, needs two GPUs - not served by this file).
+rem  ZZZ_BASALT_CLI_AGNES_3.1_FLASH_NVFP4.bat - Basalt serve for Agnes-3.1-Flash-NVFP4.basalt.
+rem  qwen4exp MoE: 48 layers x 256 routed experts. There is no shipped profile for
+rem  qwen4exp-48x256, so the engine refuses to load without --expert-profile. The
+rem  profile used here is generated in the format of data\profiles\*.prof and kept
+rem  beside the pack:
+rem      F:\MODELS\Agnes-3.1-Flash-Basalt\qwen4exp-48x256.prof
+rem  It lists every (layer, expert) once, layer-major, with an identity rank order:
+rem  no learned placement - the adaptive tier reorders from there.
 rem  Usage:  <this file>          write config, start the server
 rem          <this file> check    write config, print the GPU plan, exit
-rem          <this file> verify   hash-check the downloaded pack against the published SHA-256
 rem  Env:    BASALT_ROOT=<dir>   run another checkout   BASALT_API_KEY=<key>   Bearer key on /v1/*
-rem  Pack:   F:\MODELS\Basalt_MuseGlimmer_Tanju42\Muse-Glimmer-1.5-30B-UD-Q6_K_XL.basalt (.basalt v2, 28.15 GiB)
-rem          https://huggingface.co/Tanju42/Muse-Glimmer-1.5-30B-Basalt
-rem  Docs:   upstream docs\models\museglimmer.md (github.com/jesdga95/basalt), docs\configuration\index.md
-rem  Port 8084 keeps this endpoint clear of 8082 (NVFP4 / Qwen) and 8083 (uncensored MXFP8).
+rem  Pack:   F:\MODELS\Agnes-3.1-Flash-Basalt\Agnes-3.1-Flash-NVFP4.basalt (.basalt, 35.23 GiB)
+rem  Docs:   docs\configuration\index.md (expert-profile, ple-io), docs\models\qwen4-35b-a3b.md
+rem  Port 8082 is this endpoint's port.
 
 set "ROOT=%~dp0"
-if defined BASALT_ROOT ( set "ROOT=%BASALT_ROOT%" & if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\%" )
+if defined BASALT_ROOT ( set "ROOT=%BASALT_ROOT%" & if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\" )
 set "MODE=%~1"
 
 rem ---- pack ----------------------------------------------------------------
-set "PACKJSON=F:/MODELS/Basalt_MuseGlimmer_Tanju42/Muse-Glimmer-1.5-30B-UD-Q6_K_XL.basalt"
-set "PACK=F:\MODELS\Basalt_MuseGlimmer_Tanju42\Muse-Glimmer-1.5-30B-UD-Q6_K_XL.basalt"
-set "PACK_BYTES=30229622879"
-set "PACK_GIB=28.15"
-set "PACK_SHA=5b3754798d9732d57f0d9a5beefaefc5820edc0e4e2987b96abfc669d4a18254"
+set "PACKJSON=F:/MODELS/Agnes-3.1-Flash-Basalt/Agnes-3.1-Flash-NVFP4.basalt"
+set "PACK=F:\MODELS\Agnes-3.1-Flash-Basalt\Agnes-3.1-Flash-NVFP4.basalt"
+set "PACK_BYTES=37825693374"
+set "PACK_GIB=35.23"
+rem ---- expert profile ------------------------------------------------------
+rem The engine fills the VRAM expert tier from this file; qwen4exp-48x256 has no
+rem shipped one, so this generated file beside the pack is required.
+set "EXPERT_PROFILE_JSON=F:/MODELS/Agnes-3.1-Flash-Basalt/qwen4exp-48x256.prof"
+set "EXPERT_PROFILE=F:\MODELS\Agnes-3.1-Flash-Basalt\qwen4exp-48x256.prof"
+rem Learned placement is saved here on exit - a separate file, so the identity
+rem profile above is never overwritten.
+set "EXPERT_PROFILE_SAVE_JSON=F:/MODELS/Agnes-3.1-Flash-Basalt/qwen4exp-48x256-learned.prof"
+set "EXPERT_PROFILE_SAVE=F:\MODELS\Agnes-3.1-Flash-Basalt\qwen4exp-48x256-learned.prof"
 
 rem ---- knobs ---------------------------------------------------------------
-set "PORT=8084"
+set "PORT=8082"
 set "HOST=0.0.0.0"
-set "ALIAS=muse-glimmer-1.5-30b-ud-q6-k-xl"
+set "ALIAS=agnes-3.1-flash-nvfp4"
 set "MAX_RUNNING=1"
-rem One card: weights ~26.5 GiB + DFlash 2 drafter 1.74 GiB + int8 KV fit the 32 GB
-rem card. MAX_CONTEXT is a ceiling: with fit-max-tokens the engine fits the largest
-rem multiple of 1,024 whose KV fits the free VRAM (Tanju42 card: 176 128 tokens at
-rem 1 slot on the P6 build, up to 536 576 with the reclamation patches - this tree
-rem is 0.12.0, so 262 144 is a safe ceiling and the engine reports the fitted value).
 set "MAX_CONTEXT=262144"
-rem int8 KV: 6.9 KiB per position (13 global layers). fp16 = 13 KiB per position,
-rem nvfp4 = 3.7 KiB - switch KV to nvfp4 if you want more context.
+rem int8 KV: halves the fp16 KV cache; recommended for qwen4exp packs.
 set "KV=int8"
 set "GPU=0"
 set "GPU_MODE="
-rem vision dynamic stages the 1.61 GiB tower in pinned host RAM and loads it only when an
-rem image arrives (0 GiB idle VRAM); --vision off saves that ~1.61 GiB of RAM instead.
+rem vision dynamic stages the tower in pinned host RAM and loads it only when an
+rem image arrives (0 GiB idle VRAM); --vision off saves that RAM instead.
 set "VISION=dynamic"
 set "VRAM_RESERVE=512"
-set "RAM_RESERVE=8192"
-set "SPEC=16"
+set "RAM_RESERVE=4096"
+set "SPEC=8"
 rem heartbeat timeout: a big prompt chunk can run past the 60 s default.
 set "STALL_SECONDS=180"
 set "TEMPERATURE=1"
-rem Muse Glimmer thinks by default; reasoning-effort low/medium/high/xhigh picks thinking budget.
-set "REASONING_EFFORT=xhigh"
+rem reasoning-effort low/medium/high/xhigh picks thinking budget.
+set "REASONING_EFFORT=low"
 rem answer-room: auto (engine default) keeps a quarter of the request's output cap
 rem for the answer and cuts thinking early; 0 = no reserve, N = fixed reserve.
 set "ANSWER_ROOM=auto"
 rem idle-park: a conversation with no turn for this long leaves VRAM (cells back to the KV pool); 0 = never.
 set "IDLE_SECONDS=900"
-rem Dense pack: nothing is pinned into RAM except the 1.61 GiB vision tower (--vision dynamic);
-rem the engine reserves RAM_RESERVE 8192 itself, so 12 GiB free is a sane floor.
+rem ple-io direct streams the n-gram (PLE) table from the SSD instead of locking
+rem it in RAM; ram locks it in at start for faster row reads.
+set "PLE_IO=direct"
+rem Free-RAM gate: resident-experts takes the free RAM above RAM_RESERVE for the
+rem experts that do not fit on the card. 12 GiB free is a sane floor.
 set "NEED_FREE_MIB=12288"
 rem PREWARM=0 = engine only.
 set "PREWARM=1"
@@ -86,29 +80,12 @@ set "PREWARM_MAX_MINUTES=30"
 set "EXE=%ROOT%bin\basalt.exe"
 set "PY=%ROOT%.venv\Scripts\python.exe"
 set "CLI=%ROOT%cli"
-set "CFG=%CLI%\basalt-cli-muse-glimmer-1.5-30b-ud-q6-k-xl.json"
+set "CFG=%CLI%\basalt-cli-agnes-3.1-flash-nvfp4.json"
 set "ENGINEV=?"
 if exist "%ROOT%.basalt_version" for /f "usebackq delims=" %%v in ("%ROOT%.basalt_version") do set "ENGINEV=%%v"
 
 rem ---- preflight ------------------------------------------------------------
 if not exist "%EXE%" ( echo  [x] Engine missing: %EXE% & pause & exit /b 2 )
-rem This pack is mixed Q8_0/Q6_K, which only Tanju42's fork (branch museglimmer-gguf-q6)
-rem loads. Detect the stock engine by its loader error string: the fork's
-rem src/models/museglimmer/model.cpp reports "is not NVFP4_PLANES, Q8_0 or Q6_K"
-rem (commit 22441db), stock 0.12.0 reports only "is not NVFP4_PLANES". findstr
-rem scans the binary (rc 0 = found). Refuse early instead of dying mid-load
-rem after the prewarm, and before check/serve touch the GPU.
-findstr /c:"is not NVFP4_PLANES, Q8_0 or Q6_K" "%EXE%" >nul 2>nul
-if errorlevel 1 (
-    echo  [x] %EXE% is a stock Basalt engine with no Q6_K support for museglimmer.
-    echo      It would fail with: museglimmer: output.weight is not NVFP4_PLANES [202112][6656]
-    echo      PARKED: this pack needs Tanju42's Q6_K fork engine, which has no
-    echo      prebuilt binary yet. Revisit when one is published, then point
-    echo      BASALT_ROOT at that tree and run this file again.
-    echo      The Q6_K engine reports: "is not NVFP4_PLANES, Q8_0 or Q6_K".
-    pause
-    exit /b 3
-)
 if not exist "%PY%" call :make_venv
 if not exist "%PY%"  ( echo  [x] Python venv missing: %PY% and it could not be created - see above. & pause & exit /b 2 )
 rem An update can move uv.lock past the packages this .venv holds, and `basalt serve`
@@ -117,13 +94,18 @@ call :check_env "%ROOT%"
 if errorlevel 1 ( echo  [x] The .venv does not match uv.lock and could not be repaired - see above. & pause & exit /b 8 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
-    echo      Download: https://huggingface.co/Tanju42/Muse-Glimmer-1.5-30B-Basalt/tree/main
     pause
     exit /b 2
 )
 set "GOT_BYTES=0"
 for %%f in ("%PACK%") do set "GOT_BYTES=%%~zf"
 if not "%GOT_BYTES%"=="%PACK_BYTES%" echo  [warn] %PACK% is %GOT_BYTES% bytes, this file expects %PACK_BYTES% ^(%PACK_GIB% GiB^) - starting anyway.
+if not exist "%EXPERT_PROFILE%" (
+    echo  [x] Expert profile missing: %EXPERT_PROFILE%
+    echo      The engine refuses qwen4exp-48x256 without --expert-profile.
+    pause
+    exit /b 2
+)
 
 rem CUDA 13 cuBLAS: the runtime is linked into basalt.exe since 0.8.0; cuBLAS is
 rem loaded on first use, so these two DLLs must be on PATH.
@@ -138,22 +120,6 @@ where cublasLt64_13.dll >nul 2>nul || (
     echo      Add C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.0\bin\x64 to PATH.
     pause
     exit /b 2
-)
-
-rem ---- verify mode: hash the pack against the model card's SHA-256 ----------
-if /i "%MODE%"=="verify" (
-    echo  hashing %PACK% ^(this reads all %PACK_GIB% GiB, a minute or two^)...
-    for /f "delims=" %%h in ('powershell -NoProfile -Command "(Get-FileHash -Algorithm SHA256 -LiteralPath '%PACK%').Hash.ToLower()"') do set "GOT_SHA=%%h"
-    if "!GOT_SHA!"=="%PACK_SHA%" (
-        echo  [OK] SHA-256 matches the published value: !GOT_SHA!
-    ) else (
-        echo  [x] SHA-256 MISMATCH.
-        echo      expected: %PACK_SHA%
-        echo      got:      !GOT_SHA!
-        echo      The file is corrupt or still downloading - re-download before serving.
-    )
-    pause
-    exit /b 0
 )
 
 rem ---- the run config (JSON, written fresh on every start) ------------------
@@ -183,7 +149,10 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "vram-reserve-mib": %VRAM_RESERVE%,
 >> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
 >> "%CFG%" echo     "spec": %SPEC%,
->> "%CFG%" echo     "stall-seconds": %STALL_SECONDS%
+>> "%CFG%" echo     "stall-seconds": %STALL_SECONDS%,
+>> "%CFG%" echo     "ple-io": "%PLE_IO%",
+>> "%CFG%" echo     "expert-profile": "%EXPERT_PROFILE_JSON%",
+>> "%CFG%" echo     "expert-profile-save": "%EXPERT_PROFILE_SAVE_JSON%"
 >> "%CFG%" echo   },
 >> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
 >> "%CFG%" echo }
@@ -215,18 +184,19 @@ echo.
 echo  ====  %ALIAS%  ====
 echo   engine   v%ENGINEV%  %EXE%
 echo   pack     %PACK%  ^(%PACK_GIB% GiB^)
+echo   profile  %EXPERT_PROFILE%  ^(learned save: %EXPERT_PROFILE_SAVE%^)
 echo   cards    %GPU%  mode %GPU_MODE%  context %MAX_CONTEXT%  max-running %MAX_RUNNING%
-echo   kv %KV%  spec %SPEC%  vision %VISION%  stall %STALL_SECONDS%s
+echo   kv %KV%  spec %SPEC%  vision %VISION%  ple-io %PLE_IO%  stall %STALL_SECONDS%s
 echo   sampling temp %TEMPERATURE%  effort %REASONING_EFFORT%  answer-room %ANSWER_ROOM%  idle-park %IDLE_SECONDS%s
 echo   reserves vram %VRAM_RESERVE% MiB  ram %RAM_RESERVE% MiB  need free %NEED_FREE_MIB% MiB
-if /i "%PREWARM%"=="0" ( echo   prewarm  off ) else ( echo   prewarm  %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead, log cli\prewarm-muse-q6kxl.log )
+if /i "%PREWARM%"=="0" ( echo   prewarm  off ) else ( echo   prewarm  %PREWARM_BLOCK_MIB% MiB x%PREWARM_THREADS% streams, %PREWARM_AHEAD_MIB% MiB ahead, log cli\prewarm-agnes.log )
 echo   api key  %BASALT_API_KEY%
 echo   listen   http://%HOST%:%PORT%   LAN http://%LANIP%:%PORT%   ^(OpenAI + Anthropic^)
 echo   config   %CFG%   log %USERPROFILE%\.cache\basalt\^<id^>\engine.log
 echo.
 
 if /i "%MODE%"=="check" (
-    set "PLAN_ARGS=--gpu-plan --model "%PACK%" --gpu %GPU% --max-context %MAX_CONTEXT% --kv %KV% --spec %SPEC% --vram-reserve-mib %VRAM_RESERVE% --ram-reserve-mib %RAM_RESERVE%"
+    set "PLAN_ARGS=--gpu-plan --model "%PACK%" --gpu %GPU% --max-context %MAX_CONTEXT% --kv %KV% --ple-io %PLE_IO% --expert-profile "%EXPERT_PROFILE%" --spec %SPEC% --vram-reserve-mib %VRAM_RESERVE% --ram-reserve-mib %RAM_RESERVE%"
     if defined GPU_MODE set "PLAN_ARGS=!PLAN_ARGS! --gpu-mode %GPU_MODE%"
     echo  [check] config written and validated - engine probe:
     "%EXE%" !PLAN_ARGS!
@@ -237,8 +207,8 @@ if /i "%MODE%"=="check" (
 
 rem ---- big-block prewarm in front of the engine's small reads ---------------
 if /i not "%PREWARM%"=="0" (
-    if exist "%CLI%\prewarm-muse-q6kxl.log" del "%CLI%\prewarm-muse-q6kxl.log"
-    start "basalt-prewarm-muse-q6kxl" /b /low "%PY%" "%ROOT%pack_prewarm.py" --pack "%PACK%" --engine basalt.exe --block-mib %PREWARM_BLOCK_MIB% --threads %PREWARM_THREADS% --ahead-mib %PREWARM_AHEAD_MIB% --min-free-mib %PREWARM_MIN_FREE_MIB% --max-minutes %PREWARM_MAX_MINUTES% --log "%CLI%\prewarm-muse-q6kxl.log"
+    if exist "%CLI%\prewarm-agnes.log" del "%CLI%\prewarm-agnes.log"
+    start "basalt-prewarm-agnes" /b /low "%PY%" "%ROOT%pack_prewarm.py" --pack "%PACK%" --engine basalt.exe --block-mib %PREWARM_BLOCK_MIB% --threads %PREWARM_THREADS% --ahead-mib %PREWARM_AHEAD_MIB% --min-free-mib %PREWARM_MIN_FREE_MIB% --max-minutes %PREWARM_MAX_MINUTES% --log "%CLI%\prewarm-agnes.log"
     echo  prewarm    streaming the pack to the file cache beside the load
 )
 
