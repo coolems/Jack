@@ -44,6 +44,10 @@ ALLOWED_TOOL_IMPORTS: dict[str, set[str]] = {
     # detached background download worker -- Popen spawns [sys.executable, script, --db]
     # (fixed argv, no shell) and run() taskkills a stale worker by PID on Windows.
     "download_file": {"subprocess"},
+    # scan_files (2026-12-31): pure-Python bulk scan. subprocess.run spawns N worker
+    # processes of [sys.executable, "-c", WORKER_SOURCE] -- a fixed argv, no shell; the
+    # file paths travel as JSON on stdin, never in argv. No other subprocess surface.
+    "scan_files": {"subprocess"},
 }
 
 # computer_use (2026-12-15): each cua_* tool is a thin wrapper over the shared Windows
@@ -87,6 +91,9 @@ ALLOWED_TOOL_CALLS: dict[str, set[str]] = {
     # Popen spawns the detached download worker (fixed [sys.executable, -u, script, --db]
     # argv, no shell). Both live in the same-package dep download_jobs_utils.
     "download_file": {"subprocess.run", "subprocess.Popen"},
+    # scan_files: subprocess.run only - one worker process per round-robin chunk of the
+    # path list (fixed argv [sys.executable, "-c", WORKER_SOURCE]; no shell, no Popen).
+    "scan_files": {"subprocess.run"},
 }
 
 
