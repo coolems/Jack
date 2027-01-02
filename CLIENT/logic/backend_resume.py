@@ -106,8 +106,6 @@ def _entry_matches(entry: dict, model: str) -> bool:
             return True
     except Exception:
         pass
-    if model in (entry.get("aliases") or []):
-        return True
     return False
 
 

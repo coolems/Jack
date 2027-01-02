@@ -144,9 +144,8 @@ STRATA_URL: str = f"http://localhost:{STRATA_SERVER_PORT}"  # Strata base URL - 
 # Leave empty here and put the real key in config/strata_servers.json (gitignored) or in
 # the environment - never commit a real key.
 STRATA_API_KEY: str = ""
-# NOTE: model routing uses the id Strata reports in /props (its model_alias). The CLIENT
-# picker is built from that id, so clients never send Strata's /v1/models aliases; an alias
-# sent by hand would route to a model group with no workers.
+# NOTE: the model identity is the /props model_path basename (the GGUF file name) - the same
+# id the CLIENT picker shows and profile authorization matches; it is sent as-is.
 
 # --- DeepSeek Backend (2026-11): SERVER_BACKEND = "deepseek" ---
 # DeepSeek is a HOSTED OpenAI-compatible API (https://api.deepseek.com). Like Strata the

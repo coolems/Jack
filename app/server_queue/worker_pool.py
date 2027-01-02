@@ -237,8 +237,6 @@ class WorkerPool:
         # Routing safety (2026-10 fleet): never run a request on a node whose discovered
         # model group differs. The queue already filters by model, so this only fires if
         # a node was restarted with another model between two /props polls.
-        # (2026-11 strata) serves_model() also accepts an endpoint's alias ids, so a
-        # request named by /v1/models still passes this guard.
         serves = getattr(backend, "serves_model", None)
         mismatched = (not serves(req.model_key)) if callable(serves) \
             else (req.model_key != backend.model_key)

@@ -132,7 +132,6 @@ class LlmBackendRegistry:
                     child.ctx_per_slot = m["ctx"] or child.ctx_per_slot
                 child.model_key = m["key"]
                 child.model_label = m["id"]
-                child.model_aliases = set()
                 child.thinking = m["thinking"]
                 if endpoint.thinking_override is not None:
                     child.thinking = type(m["thinking"]).from_override(
@@ -204,11 +203,7 @@ class LlmBackendRegistry:
         return [b for b in self.backends.values() if b.healthy]
 
     def backends_for_model(self, model: str) -> list[LlmBackend]:
-        """Backends whose discovered model matches *model* (healthy or not).
-
-        Matches the canonical key AND the endpoint's alias ids, so a
-        client that picked the alias from ``/v1/models`` lands in this backend's queue.
-        """
+        """Backends whose discovered model matches *model* (healthy or not)."""
         want = model_key_of(model)
         if not want:
             return []
@@ -221,9 +216,8 @@ class LlmBackendRegistry:
     def canonical_model_key(self, model: str) -> str:
         """The queue key a request for *model* must use.
 
-        Workers poll one queue per backend's canonical model_key, so an alias id from the client
-        is re-keyed to the group that serves it. Falls back to the caller's key when no backend
-        claims the model, which is then reported as "no node serves this".
+        Workers poll one queue per backend's canonical model_key. Falls back to the caller's
+        key when no backend claims the model, which is then reported as "no node serves this".
         """
         want = model_key_of(model)
         if not want:
@@ -308,7 +302,6 @@ class LlmBackendRegistry:
             "ctx_per_slot": b.ctx_per_slot,
             "model": b.model_label,
             "model_key": b.model_key,
-            "model_aliases": sorted(b.model_aliases),
             "build": b.build,
             "busy": b.busy,
             "error": b.props_error or b.last_error,

@@ -138,15 +138,14 @@ def test_corrupt_model_cache_recovers_and_keeps_valid_entries(tmp_path, monkeypa
     path.write_text(json.dumps({"backends": {
         "host|node": {"models": None},
         "broken-entry": [],
-        "other": {"models": [{"model_key": []}, {"model_key": "model",
-                             "aliases": [None, "ok", 1]}]},
+        "other": {"models": [{"model_key": []}, {"model_key": "model"}]},
     }}), encoding="utf-8")
     remembered = cache.remembered_models()
-    assert [(item["model_key"], item["aliases"]) for item in remembered] == [("model", ["ok"])]
+    assert [item["model_key"] for item in remembered] == ["model"]
 
     path.write_text(json.dumps({"backends": {"llama|node:8000": []}}), encoding="utf-8")
     node = SimpleNamespace(parent=None, is_hosted=False, kind="llama", model_key="new",
-                           model_label="New", model_aliases=set(),
+                           model_label="New",
                            instance=SimpleNamespace(host="node", port=8000, name="Node"))
     assert cache.remember(SimpleNamespace(backends={node.instance.name: node}))
     assert cache.remembered_models()[0]["model_key"] == "new"

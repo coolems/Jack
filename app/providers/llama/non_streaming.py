@@ -11,6 +11,7 @@ from config import CONTEXT_WINDOW_TOKENS
 from .converter import convert_messages_for_vision
 from .vision_support import make_vision_error, _looks_like_mmproj_error
 from .payload import build_llama_payload
+from .request_model import request_model_for
 from .http_client import get_async_client
 
 logger = logging.getLogger("COOLEMS.Provider.Llama.NonStreaming")
@@ -40,7 +41,9 @@ async def chat_non_streaming(
     _mode, thinking_kwargs, _display = _resolve_thinking(api_url, model, thinking_mode, False)
 
     llama_payload = build_llama_payload(
-        model=model,
+        # The endpoint's own /props.model_alias when it serves under a different name
+        # than the catalog file name (Strata does).
+        model=request_model_for(api_url, model),
         messages=messages,
         stream=False,
         temperature=temperature,

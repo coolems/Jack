@@ -113,11 +113,11 @@ class LlmBackend:
         # with what the node actually reports.
         self.ctx_per_slot: Optional[int] = getattr(instance, "ctx_per_slot", None)
         self.model_key: str = ""                 # canonical routing key (see model_identity)
-        # (2026-11 strata) Extra canonical keys this backend must route: an endpoint can
-        # name the same model under an alias id (/props.model_alias, /v1/models ids,
-        # llama's router aliases). Clients pick those ids from the catalog.
-        self.model_aliases: set[str] = set()
         self.model_label: str = ""               # display basename
+        # The name the endpoint itself serves the model under (/props.model_alias, from the
+        # engine's own config). It can differ from the GGUF file name; requests to that
+        # endpoint must carry this id. Empty when the endpoint reports none.
+        self.model_alias: str = ""
         self.build: str = ""                     # llama.cpp build_info
         # What this node's baked chat template lets a request control about reasoning.
         # Discovered from /props (template text + caps), never hardcoded: one model offers
@@ -212,10 +212,6 @@ class LlmBackend:
     def serves_model(self, model_key: str) -> bool:
         """True when requests for this canonical model key may run on this backend.
 
-        One endpoint serves one model under several ids (/props file name, /props.model_alias and
-        /v1/models alias), and all of them must route to the same slot group or the worker's
-        routing guard rejects every request.
-
         A DeepSeek ENDPOINT backend serves every model its /models lists, so it answers True
         for any of them; its per-model CHILD backend is the exact match. Routing uses the
         children, so an endpoint-level match never runs a request itself.
@@ -224,10 +220,23 @@ class LlmBackend:
             return False
         key = model_key_of(model_key)
         if self.model_id is not None:
-            return key == self.model_key or key in self.model_aliases
+            return key == self.model_key
         if self.is_hosted:
             return any(m["key"] == key for m in self.endpoint_models)
-        return key == self.model_key or key in self.model_aliases
+        if key == self.model_key:
+            return True
+        # The endpoint's own served name (its /props.model_alias) is the same model.
+        return bool(self.model_alias) and key == model_key_of(self.model_alias)
+
+    def request_model(self, model: str) -> str:
+        """The model id to put in this endpoint's request body.
+
+        The endpoint's /props answer is the authority: an engine that serves the model
+        under its own name (Strata reports it as model_alias, from its config model_name)
+        rejects the catalog file name, so the request carries the reported alias instead.
+        Nothing is hardcoded - an endpoint that reports no alias gets *model* unchanged.
+        """
+        return self.model_alias or model
 
     # --- discovery (/props) -------------------------------------------------------
 
@@ -263,22 +272,15 @@ class LlmBackend:
             if raw_model:
                 self.model_label = model_basename(str(raw_model))
                 self.model_key = model_key_of(str(raw_model))
-                # (2026-11 strata) Every other id this endpoint answers for the SAME model
-                # becomes a routable key. The canonical key stays the model_path basename so
-                # profile authorization (GGUF filenames) keeps matching the display name.
-                aliases: set[str] = set()
-                for raw in (data.get("model_alias"), *(data.get("aliases") or [])):
-                    if isinstance(raw, str) and raw:
-                        k = model_key_of(raw)
-                        if k and k != self.model_key:
-                            aliases.add(k)
-                self.model_aliases = aliases
             else:
                 # /props without a model means the node is loading or running in router
                 # mode. Never keep a previous model key: routing an old-model request
                 # here would answer with the wrong model. Treat it as not routable.
                 self.props_error = "/props has no model_path"
                 return False
+
+            alias = data.get("model_alias")
+            self.model_alias = str(alias).strip() if isinstance(alias, str) else ""
 
             self.build = str(data.get("build_info") or "")
             # Thinking controls read from the template text itself (the only trustworthy
@@ -593,7 +595,6 @@ class LlmBackend:
             "kind": self.kind,
             "model": self.model_label or self.model_key,
             "model_key": self.model_key,
-            "model_aliases": sorted(self.model_aliases),
             "slots": self.capacity,
             "ctx_per_slot": self.ctx_per_slot,
             "build": self.build,

@@ -28,6 +28,7 @@ from ...stream_completion import StreamCompletion
 from ...token_stats import TokenStats
 from ..converter import convert_messages_for_vision
 from ..payload import build_llama_payload
+from ..request_model import request_model_for
 from ..model_utils import _is_mmproj_file, normalize_model_name
 from ..vision_support import VisionNotAvailableError, make_vision_error, _looks_like_mmproj_error
 from ..http_client import get_async_client
@@ -77,6 +78,10 @@ async def chat_stream(
     """
 
     window = int(context_window or CONTEXT_WINDOW_TOKENS)
+
+    # The model id the endpoint accepts in the request body: its own /props.model_alias
+    # when it serves the model under another name than the catalog file name (Strata does).
+    upstream_model = request_model_for(api_url, model)
 
     # ---- THINKING: what the model is told vs what the UI shows ----
     # The policy comes from the backend that will answer, so the kwargs use the model's own
@@ -264,7 +269,7 @@ async def chat_stream(
         )
 
     llama_payload = build_llama_payload(
-        model=model,
+        model=upstream_model,
         messages=messages,
         stream=True,
         temperature=temperature,
@@ -377,12 +382,16 @@ async def chat_stream(
         # ============================================================
         if not _is_mmproj_file(model):
             try:
-                req_norm = normalize_model_name(model)
+                # The node's own reported id (its /v1/models alias) names the same model:
+                # accept it alongside the catalog name (Strata serves its model_alias).
+                req_norms = {normalize_model_name(model),
+                             normalize_model_name(upstream_model)}
                 _ms_key = model_state.key_for_api_url(api_url)
                 cached_loaded, cache_fresh = model_state.get_cached_model(
                     LLAMA_MODEL_STATE_TTL_SEC, key=_ms_key
                 )
-                if cache_fresh and cached_loaded and normalize_model_name(cached_loaded) != req_norm:
+                if (cache_fresh and cached_loaded
+                        and normalize_model_name(cached_loaded) not in req_norms):
                     msg = (f"Backend {api_url} is serving '{cached_loaded}', not '{model}'. "
                            f"Model routing mismatch - start/restart that node with '{model}'.")
                     logger.error("[MODEL-GUARD] %s", msg)

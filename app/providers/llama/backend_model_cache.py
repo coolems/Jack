@@ -109,7 +109,7 @@ def remember(registry) -> bool:
 
     for e in getattr(registry, "endpoints", {}).values():
         models = [
-            {"model_key": m["key"], "label": m["id"], "aliases": []}
+            {"model_key": m["key"], "label": m["id"]}
             for m in getattr(e, "endpoint_models", []) if m.get("key")
         ]
         if not models:
@@ -136,7 +136,6 @@ def remember(registry) -> bool:
             "models": [{
                 "model_key": b.model_key,
                 "label": b.model_label or b.model_key,
-                "aliases": sorted(b.model_aliases),
             }],
         }
 
@@ -194,7 +193,6 @@ def remembered_models() -> list:
             if not isinstance(key, str) or not key:
                 continue
             label = m.get("label")
-            aliases = m.get("aliases")
             out.append({
                 "name": label if isinstance(label, str) and label else key,
                 "size": 0,
@@ -202,8 +200,6 @@ def remembered_models() -> list:
                 "on_disk": False,
                 "loaded": False,
                 "model_key": key,
-                "aliases": sorted(a for a in aliases if isinstance(a, str))
-                if isinstance(aliases, list) else [],
                 "served_by": [dict(served_by)],
                 "offline": True,
             })

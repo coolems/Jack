@@ -142,15 +142,23 @@ async def _build_unfiltered_catalog_now(server_provider) -> List[dict]:
             # from the serving node's chat template.
             policies.setdefault(b.model_key, []).append(b.thinking)
 
-            # (2026-11 strata) An endpoint can advertise the SAME model under alias ids
-            # (/v1/models). Fold those entries into the served one so the picker shows ONE
-            # model with its real slots, and keep the alias names visible to the client.
-            aliases = set(entry.get("aliases") or [])
-            for ak in getattr(b, "model_aliases", ()) or ():
-                dup = by_key.pop(ak, None)
-                aliases.add(str(dup.get("name")) if dup is not None else ak)
-            if aliases:
-                entry["aliases"] = sorted(aliases)
+    # The engine's own served name (its /props.model_alias, e.g. Strata's configured
+    # model_name) is not the catalog identity: the model is the GGUF file on disk. The
+    # endpoint's /v1/models listing surfaces that served name as a row of its own - fold
+    # that row into the backend's file-based entry so the picker shows one model, under
+    # the file name profile authorization and the CLIENT use.
+    if reg is not None:
+        for b in reg.backends.values():
+            alias_key = model_key_of(getattr(b, "model_alias", "") or "")
+            if not alias_key or alias_key == b.model_key:
+                continue
+            alias_entry = by_key.get(alias_key)
+            if alias_entry is None or alias_entry.get("on_disk"):
+                continue
+            primary = by_key.get(b.model_key)
+            if primary is not None and not primary.get("folder"):
+                primary["folder"] = alias_entry.get("folder")
+            by_key.pop(alias_key)
 
     # (2026-11 dynamic backend) A down endpoint contributes nothing live, so its models
     # would vanish. The last-known cache restores them as offline entries (served=False) so
