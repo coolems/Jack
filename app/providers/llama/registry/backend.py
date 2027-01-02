@@ -235,8 +235,13 @@ class LlmBackend:
         under its own name (Strata reports it as model_alias, from its config model_name)
         rejects the catalog file name, so the request carries the reported alias instead.
         Nothing is hardcoded - an endpoint that reports no alias gets *model* unchanged.
+        Only a model this backend actually serves may be rewritten: a foreign name
+        (model not served here) must go out unchanged so the endpoint rejects it rather
+        than silently answering with a different model.
         """
-        return self.model_alias or model
+        if not self.model_alias or not self.serves_model(model):
+            return model
+        return self.model_alias
 
     # --- discovery (/props) -------------------------------------------------------
 

@@ -42,7 +42,7 @@ def _registry_signature():
         return None
     return tuple(
         (key, bool(b.healthy), b.model_key, int(b.capacity), int(b.busy),
-         b.ctx_per_slot, b.model_label)
+         b.ctx_per_slot, b.model_label, getattr(b, "model_alias", "") or "")
         for key, b in reg.backends.items()
     )
 
