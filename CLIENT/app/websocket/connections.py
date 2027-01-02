@@ -86,28 +86,6 @@ async def broadcast(message: dict) -> int:
     return sent
 
 
-async def broadcast_model_switch_status(status: str, message: str, model_name: str = "") -> None:
-    """Convenience function to broadcast model switch status updates.
-
-    Sends a 'model_switch_status' message that the UI can handle specially.
-
-    Args:
-        status: One of 'started', 'reloading', 'waiting', 'success', 'failed'
-        message: Human-readable status text
-        model_name: Target model filename (optional)
-    """
-    payload = {
-        "type": "model_switch_status",
-        "status": status,
-        "message": message,
-    }
-    if model_name:
-        payload["model"] = model_name
-
-    count = await broadcast(payload)
-    logger.debug(f"[BROADCAST] model_switch_status '{status}' sent to {count} clients")
-
-
 def get_active_count() -> int:
     """Return number of active WebSocket connections."""
     return len(_active_connections)

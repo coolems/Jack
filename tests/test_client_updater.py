@@ -6,9 +6,8 @@ Runs against a temporary CLIENT tree with a scripted fake server connection:
   - wipe deletes every file the keep list from client_update_started does not keep
     (dirs/names/suffixes); a SERVER that sends no keep list falls back to wiping the
     paths listed in the legacy client_files.txt;
-  - the stream pulls file by file into staging, writes desktop.py in place first,
-    and on complete moves everything into place, writes the stamp and removes
-    pending.json;
+  - the stream pulls file by file directly to its final path (size/sha256 verified)
+    and on complete writes the stamp and removes pending.json;
   - a server error keeps pending.json (next launch re-runs the full pull);
   - unsafe paths from the SERVER are refused.
 """
@@ -39,6 +38,7 @@ KEEP_SPEC = {
     "names": ["settings.json", ".api_client_keys.json", "addons.json", "mcp_servers.json",
               "search_engines.json", "client_version.txt", "pending.json", "client_files.txt"],
     "suffixes": [".db", ".pyc", ".log", ".tmp"],
+    "prefixes": ["providers/llama"],
 }
 
 
@@ -46,12 +46,17 @@ class _FakeServerConn:
     """Scripted stand-in for the SERVER side of the update protocol."""
 
     def __init__(self, server_dir: Path, api_key: str = "SECRET", fail_at_seq: int = 0,
-                 unsafe_path: str = "", keep=KEEP_SPEC):
+                 unsafe_path: str = "", keep=KEEP_SPEC, verdict=True, server_hash="H" * 64,
+                 bad_sha_at_seq: int = 0, include_checksums: bool = True):
         self.server_dir = server_dir
         self.api_key = api_key
         self.fail_at_seq = fail_at_seq
         self.unsafe_path = unsafe_path
         self.keep = keep
+        self.verdict = verdict
+        self.server_hash = server_hash
+        self.bad_sha_at_seq = bad_sha_at_seq
+        self.include_checksums = include_checksums
         self.sent = []
         self.out = []
         self.closed = False
@@ -71,10 +76,16 @@ class _FakeServerConn:
         if t == "auth":
             if msg.get("api_key") != self.api_key:
                 self._push({"type": "error", "message": "bad key"})
+            elif self.verdict:
+                self._push({"type": "auth_ok", "role": "admin",
+                            "client_update_required": True, "client_hash": self.server_hash})
             else:
                 self._push({"type": "auth_ok", "role": "admin"})
+        elif t == "client_version_check":
+            self._push({"type": "client_version_response", "req_id": msg.get("req_id"),
+                        "client_update_required": True, "client_hash": self.server_hash})
         elif t == "client_update_begin":
-            frame = {"type": "client_update_started", "final_hash": "H" * 64,
+            frame = {"type": "client_update_started", "final_hash": self.server_hash,
                      "total_files": len(self.files), "total_bytes": 1}
             if self.keep is not None:
                 frame["keep"] = self.keep
@@ -82,7 +93,7 @@ class _FakeServerConn:
         elif t == "client_update_next":
             seq = msg["seq"]
             if seq == len(self.files) + 1:
-                self._push({"type": "client_update_complete", "final_hash": "H" * 64,
+                self._push({"type": "client_update_complete", "final_hash": self.server_hash,
                             "files_sent": self.sent_files})
                 return
             if self.fail_at_seq and seq == self.fail_at_seq:
@@ -95,8 +106,14 @@ class _FakeServerConn:
             except UnicodeDecodeError:
                 enc, content = "base64", base64.b64encode(data).decode("ascii")
             self.sent_files = seq
-            self._push({"type": "client_update_file", "seq": seq, "total": len(self.files),
-                        "path": rel, "encoding": enc, "content": content})
+            frame = {"type": "client_update_file", "seq": seq, "total": len(self.files),
+                     "path": rel, "encoding": enc, "content": content}
+            if self.include_checksums:
+                import hashlib
+                frame["size"] = len(data)
+                frame["sha256"] = ("0" * 64) if self.bad_sha_at_seq == seq \
+                    else hashlib.sha256(data).hexdigest()
+            self._push(frame)
 
     def recv_text(self):
         return self.out.pop(0) if self.out else None
@@ -127,6 +144,9 @@ class UpdaterTreeCase(unittest.TestCase):
         _write(self.root, ".temp/mine.txt", "mine")
         _write(self.root, "client_updater/frozen.py", "frozen")
         _write(self.root, "webview_data/EBWebView/Cookies", "cache")
+        _write(self.root, "providers/llama/cublasLt64_13.dll", "huge-dll")
+        _write(self.root, "venv/Lib/site.py", "venv")
+        _write(self.root, "tools/runtimes/x.py", "runtime")
 
         self.server = Path(self._td.name) / "SERVER"
         _write(self.server, "desktop.py", "# new launcher\n")
@@ -170,6 +190,10 @@ class UpdateFlowTests(UpdaterTreeCase):
         self.assertEqual((self.root / "client_config/.api_client_keys.json").read_text(encoding="utf-8"),
                          json.dumps([{"email": "a@b.c", "key": "SECRET"}]))
         self.assertTrue(self.conn.closed)
+        # never-erase set: OCR DLLs, venv, per-machine runtimes survive
+        self.assertEqual((self.root / "providers/llama/cublasLt64_13.dll").read_text(encoding="utf-8"), "huge-dll")
+        self.assertEqual((self.root / "venv/Lib/site.py").read_text(encoding="utf-8"), "venv")
+        self.assertEqual((self.root / "tools/runtimes/x.py").read_text(encoding="utf-8"), "runtime")
 
     def test_legacy_server_without_keep_spec_wipes_its_client_files_list(self):
         _write(self.root, "client_files.txt", "app/also_old.py\n")
@@ -195,24 +219,25 @@ class UpdateFlowTests(UpdaterTreeCase):
         types = [m["type"] for m in self.conn.sent]
         self.assertEqual(types[0], "auth")
         self.assertEqual(self.conn.sent[0]["role_type"], "client")
+        self.assertEqual(self.conn.sent[0]["client_hash"], "OLD")
         self.assertNotIn("protocol_version", self.conn.sent[0])
         self.assertEqual(types[1], "client_update_begin")
         self.assertEqual(types[2:], ["client_update_next"] * (len(self.conn.files) + 1))
         self.assertEqual([m["seq"] for m in self.conn.sent[2:]],
                          list(range(1, len(self.conn.files) + 2)))
 
-    def test_server_error_keeps_pending_and_clears_staging(self):
+    def test_server_error_keeps_pending_after_wipe_and_pull(self):
         conn = _FakeServerConn(self.server, fail_at_seq=2)
         with self.assertRaises(self.updater.UpdateError):
             self._run(conn)
         self.assertTrue((self.root / "pending.json").exists())
-        self.updater.clear_staging(str(self.root))
-        self.assertFalse((self.root / ".temp/update/staging").exists())
-        # wipe already happened: old code is gone (next launch re-pulls everything)
+        # green light passed, so the wipe happened before the pull failed:
+        # old code is gone (next launch re-pulls everything)
         self.assertFalse((self.root / "app/also_old.py").exists())
         self.assertFalse((self.root / "app/stray_old.py").exists())
         # preserved data survives a failed update
         self.assertEqual((self.root / "chat_history.db").read_text(encoding="utf-8"), "db")
+        self.assertEqual((self.root / "providers/llama/cublasLt64_13.dll").read_text(encoding="utf-8"), "huge-dll")
 
     def test_launcher_is_written_in_place_as_soon_as_it_arrives(self):
         conn = _FakeServerConn(self.server, fail_at_seq=2)
@@ -245,12 +270,66 @@ class UpdateFlowTests(UpdaterTreeCase):
         self.assertFalse((self.root.parent / "escape.py").exists())
         self.assertTrue((self.root / "pending.json").exists())
 
+    def test_bad_total_files_is_an_update_error(self):
+        class BadTotalConn(_FakeServerConn):
+            def send_text(self, text):
+                if json.loads(text)["type"] == "client_update_begin":
+                    self._push({"type": "client_update_started", "final_hash": self.server_hash,
+                                "total_files": "not-a-number", "total_bytes": 1})
+                    return
+                super().send_text(text)
+        with self.assertRaises(self.updater.UpdateError):
+            self._run(BadTotalConn(self.server))
+        self.assertTrue((self.root / "pending.json").exists())
+
     def test_bad_auth_aborts_before_any_wipe(self):
         conn = _FakeServerConn(self.server, api_key="OTHER")
         with self.assertRaises(self.updater.UpdateError):
             self._run(conn)
         self.assertTrue((self.root / "app/also_old.py").exists())
         self.assertTrue((self.root / "pending.json").exists())
+
+    def test_relay_path_uses_client_version_check_for_green_light(self):
+        conn = _FakeServerConn(self.server, verdict=False)
+        self._run(conn)
+        types = [m["type"] for m in conn.sent]
+        self.assertEqual(types[1], "client_version_check")
+        self.assertEqual(types[2], "client_update_begin")
+        self.assertFalse((self.root / "pending.json").exists())
+
+    def test_stale_pending_when_server_hash_equals_local_stamp(self):
+        (self.root / "client_version.txt").write_text("H" * 64 + "\n", encoding="utf-8")
+        conn = _FakeServerConn(self.server)
+        with self.assertRaises(self.updater.UpToDate):
+            self._run(conn)
+        # no wipe, no begin: pending cleared, old files untouched
+        self.assertFalse((self.root / "pending.json").exists())
+        self.assertTrue((self.root / "app/also_old.py").exists())
+        self.assertNotIn("client_update_begin", [m["type"] for m in conn.sent])
+
+    def test_sha256_mismatch_aborts(self):
+        conn = _FakeServerConn(self.server, bad_sha_at_seq=1)
+        with self.assertRaises(self.updater.UpdateError):
+            self._run(conn)
+        self.assertTrue((self.root / "pending.json").exists())
+
+    def test_no_checksums_from_old_server_still_updates(self):
+        conn = _FakeServerConn(self.server, include_checksums=False)
+        self.assertEqual(self._run(conn), "H" * 64)
+        self.assertEqual((self.root / "app/new.py").read_text(encoding="utf-8"), "brand new\n")
+
+    def test_progress_events_in_phase_order(self):
+        seen = []
+        conn = _FakeServerConn(self.server)
+        self.updater.run_update(str(self.root), connect=lambda c, log: conn,
+                                log=lambda *a, **k: None,
+                                progress=lambda phase, done=0, total=0, current="", detail="":
+                                seen.append(phase))
+        order = []
+        for phase in seen:
+            if phase not in order:
+                order.append(phase)
+        self.assertEqual(order, ["checking", "green_light", "wiping", "downloading", "verifying", "done"])
 
 
 class SafePathTests(UpdaterTreeCase):
@@ -263,7 +342,8 @@ class SafePathTests(UpdaterTreeCase):
                ".temp/x.py", "client_updater/x.py", "venv/x.py", "certs/x.pem",
                "tools/runtimes/x.py", "settings.json", "client_config/settings.json",
                "client_config/.api_client_keys.json", "chat_history.db",
-               "client_version.txt", "client_files.txt", "pending.json"]
+               "client_version.txt", "client_files.txt", "pending.json",
+               "providers/llama/cuda.dll", "providers/llama/sub/x.dll"]
         for rel in bad:
             self.assertIsNone(self.updater.safe_relpath(rel), rel)
 
@@ -308,8 +388,45 @@ class CandidatesTests(UpdaterTreeCase):
         cands = self.updater.build_candidates(settings, str(self.root))
         self.assertEqual([(c["host"], c["port"]) for c in cands], [("a", 1), ("b", 2)])
 
+    def test_connect_first_refuses_empty_api_key(self):
+        with self.assertRaises(self.updater.UpdateError):
+            self.updater._connect_first([], log=lambda *a, **k: None, api_key="")
+
     def test_read_api_key_from_preserved_file(self):
         self.assertEqual(self.updater.read_api_key(str(self.root)), "SECRET")
+
+    def test_ipv6_address_parsing(self):
+        self.assertEqual(self.updater._split_host_port("[::1]:8080", 8080), ("::1", 8080))
+        self.assertEqual(self.updater._split_host_port("[2001:db8::1]", 8080), ("2001:db8::1", 8080))
+        self.assertEqual(self.updater._split_host_port("host:9000", 8080), ("host", 9000))
+        self.assertEqual(self.updater._split_host_port("host", 8080), ("host", 8080))
+        cands = self.updater.build_candidates({"server_address": "[::1]:8080"}, str(self.root))
+        self.assertEqual((cands[0]["host"], cands[0]["port"]), ("::1", 8080))
+
+    def test_pin_by_pem_path_resolves_to_sha256(self):
+        import base64 as _b64, hashlib as _hl
+        der = b"fake-der-certificate"
+        pem = ("-----BEGIN CERTIFICATE-----\n"
+               + _b64.b64encode(der).decode("ascii") + "\n-----END CERTIFICATE-----\n")
+        _write(self.root, "certs/server.crt", pem)
+        expected = "sha256/" + _b64.b64encode(_hl.sha256(der).digest()).decode("ascii")
+        self.assertEqual(self.updater._resolve_pin(str(self.root), "server.crt"), expected)
+        self.assertEqual(self.updater._resolve_pin(str(self.root), "sha256/AAAA"), "sha256/AAAA")
+        self.assertEqual(self.updater._resolve_pin(str(self.root), "missing.pem"), "")
+
+    def test_parse_keep_spec_prefixes_optional(self):
+        spec = self.updater.parse_keep_spec(KEEP_SPEC)
+        self.assertEqual(spec["prefixes"], ("providers/llama",))
+        old = {k: v for k, v in KEEP_SPEC.items() if k != "prefixes"}
+        self.assertEqual(self.updater.parse_keep_spec(old)["prefixes"], ())
+        self.assertIsNone(self.updater.parse_keep_spec({"dirs": [], "names": [], "suffixes": [], "prefixes": "x"}))
+
+    def test_wipe_not_kept_keeps_prefix_even_without_server_prefixes(self):
+        old = {k: v for k, v in KEEP_SPEC.items() if k != "prefixes"}
+        spec = self.updater.parse_keep_spec(old)
+        self.updater.wipe_not_kept(str(self.root), spec, log=lambda *a, **k: None)
+        self.assertTrue((self.root / "providers/llama/cublasLt64_13.dll").exists())
+        self.assertFalse((self.root / "app/also_old.py").exists())
 
 
 class UpdaterWiringTests(unittest.TestCase):
@@ -342,8 +459,20 @@ class UpdaterWiringTests(unittest.TestCase):
     def test_main_routes_on_pending(self):
         main = (CLIENT / "client_updater/__main__.py").read_text(encoding="utf-8")
         self.assertIn("os.path.exists(PENDING)", main)
-        self.assertIn("run_update(CLIENT_ROOT)", main)
+        self.assertIn("_snapshot_and_reexec", main)
+        self.assertIn("updater_snapshot", main)
+        self.assertIn("run_with_ui", main)
         self.assertIn("launch_client(args, new_console=True)", main)
+        self.assertIn("_wait_alive", main)
+        self.assertIn("SNAPSHOT_PKG", main)
+        self.assertIn('cwd=SNAPSHOT_DIR', main)
+        self.assertIn("COOLEMS_UPDATER_CLIENT_ROOT", main)
+        self.assertNotIn("clear_staging", main)
+        ui = (CLIENT / "client_updater/ui.py").read_text(encoding="utf-8")
+        self.assertIn("tkinter", ui)
+        self.assertIn("run_headless", ui)
+        self.assertIn("root_win.after(1500, root_win.destroy)", ui)
+        self.assertIn('started["worker"]', ui)
 
     def test_ws_min_is_stdlib_only(self):
         src = (CLIENT / "client_updater/ws_min.py").read_text(encoding="utf-8")

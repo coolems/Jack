@@ -91,14 +91,20 @@ def _parse_args():
             i += 1
         elif arg == "--port" and i + 1 < len(args):
             try:
-                port_arg = int(args[i + 1])
+                _parsed_port = int(args[i + 1])
+                if not 1 <= _parsed_port <= 65535:
+                    raise ValueError(f"port out of range: {_parsed_port}")
+                port_arg = _parsed_port
                 i += 2
             except ValueError:
                 logger.warning("Invalid --port value, ignoring")
                 i += 2
         elif arg.startswith("port="):
             try:
-                port_arg = int(arg.split("=", 1)[1])
+                _parsed_port = int(arg.split("=", 1)[1])
+                if not 1 <= _parsed_port <= 65535:
+                    raise ValueError(f"port out of range: {_parsed_port}")
+                port_arg = _parsed_port
                 i += 1
             except ValueError:
                 logger.warning("Invalid port= value, ignoring")

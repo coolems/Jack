@@ -22,6 +22,11 @@ from app.logging_config import lifecycle
 
 logger = logging.getLogger("COOLEMS")
 
+# Strong references for fire-and-forget handoff tasks: the event loop only keeps
+# WEAK references to tasks, so an unreferenced task may be garbage collected
+# mid-execution (same caveat ChatBus._spawn_background guards against).
+_update_handoff_tasks: set = set()
+
 
 # FIX (2026-08-17): anchor the log dir to this module's location (app/ -> <CLIENT>/logs)
 # instead of CWD-relative "logs" -- a process started from another folder would otherwise
@@ -506,7 +511,10 @@ def create_app(db_path: str, provider, model_name: str, api_timeout: int,
                 content={"status": "error", "message": "no client update required"}
             )
         from app.updater_handoff import begin_update_handoff
-        asyncio.create_task(begin_update_handoff(chat_bus))
+        _handoff_task = asyncio.create_task(begin_update_handoff(chat_bus),
+                                             name="client-update-handoff")
+        _update_handoff_tasks.add(_handoff_task)
+        _handoff_task.add_done_callback(_update_handoff_tasks.discard)
         logger.info("[UPDATE] Client update accepted by the user - handing over to client_updater")
         return JSONResponse(status_code=202, content={"status": "updating"})
 

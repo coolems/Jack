@@ -73,6 +73,28 @@ class UpdateSessionTests(unittest.TestCase):
         self.assertEqual(f3["encoding"], "base64")
         self.assertEqual(base64.b64decode(f3["content"]), b"\x00\xff\xfe\x80binary")
 
+    def test_file_frames_carry_size_and_sha256(self):
+        import hashlib
+        s = update_session.UpdateSession()
+        s.begin()
+        f1 = s.next(1)
+        self.assertEqual(f1["size"], len("print('a')\n".encode("utf-8")))
+        self.assertEqual(f1["sha256"], hashlib.sha256("print('a')\n".encode("utf-8")).hexdigest())
+        # seq must be followed; fetch 2 then 3 and check the binary frame
+        s.next(2)
+        f3 = s.next(3)
+        self.assertEqual(f3["size"], len(b"\x00\xff\xfe\x80binary"))
+        self.assertEqual(f3["sha256"], hashlib.sha256(b"\x00\xff\xfe\x80binary").hexdigest())
+
+    def test_begin_refuses_oversized_file(self):
+        _write(self.root, "big.bin", b"x" * (update_session.MAX_FILE_BYTES + 1))
+        version.refresh_client_version(str(self.root))
+        s = update_session.UpdateSession()
+        frame = s.begin()
+        self.assertEqual(frame["type"], "client_update_error")
+        self.assertIn("too large", frame["message"])
+        self.assertFalse(s.active)
+
     def test_complete_only_after_the_last_file(self):
         s = update_session.UpdateSession()
         s.begin()
@@ -112,6 +134,22 @@ class UpdateSessionTests(unittest.TestCase):
         frame = s.next(1)
         self.assertEqual(frame["type"], "client_update_error")
         self.assertIn("app/a.py", frame["message"])
+
+    def test_begin_refuses_missing_owned_file(self):
+        # A file that vanished after hashing must fail at begin, not mid-pull.
+        _write(self.root, "app/a.py", "print('a')\n")
+        s = update_session.UpdateSession()
+        (self.root / "app/a.py").unlink()
+        frame = s.begin()
+        self.assertEqual(frame["type"], "client_update_error")
+        self.assertIn("missing", frame["message"])
+        self.assertFalse(s.active)
+
+    def test_max_file_bytes_fits_base64_in_the_ws_cap(self):
+        # base64 inflates by 4/3; the largest allowed raw file must still fit
+        # the 10 MiB WS frame cap with room for the JSON envelope.
+        import math
+        self.assertLess(math.ceil(update_session.MAX_FILE_BYTES * 4 / 3) + 4096, 10485760)
 
     def test_file_frames_are_json_serialisable(self):
         s = update_session.UpdateSession()

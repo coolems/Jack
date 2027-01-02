@@ -52,7 +52,14 @@ async def begin_update_handoff(chat_bus, root: str | None = None, delay: float =
     from client_config import client_version
     snap = client_version.snapshot()
     write_pending(base, server_hash=str(snap.get("server_hash") or ""))
-    spawn_updater(base)
+    try:
+        spawn_updater(base)
+    except Exception as e:
+        # Never exit without the updater running: the client stays up and the
+        # user can retry. pending.json stays too, so the next start re-runs it.
+        logger.error(f"[UPDATE] Could not spawn client_updater ({e}) - staying up, "
+                     f"pending.json kept for the next start")
+        return
     logger.info("[UPDATE] Handoff to client_updater - exiting the CLIENT process")
     if exit_process:
         os._exit(0)

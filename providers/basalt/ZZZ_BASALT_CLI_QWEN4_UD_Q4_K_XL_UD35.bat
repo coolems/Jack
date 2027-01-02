@@ -1,45 +1,65 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title Basalt CLI - Qwen4-35B-A3B MXFP8 (port 8082)
+title Basalt CLI - Qwen4-35B-A3B UD-Q4_K_XL UD3.5 (port 8082)
 
-rem  ZZZ_BASALT_CLI_QWEN4_MXFP8.bat - Basalt serve for Qwen4-35B-A3B-MXFP8.basalt.
+rem  ZZZ_BASALT_CLI_QWEN4_UD_Q4_K_XL_UD35.bat - Basalt serve for
+rem  Qwen4-35B-A3B-UD-Q4_K_XL-UD3.5.basalt (Unsloth UD-Q4_K_XL, UD3.5 imatrix).
 rem  Usage:  <this file>          write config, start the server
 rem          <this file> check    write config, print the GPU plan, exit
 rem  Env:    BASALT_ROOT=<dir>   run another checkout   BASALT_API_KEY=<key>   Bearer key on /v1/*
-rem  Pack:   F:\MODELS\Basalt_qwen4_MXFP8\Qwen4-35B-A3B-MXFP8.basalt (.basalt v2, 57.62 GiB)
+rem  Pack:   F:\MODELS\Basalt_qwen4_u3.5dynamic\Qwen4-35B-A3B-UD-Q4_K_XL-UD3.5.basalt (.basalt v2, 36.03 GiB)
 rem  Docs:   docs\models\qwen4-35b-a3b.md, docs\configuration\index.md,
 rem          docs\configuration\sampling.md, docs\configuration\gpus.md
+rem  Port 8082 is this endpoint's port (shared with the other Basalt CLIs:
+rem  one Basalt server at a time; the preflight refuses a taken 8082).
+rem  Knobs below are the engine's own --gpu-plan for this pack on a 32 GB
+rem  card: quality_flags --spec 5 --adapt-swaps 0 --peer-adapt-swaps 0
+rem  --resident-experts. At 262144 context int8 holds 2704 of 10240 experts
+rem  (~5.65 GiB) on the card; the rest stay in RAM. 524288 would drop that
+rem  to 1191 experts; this file runs 524288 context.
 
 set "ROOT=%~dp0"
-if defined BASALT_ROOT ( set "ROOT=%BASALT_ROOT%" & if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\%" )
+if defined BASALT_ROOT ( set "ROOT=%BASALT_ROOT%" & if not "!ROOT:~-1!"=="\" set "ROOT=!ROOT!\" )
 set "MODE=%~1"
 
 rem ---- pack ----------------------------------------------------------------
-set "PACKJSON=F:/MODELS/Basalt_qwen4_MXFP8/Qwen4-35B-A3B-MXFP8.basalt"
-set "PACK=F:\MODELS\Basalt_qwen4_MXFP8\Qwen4-35B-A3B-MXFP8.basalt"
-set "PACK_BYTES=61871688510"
-set "PACK_GIB=57.62"
+set "PACKJSON=F:/MODELS/Basalt_qwen4_u3.5dynamic/Qwen4-35B-A3B-UD-Q4_K_XL-UD3.5.basalt"
+set "PACK=F:\MODELS\Basalt_qwen4_u3.5dynamic\Qwen4-35B-A3B-UD-Q4_K_XL-UD3.5.basalt"
+set "PACK_BYTES=38692280007"
+set "PACK_GIB=36.03"
 
 rem ---- knobs ---------------------------------------------------------------
 set "PORT=8082"
 set "HOST=0.0.0.0"
-set "ALIAS=qwen4-35b-a3b-basalt-mxfp8"
+set "ALIAS=qwen4-35b-a3b-ud-q4k-xl-ud3.5"
 set "MAX_RUNNING=1"
-rem MXFP8 is the 96 GB card pack: with these flags --gpu-plan keeps 4947 of 10240
-rem routed experts on the 32 GB card (48%), the rest are read from RAM.
+rem 262144 keeps 2704 of 10240 experts on the 32 GB card (gpu-plan probe);
+rem 524288 would keep only 1191 - more experts stay in RAM at 512K context.
 set "MAX_CONTEXT=524288"
+rem int8 KV: 12,097 bytes per position over the 10 QSA layers, ~6.05 GiB at 524288.
 set "KV=int8"
 set "GPU=0"
 set "GPU_MODE="
+rem vision dynamic stages the tower in pinned host RAM and loads it only when an
+rem image arrives (0 GiB idle VRAM); --vision off saves that RAM instead.
 set "VISION=dynamic"
-set "VRAM_RESERVE=4096"
+rem gpu-plan reserve for Qwen4-35B-A3B on Windows (engine default 700).
+set "VRAM_RESERVE=700"
 set "RAM_RESERVE=4096"
-set "SPEC=8"
-rem MXFP8 pack has Q8_0 n-gram table (~20.3 GiB). direct streams experts from SSD so the endpoint fits in ~52 GB RAM; ram would lock it all in memory for faster decode.
+rem --spec 5: the engine's quality_flags for this pack (spec 8 is the
+rem generic default; gpu-plan reports the quality set with 5).
+set "SPEC=5"
+rem ple-io direct streams the n-gram table from SSD so it takes no RAM (engine default).
 set "PLE_IO=direct"
-rem heartbeat timeout: an SSD expert read can run past the 60 s default (#1076).
+rem heartbeat timeout: an SSD expert read can run past the 60 s default.
 set "STALL_SECONDS=180"
+rem quality_flags for this pack: keep the experts the GPU does not hold in
+rem page-locked RAM and freeze the adaptive tier (spilled experts are
+rem read-only from RAM here, so swaps only churn the card tier).
+set "RESIDENT_EXPERTS=1"
+set "ADAPT_SWAPS=0"
+set "PEER_ADAPT_SWAPS=0"
 set "TEMPERATURE=1"
 rem reasoning-effort: xhigh is the template default (overthinking); low cuts thinking tokens by half.
 set "REASONING_EFFORT=low"
@@ -52,9 +72,11 @@ rem for the answer and cuts thinking early; 0 = no reserve, N = fixed reserve.
 set "ANSWER_ROOM=auto"
 rem idle-park: a conversation with no turn for this long leaves VRAM (cells back to the KV pool and expert cache); 0 = never.
 set "IDLE_SECONDS=900"
-rem free-RAM gate: squeezed to ~52 GiB (53248 MiB); PLE_IO=direct keeps the expert/n-gram data on SSD.
-rem If this still refuses, lower MAX_CONTEXT (shrinks the int8 KV cache) or RAM_RESERVE.
-set "NEED_FREE_MIB=50248"
+rem free-RAM gate: host total for this pack is 22,185,574,400 bytes (~21.2 GiB)
+rem of experts in RAM above RAM_RESERVE; 36 GiB free is a sane floor for the
+rem resident-experts arena on a 64 GiB box. If this still refuses, lower
+rem MAX_CONTEXT (shrinks the int8 KV cache) or RAM_RESERVE.
+set "NEED_FREE_MIB=36864"
 rem PREWARM=0 = engine only.
 set "PREWARM=1"
 set "PREWARM_BLOCK_MIB=8"
@@ -66,7 +88,7 @@ set "PREWARM_MAX_MINUTES=30"
 set "EXE=%ROOT%bin\basalt.exe"
 set "PY=%ROOT%.venv\Scripts\python.exe"
 set "CLI=%ROOT%cli"
-set "CFG=%CLI%\basalt-cli-qwen4-35b-a3b-basalt-mxfp8.json"
+set "CFG=%CLI%\basalt-cli-qwen4-35b-a3b-ud-q4k-xl-ud3.5.json"
 set "ENGINEV=?"
 if exist "%ROOT%.basalt_version" for /f "usebackq delims=" %%v in ("%ROOT%.basalt_version") do set "ENGINEV=%%v"
 
@@ -80,7 +102,7 @@ call :check_env "%ROOT%"
 if errorlevel 1 ( echo  [x] The .venv does not match uv.lock and could not be repaired - see above. & pause & exit /b 8 )
 if not exist "%PACK%" (
     echo  [x] Model pack missing: %PACK%
-    echo      Download: https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/tree/main
+    echo      Rebuild with convert.py --gguf from Unsloth's Qwen4-35B-A3B UD-Q4_K_XL GGUF.
     pause
     exit /b 2
 )
@@ -133,7 +155,10 @@ if defined GPU_MODE >> "%CFG%" echo     "gpu-mode": "%GPU_MODE%",
 >> "%CFG%" echo     "ram-reserve-mib": %RAM_RESERVE%,
 >> "%CFG%" echo     "spec": %SPEC%,
 >> "%CFG%" echo     "stall-seconds": %STALL_SECONDS%,
->> "%CFG%" echo     "ple-io": "%PLE_IO%"
+>> "%CFG%" echo     "ple-io": "%PLE_IO%",
+if /i "%RESIDENT_EXPERTS%"=="1" >> "%CFG%" echo     "resident-experts": true,
+>> "%CFG%" echo     "adapt-swaps": %ADAPT_SWAPS%,
+>> "%CFG%" echo     "peer-adapt-swaps": %PEER_ADAPT_SWAPS%
 >> "%CFG%" echo   },
 >> "%CFG%" echo   "server": { "host": "%HOST%", "port": %PORT% }
 >> "%CFG%" echo }
@@ -176,7 +201,8 @@ echo   config   %CFG%   log %USERPROFILE%\.cache\basalt\^<id^>\engine.log
 echo.
 
 if /i "%MODE%"=="check" (
-    set "PLAN_ARGS=--gpu-plan --model "%PACK%" --gpu %GPU% --max-context %MAX_CONTEXT% --kv %KV% --ple-io %PLE_IO% --vram-reserve-mib %VRAM_RESERVE% --ram-reserve-mib %RAM_RESERVE%"
+    set "PLAN_ARGS=--gpu-plan --model "%PACK%" --gpu %GPU% --max-context %MAX_CONTEXT% --kv %KV% --ple-io %PLE_IO% --spec %SPEC% --adapt-swaps %ADAPT_SWAPS% --peer-adapt-swaps %PEER_ADAPT_SWAPS% --vram-reserve-mib %VRAM_RESERVE% --ram-reserve-mib %RAM_RESERVE%"
+    if /i "%RESIDENT_EXPERTS%"=="1" set "PLAN_ARGS=!PLAN_ARGS! --resident-experts"
     if defined GPU_MODE set "PLAN_ARGS=!PLAN_ARGS! --gpu-mode %GPU_MODE%"
     echo  [check] config written and validated - engine probe:
     "%EXE%" !PLAN_ARGS!

@@ -7,9 +7,10 @@ CLIENT file list + final hash at 'begin' and then streams exactly one file per
 
     C->S  client_update_begin            -> S->C client_update_started
                                               {final_hash, total_files, total_bytes,
-                                               keep: {dirs, names, suffixes}}
+                                               keep: {dirs, names, suffixes, prefixes}}
     C->S  client_update_next {seq}       -> S->C client_update_file
-                                              {seq, total, path, encoding, content}
+                                              {seq, total, path, encoding, content,
+                                               size, sha256}
     C->S  client_update_next {seq: N+1}  -> S->C client_update_complete
                                               {final_hash, files_sent}
     any problem                          -> S->C client_update_error {message}
@@ -17,9 +18,12 @@ CLIENT file list + final hash at 'begin' and then streams exactly one file per
 seq is 1-based. A file counts as sent once the client asks for the next one, and
 'complete' is only answered after the whole list was sent (seq == total + 1).
 encoding is 'utf-8' for text files and 'base64' for anything that is not UTF-8.
+size/sha256 are sent on every file frame so the CLIENT can verify what arrived
+before trusting it; old updaters ignore the extra fields.
 """
 
 import base64
+import hashlib
 import logging
 import os
 
@@ -27,15 +31,25 @@ from . import version
 
 logger = logging.getLogger("COOLEMS.ClientDist")
 
+# One file per JSON frame; the WS cap is 10 MiB (WEB_RELAY_MAX_MESSAGE_SIZE).
+# Refuse to start a stream that would die mid-pull on an oversized file.
+# Binary files go base64 (+33% inflation): a 7 MiB file becomes a ~9.4 MiB
+# frame, still under the cap with room for the JSON envelope.
+MAX_FILE_BYTES = 7 * 1024 * 1024
 
-def encode_file(path: str) -> tuple[str, str]:
-    """(encoding, content) for one file: 'utf-8' when it decodes, else 'base64'."""
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def encode_file(path: str) -> tuple[str, str, int, str]:
+    """(encoding, content, size, sha256) for one file: 'utf-8' when it decodes, else 'base64'."""
     with open(path, "rb") as f:
         data = f.read()
     try:
-        return "utf-8", data.decode("utf-8")
+        return "utf-8", data.decode("utf-8"), len(data), _sha256_bytes(data)
     except UnicodeDecodeError:
-        return "base64", base64.b64encode(data).decode("ascii")
+        return "base64", base64.b64encode(data).decode("ascii"), len(data), _sha256_bytes(data)
 
 
 def _error(message: str) -> dict:
@@ -61,9 +75,16 @@ class UpdateSession:
         total_bytes = 0
         for rel in files:
             try:
-                total_bytes += os.path.getsize(os.path.join(root, rel))
-            except OSError:
-                pass
+                size = os.path.getsize(os.path.join(root, rel))
+            except OSError as e:
+                logger.error("[CLIENT-DIST] refusing update stream: owned file %s missing: %s", rel, e)
+                return _error(f"owned file {rel} is missing on the SERVER")
+            if size > MAX_FILE_BYTES:
+                logger.error("[CLIENT-DIST] refusing update stream: %s is %d bytes (> %d)",
+                             rel, size, MAX_FILE_BYTES)
+                return _error(f"owned file {rel} is too large for the update stream "
+                              f"({size} bytes > {MAX_FILE_BYTES})")
+            total_bytes += size
         self.root = root
         # The launcher travels FIRST so a crash right after the wipe still leaves a
         # desktop.py in place (the pending check routes the next start to the updater).
@@ -105,7 +126,7 @@ class UpdateSession:
             return _error(f"out-of-order client_update_next seq={seq} (expected {self.sent + 1})")
         rel = self.files[seq - 1]
         try:
-            encoding, content = encode_file(os.path.join(self.root, rel))
+            encoding, content, size, sha256 = encode_file(os.path.join(self.root, rel))
         except OSError as e:
             return _error(f"cannot read {rel}: {e}")
         self.sent = seq
@@ -116,6 +137,8 @@ class UpdateSession:
             "path": rel,
             "encoding": encoding,
             "content": content,
+            "size": size,
+            "sha256": sha256,
         }
 
 

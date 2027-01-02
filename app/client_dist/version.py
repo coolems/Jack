@@ -21,6 +21,7 @@ Never hashed / never sent / never deleted (user + runtime data, by construction)
   - directories: venv, any 'runtimes' dir (tools/runtimes), __pycache__, .temp, logs,
     certs, caches (.pytest_cache/.ruff_cache/.mypy_cache), .git, node_modules,
     client_updater (the frozen updater)
+  - prefixes: providers/llama (OCR runtime DLLs ~800 MiB, provisioned separately)
   - files: user config (settings.json, .api_client_keys.json, addons.json,
     mcp_servers.json, search_engines.json), the stamp/list files themselves,
     pending.json, databases and logs (*.db, *.db-wal, *.db-shm, *.db-journal,
@@ -69,6 +70,12 @@ EXCLUDED_SUFFIXES = (
     ".pyc", ".pyo", ".log", ".tmp",
 )
 
+# Exact POSIX relative prefixes never part of the SERVER-owned set (any depth below
+# the prefix). The OCR llama runtime DLLs (~800 MiB) are per-machine payload
+# provisioned separately and chunked - they must never enter the hash or the
+# one-frame-per-file update stream (WS cap is 10 MiB).
+EXCLUDED_PREFIXES = ("providers/llama",)
+
 # Process-wide state: the folder the SERVER owns, its final hash and the owned-file list.
 _state = {"client_dir": None, "hash": "", "files": []}
 
@@ -103,16 +110,24 @@ def _is_owned(filename: str) -> bool:
     return not low.endswith(EXCLUDED_SUFFIXES)
 
 
+def _is_excluded_prefix(rel: str) -> bool:
+    """True when the POSIX relative path is inside an exact EXCLUDED_PREFIXES prefix."""
+    return any(rel == prefix or rel.startswith(prefix + "/") for prefix in EXCLUDED_PREFIXES)
+
+
 def managed_files(root: str) -> list[str]:
     """Sorted POSIX-style relative paths of every file the SERVER owns under *root*."""
     files: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_DIR_NAMES)
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in EXCLUDED_DIR_NAMES)
         for name in filenames:
             if not _is_owned(name):
                 continue
             full = os.path.join(dirpath, name)
-            files.append(os.path.relpath(full, root).replace(os.sep, "/"))
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            if _is_excluded_prefix(rel):
+                continue
+            files.append(rel)
     files.sort()
     return files
 
@@ -146,6 +161,7 @@ def keep_spec() -> dict:
         "dirs": sorted(EXCLUDED_DIR_NAMES),
         "names": sorted(EXCLUDED_FILE_NAMES),
         "suffixes": list(EXCLUDED_SUFFIXES),
+        "prefixes": sorted(EXCLUDED_PREFIXES),
     }
 
 

@@ -40,6 +40,8 @@ class ManagedFilesTests(unittest.TestCase):
                 ".pytest_cache/v", ".ruff_cache/x", "node_modules/a.js",
                 "client_updater/updater.py", "webview_data/EBWebView/Default/Cookies",
                 "client_version.txt", "client_files.txt", "pending.json",
+                # OCR runtime prefix: never hashed / sent / wiped
+                "providers/llama/cublasLt64_13.dll", "providers/llama/ggml-cuda.dll",
             ):
                 _write(root, rel)
             files = version.managed_files(str(root))
@@ -49,6 +51,29 @@ class ManagedFilesTests(unittest.TestCase):
                 "static/ui/a.js",
                 "tools/builtin/tool.py",
             ])
+
+    def test_llama_prefix_is_exact(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "providers/llama/cuda.dll")
+            _write(root, "providers/llama_sub/x.py")
+            _write(root, "other/llama/x.py")
+            self.assertEqual(version.managed_files(str(root)),
+                             ["other/llama/x.py", "providers/llama_sub/x.py"])
+
+    def test_keep_spec_carries_prefixes(self):
+        spec = version.keep_spec()
+        self.assertEqual(sorted(spec), ["dirs", "names", "prefixes", "suffixes"])
+        self.assertIn("providers/llama", spec["prefixes"])
+
+    def test_dir_exclusion_is_case_insensitive(self):
+        # Windows: 'Venv/' or 'CLIENT_UPDATER/' must never be hashed/sent.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root, "Venv/Lib/site.py")
+            _write(root, "CLIENT_UPDATER/updater.py")
+            _write(root, "app/x.py")
+            self.assertEqual(version.managed_files(str(root)), ["app/x.py"])
 
     def test_sorted_posix_paths(self):
         with tempfile.TemporaryDirectory() as td:
@@ -111,7 +136,7 @@ class RefreshAndStatusTests(unittest.TestCase):
 
     def test_keep_spec_mirrors_the_exclusions(self):
         spec = version.keep_spec()
-        self.assertEqual(sorted(spec), ["dirs", "names", "suffixes"])
+        self.assertEqual(sorted(spec), ["dirs", "names", "prefixes", "suffixes"])
         for d in ("client_updater", "webview_data", ".temp", "venv", "certs", "logs"):
             self.assertIn(d, spec["dirs"])
         for n in ("settings.json", ".api_client_keys.json", "pending.json", "client_version.txt"):

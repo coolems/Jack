@@ -18,12 +18,14 @@
 
     const POLL_MS = 10000;
     const POLL_UPDATING_MS = 2000;
+    const UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
     let _bannerEl = null;
     let _textEl = null;
     let _updateBtn = null;
     let _laterBtn = null;
     let _dismissedHash = null;   // server_hash the user chose "Later" for
     let _updating = false;
+    let _updatingSince = 0;
     let _pollTimer = null;
 
     // ===== DOM =================================================================
@@ -88,6 +90,7 @@
     async function startUpdate() {
         if (_updating) return;
         _updating = true;
+        _updatingSince = Date.now();
         if (_textEl) _textEl.textContent = 'Updating the client — it will restart automatically...';
         if (_updateBtn) _updateBtn.disabled = true;
         if (_laterBtn) _laterBtn.disabled = true;
@@ -110,6 +113,7 @@
 
     function failUpdate(message) {
         _updating = false;
+        _updatingSince = 0;
         if (_textEl) _textEl.textContent = message;
         if (_updateBtn) _updateBtn.disabled = false;
         if (_laterBtn) _laterBtn.disabled = false;
@@ -125,6 +129,11 @@
             if (_updating) {
                 // The CLIENT restarted on the updated code: the verdict is clean now.
                 if (st && st.update_required === false) window.location.reload();
+                // The update never came back: re-enable the buttons so the user
+                // can retry (pending.json makes the next start re-run it).
+                else if (Date.now() - _updatingSince > UPDATE_TIMEOUT_MS) {
+                    failUpdate('Update did not finish — try again.');
+                }
                 return st;
             }
             render(st);

@@ -133,6 +133,18 @@ def _is_local_host_header(raw_host: str) -> bool:
     return bool(_strip_host_port(raw_host)) and _is_loopback_host(raw_host)
 
 
+def _scope_header(scope: dict, name: bytes) -> bytes:
+    """First value of a raw ASGI header pair (list of (name, value)); b"" when absent.
+
+    dict() over the pair list keeps the LAST duplicate, which would let a second
+    Host / credential header silently override the first on a security decision.
+    First-wins matches the HTTP convention used by the rest of the stack."""
+    for k, v in scope.get("headers", []) or []:
+        if k.lower() == name:
+            return v
+    return b""
+
+
 def _set_request_state(scope, **kwargs):
     """Set attributes on scope['state'] so FastAPI Request.state sees them."""
     state_dict = scope.setdefault("state", {})
@@ -157,8 +169,7 @@ def _is_localhost_client(scope: dict) -> bool:
         if not _is_loopback_host(client[0]):
             return False
 
-        headers = dict(scope.get("headers", {}))
-        return _is_local_host_header(headers.get(b"host", b"").decode("utf-8", errors="replace"))
+        return _is_local_host_header(_scope_header(scope, b"host").decode("utf-8", errors="replace"))
     except Exception:
         return False
 
@@ -321,16 +332,15 @@ class APIMiddleware:
         except Exception:  # pragma: no cover - flag check must never break auth
             pass
 
-        # Extract API key from headers
-        headers = dict(scope.get("headers", {}))
+        # Extract API key from headers (first-wins on duplicates - see _scope_header)
         key = None
 
-        auth_header = headers.get(b"authorization", b"").decode("utf-8", errors="replace")
+        auth_header = _scope_header(scope, b"authorization").decode("utf-8", errors="replace")
         if auth_header.lower().startswith("bearer "):
             key = auth_header[7:].strip()
 
         if not key:
-            api_key_header = headers.get(b"x-api-key", b"").decode("utf-8", errors="replace")
+            api_key_header = _scope_header(scope, b"x-api-key").decode("utf-8", errors="replace")
             if api_key_header:
                 key = api_key_header.strip()
 
@@ -399,7 +409,7 @@ class APIMiddleware:
         # SECURITY (2026-10-05): the ?email= query fallback was removed together with
         # ?api_key=: sub-resource URLs now use media tokens (?t=) which carry no identity,
         # so nothing legitimate needs email in a URL anymore.
-        email_header = headers.get(b"x-user-email", b"").decode("utf-8", errors="replace")
+        email_header = _scope_header(scope, b"x-user-email").decode("utf-8", errors="replace")
         if not email_header:
             response = JSONResponse(
                 status_code=HTTP_401_UNAUTHORIZED,

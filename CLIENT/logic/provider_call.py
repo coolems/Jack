@@ -53,6 +53,7 @@ async def call_provider_with_retry(
     _vision_drop_tried = False
     _stall_retried = False
     _conn_retried = False
+    _last_error = None
     for attempt in range(3):
         try:
             provider_call_start = time.time()
@@ -76,6 +77,7 @@ async def call_provider_with_retry(
             return result, stats
 
         except Exception as err:
+            _last_error = err
             # ---- VISION REFUSAL -----------------------------------------------------
             # Tool-only pixels: drop them and retry ONCE text-only. The tool result
             # text is already in history, so the turn can continue with text tools
@@ -171,3 +173,7 @@ async def call_provider_with_retry(
             else:
                 logger.error("[AGENTIC.DEBUG] Second attempt also failed, raising ConnectionError")
                 raise err
+    # All attempts consumed by `continue` retries (e.g. vision -> stall -> connection):
+    # re-raise the last failure instead of falling off the end and returning None,
+    # which would crash the caller unpacking `result, stats` with a TypeError.
+    raise _last_error
