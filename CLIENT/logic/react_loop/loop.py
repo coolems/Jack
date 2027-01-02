@@ -32,7 +32,7 @@ from ..background_jobs import BackgroundJobs
 from ..repeat_guard import RepeatToolCallGuard
 from app.background_job_schema import JOB_TOOL_NAMES
 from ..tool_markup import (
-    parse_markup_tool_calls as _parse_markup_tool_calls,
+    parse_trailing_markup_tool_calls as _parse_trailing_markup_tool_calls,
     looks_like_tool_markup as _looks_like_tool_markup,
 )
 from .errors import _is_context_exhaustion, _loop_boundary, _get_tool_compilation_error
@@ -345,10 +345,20 @@ async def run_react_loop(
                     )
                     stop_reason = "vision_unavailable"
                     final_response = vision_unavailable_reply(
-                        getattr(config, "model", ""),
+                        getattr(_prov_err, "model", None) or getattr(config, "model", ""),
                         image_count=_image_count,
                         filenames=getattr(config, "image_paths", None),
+                        reason=getattr(_prov_err, "reason", "unknown") or "unknown",
+                        detail=getattr(_prov_err, "detail", "") or "",
+                        mmproj_path=getattr(_prov_err, "mmproj_path", None),
                     )
+                    # The notice IS the turn's answer but it never streamed, so the recorder
+                    # holds no speech row for it and the UI (which paints the answer from
+                    # speech rows only) would show an empty block. Capture it here so it is
+                    # flushed as the final cycle_speech frame (live) and persisted in
+                    # turn_log speech (reload) - same path a streamed answer takes.
+                    if cycle is not None:
+                        cycle.capture(final_response, "answer")
                     await _rec(cycle.announce_final(step_no) if cycle else None)
                     break
                 if _is_context_exhaustion(_prov_err) and context_recoveries < MAX_CONTEXT_RECOVERIES:
@@ -560,7 +570,7 @@ async def run_react_loop(
             tool_calls = [tc for tc in raw_tool_calls if _is_valid_tool_call(tc)]
             markup_calls = []
             if not raw_tool_calls and _looks_like_tool_markup(provider_result):
-                markup_calls = _parse_markup_tool_calls(provider_result)
+                markup_calls = _parse_trailing_markup_tool_calls(provider_result)
                 declared = {(d.get("function") or {}).get("name")
                             for d in schema_of(config)}
                 if all(tc["function"]["name"] in declared for tc in markup_calls):

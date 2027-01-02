@@ -99,6 +99,27 @@ class ContextWindowExceededError(RuntimeError):
         self.context_window = context_window
 
 
+class VisionNotAvailableError(RuntimeError):
+    """Image input refused: the backend has no vision projector / no image modality.
+
+    Raised when a chat frame arrives with error_type == "vision_not_available" (the
+    SERVER-side typed error). Carries reason/detail/model/mmproj_path so the reply can
+    say WHY (projector not enabled on the server, mmproj not loaded, model has no image
+    input) instead of a generic "vision is not available". Subclasses RuntimeError so
+    existing guards (provider_call vision check, react_loop) keep catching it.
+    """
+
+    error_type = "vision_not_available"
+
+    def __init__(self, message: str, *, model: str = None, reason: str = "unknown",
+                 detail: str = "", mmproj_path: str = None):
+        super().__init__(message)
+        self.model = model
+        self.reason = reason or "unknown"
+        self.detail = detail or ""
+        self.mmproj_path = mmproj_path
+
+
 def raise_for_error_frame(msg: dict) -> None:
     """Raise the right exception for a SERVER ``{'type': 'error'}`` frame.
 
@@ -124,6 +145,14 @@ def raise_for_error_frame(msg: dict) -> None:
     if isinstance(err_msg, str) and _CATALOG_DUMP_RE.match(err_msg):
         logger.debug(f"[ERRORS] Full SERVER error message: {err_msg}")
         err_msg = summarize_error_message(err_msg)
+    if isinstance(msg, dict) and msg.get("error_type") == "vision_not_available":
+        raise VisionNotAvailableError(
+            err_msg,
+            model=msg.get("model"),
+            reason=msg.get("reason") or "unknown",
+            detail=msg.get("detail") or "",
+            mmproj_path=msg.get("mmproj_path"),
+        )
     if isinstance(msg, dict) and msg.get("error_type") == "context_window_exceeded":
         raise ContextWindowExceededError(
             err_msg,

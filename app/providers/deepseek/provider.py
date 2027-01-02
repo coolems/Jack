@@ -281,6 +281,8 @@ class DeepSeekProvider(BaseProvider):
             "pick a model that reports image input (deepseek-flash), or switch "
             "config.SERVER_BACKEND back to \"llama\" with a vision-capable GGUF.",
             model=model,
+            reason="model_no_image_modality",
+            detail="This DeepSeek model's /models entry lists no image input modality.",
         )
 
     def _deepseek_error(self, exc: Exception) -> Exception:

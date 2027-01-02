@@ -227,7 +227,13 @@ async def run_chat_core(server_provider, provider, sink, *, model: str, messages
         # same message in its "Vision Not Available" card; error_type lets it render
         # that dedicated card instead of a generic provider error.
         logger.warning(f"[SERVER] Vision unavailable for conv={conv_id}: {e}")
-        await _sink_send_frame(sink, {"type": "error", "message": str(e), "error_type": e.error_type})
+        await _sink_send_frame(sink, {
+            "type": "error", "message": str(e), "error_type": e.error_type,
+            "reason": getattr(e, "reason", "unknown") or "unknown",
+            "detail": getattr(e, "detail", "") or "",
+            "model": getattr(e, "model", None) or model,
+            "mmproj_path": getattr(e, "mmproj_path", None),
+        })
 
     except BackendUnavailableError as e:
         # Recoverable: the backend engine is down/restarting (503, OOM, no-progress watchdog,

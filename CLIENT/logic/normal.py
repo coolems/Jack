@@ -97,9 +97,12 @@ async def _stream_normal_turn(config: NormalModeConfig, messages: List[Dict]):
                 f"Answering that the image cannot be seen (no text-only retry)."
             )
             return vision_unavailable_reply(
-                config.model,
+                getattr(err, "model", None) or config.model,
                 image_count=len(getattr(config, "image_data", None) or []),
                 filenames=getattr(config, "image_paths", None),
+                reason=getattr(err, "reason", "unknown") or "unknown",
+                detail=getattr(err, "detail", "") or "",
+                mmproj_path=getattr(err, "mmproj_path", None),
             ), None
         raise
 

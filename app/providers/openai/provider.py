@@ -245,6 +245,8 @@ class OpenAIProvider(BaseProvider):
             "vision-capable model (gpt-4o, gpt-5, o3), or switch config.SERVER_BACKEND "
             "back to \"llama\" with a vision-capable GGUF.",
             model=model,
+            reason="model_no_image_modality",
+            detail="This OpenAI model's metadata lists no image input.",
         )
 
     def _openai_error(self, exc: Exception) -> Exception:

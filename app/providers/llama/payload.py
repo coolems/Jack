@@ -49,7 +49,8 @@ def build_llama_payload(
     # retired per-message exact count that an older client may still send), tags the
     # current user prompt with `_protect`, and re-attaches `_image_paths` /
     # `_file_contents`; none of that belongs in the llama.cpp payload.
-    _INTERNAL_KEYS = ("_est_tokens", "_exact_tokens", "_protect", "_image_paths", "_file_contents")
+    _INTERNAL_KEYS = ("_est_tokens", "_exact_tokens", "_protect", "_image_paths", "_file_contents",
+                      "_user_images")
     messages = [
         {k: v for k, v in m.items() if k not in _INTERNAL_KEYS} if isinstance(m, dict) else m
         for m in (messages or [])

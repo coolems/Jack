@@ -187,7 +187,16 @@ def build_messages(
     # It is internal metadata only - the SERVER strips it in build_llama_payload().
     current_message["_protect"] = True
     if image_data:
-        current_message["images"] = image_data
+        current_message["images"] = list(image_data)
+    # Provenance (always set, empty when the user uploaded nothing): the pixels
+    # the USER uploaded with this turn. Tool-viewed pixels (view_image /
+    # screenshots) are appended to "images" later by
+    # attach_images_to_current_user_message() and must never be mistaken for
+    # these - a vision refusal caused only by tool pixels may drop those and
+    # retry, but a refusal on user pixels ends the turn honestly. An absent
+    # marker means unknown provenance (hand-built messages): treat every
+    # pixel as user-owned.
+    current_message["_user_images"] = list(image_data or [])
     messages.append(current_message)
 
     return messages
@@ -252,6 +261,62 @@ def attach_images_to_current_user_message(messages: List[Dict], new_b64_list: Li
         except Exception:
             pass
     return added
+
+
+def _protected_user_message(messages: List[Dict]):
+    """The protected current user message (last role=user with _protect), or None."""
+    for msg in reversed(messages or []):
+        if isinstance(msg, dict) and msg.get("role") == "user" and msg.get("_protect"):
+            return msg
+    return None
+
+
+def has_user_images(messages: List[Dict]) -> bool:
+    """True when the protected message carries USER-uploaded pixels (_user_images).
+
+    Only build_messages() sets _user_images, so a missing marker means the
+    provenance is unknown and every pixel on the message must be treated as
+    user-owned (never droppable)."""
+    target = _protected_user_message(messages)
+    if target is None:
+        return False
+    return bool(target.get("_user_images"))
+
+
+def drop_tool_images(messages: List[Dict]) -> int:
+    """Drop TOOL-viewed pixels from the protected message, keeping user pixels.
+
+    Removes every entry of target["images"] that is not in target["_user_images"]
+    (the user-uploaded set recorded by build_messages). Returns how many were
+    dropped. Returns 0 - dropping nothing - when there is no protected message,
+    when provenance is unknown (no _user_images marker: everything counts as
+    user-owned), or when only user pixels are present. User pixels are never
+    removed by this function.
+    """
+    target = _protected_user_message(messages)
+    if target is None:
+        return 0
+    user_images = target.get("_user_images")
+    if user_images is None:
+        return 0  # unknown provenance: treat all pixels as user-owned
+    current = list(target.get("images") or [])
+    if not current:
+        return 0
+    user_set = set(user_images)
+    kept = [b for b in current if b in user_set]
+    dropped = len(current) - len(kept)
+    if dropped <= 0:
+        return 0
+    if kept:
+        target["images"] = kept
+    else:
+        target.pop("images", None)
+    from utils.history_manager import invalidate_message_tokens
+    try:
+        invalidate_message_tokens(target)  # images changed -> refresh cached token count
+    except Exception:
+        pass
+    return dropped
 
 
 async def push_token_stats(websocket: Any, stats: Any, session_stats: Optional[Dict] = None):

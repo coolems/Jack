@@ -25,7 +25,7 @@ _DROP_KEYS = ("top_k", "min_p", "presence_penalty", "frequency_penalty",
 # convert it to image_url content BEFORE this cleanup runs; stripping it here is a safety
 # net so the raw base64 key never leaks into a DeepSeek body from any other call site.
 _INTERNAL_KEYS = ("_est_tokens", "_exact_tokens", "_protect", "_image_paths",
-                  "_file_contents", "images")
+                  "_file_contents", "_user_images", "images")
 
 
 def _reasoning_active(thinking_body: Optional[Dict], messages: List[Dict]) -> bool:

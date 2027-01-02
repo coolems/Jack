@@ -25,15 +25,24 @@ class VisionNotAvailableError(Exception):
         model:       The requested/loaded model name (as received in the payload).
         mmproj_path: Full path to a compatible projector if one was found on disk,
                      else None. Lets the UI tell the user exactly what to do.
+        reason:      Stable machine tag for WHY vision is unavailable, so the client
+                     can say the right thing instead of guessing: "projector_not_enabled"
+                     (server started without its vision encoder / mmproj),
+                     "model_no_image_modality" (this model has no image input),
+                     "probe_failed" (could not verify), or "unknown".
+        detail:      Human-readable cause from the backend, for the client reply.
     """
 
     error_type = "vision_not_available"
 
     def __init__(self, message: str, model: Optional[str] = None,
-                 mmproj_path: Optional[str] = None):
+                 mmproj_path: Optional[str] = None, reason: str = "unknown",
+                 detail: str = ""):
         super().__init__(message)
         self.model = model
         self.mmproj_path = mmproj_path
+        self.reason = reason or "unknown"
+        self.detail = detail or ""
 
 
 def _looks_like_mmproj_error(err_text: str) -> bool:
@@ -139,6 +148,20 @@ def build_vision_error_message(model_filename: str) -> tuple[str, Optional[str]]
 
 
 def make_vision_error(model_filename: str) -> VisionNotAvailableError:
-    """Convenience: build + raise-ready VisionNotAvailableError for a model."""
+    """Convenience: build + raise-ready VisionNotAvailableError for a model.
+
+    The reason distinguishes "a projector exists on disk but the server was not
+    started with it" (projector_not_enabled) from "no projector exists for this
+    model at all" (model_no_image_modality).
+    """
     message, mmproj_path = build_vision_error_message(model_filename)
-    return VisionNotAvailableError(message, model=model_filename, mmproj_path=mmproj_path)
+    info = check_model_vision(model_filename)
+    if info.get("mmproj_found"):
+        reason = "projector_not_enabled"
+        detail = ("A compatible mmproj projector exists on disk but the server was "
+                  "started without loading it.")
+    else:
+        reason = "model_no_image_modality"
+        detail = "No compatible mmproj projector was found for this model."
+    return VisionNotAvailableError(message, model=model_filename,
+                                   mmproj_path=mmproj_path, reason=reason, detail=detail)

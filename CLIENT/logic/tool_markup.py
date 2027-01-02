@@ -13,9 +13,22 @@ _BARE = re.compile(rf"<({_NAME})\s*>(.*?)</\1\s*>", re.I | re.S)
 _START = re.compile(rf"<(?:tool_call\s*>|(?:function|parameter)\s*=\s*{_NAME}\s*>)", re.I)
 _PLACEHOLDERS = {"name", "tool", "function", "function_name", "tool_name", "tool_call", "tools"}
 _DECODER = json.JSONDecoder(strict=False)
+_ARGUMENTS = re.compile(r"^\s*<arguments\s*>(.*?)</arguments\s*>\s*\Z", re.I | re.S)
 
 
 def _parameters(body):
+    body = body.strip()
+    if body.lower().startswith("<arguments"):
+        match = _ARGUMENTS.match(body)
+        if not match:
+            raise ValueError("invalid arguments block")
+        inner = match.group(1).strip()
+        if not inner:
+            return {}
+        parsed, end = _DECODER.raw_decode(inner)
+        if inner[end:].strip() or not isinstance(parsed, dict):
+            raise ValueError("arguments must be one JSON object")
+        return parsed
     args = {}
     while body := body.lstrip():
         match = _PARAM.match(body) or _BARE.match(body)
@@ -73,6 +86,51 @@ def extract_markup_tool_names(text):
     return list(dict.fromkeys(call["function"]["name"] for call in parse_markup_tool_calls(text)))
 
 
+def parse_trailing_markup_tool_calls(text):
+    """Parse tool markup that closes a reply, allowing narration before it.
+
+    Local models often narrate before a protocol block ("I will edit it
+    now:<tool_call>...</tool_call>"). The markup must consume the rest of the reply
+    (only whitespace may follow), so prose examples and partial calls are rejected.
+    Returns [] when no complete trailing call exists.
+    """
+    if not isinstance(text, str) or not text:
+        return []
+    calls = parse_markup_tool_calls(text)
+    if calls:
+        return calls
+    for match in _START.finditer(text):
+        calls = parse_markup_tool_calls(text[match.start():])
+        if calls:
+            return calls
+    return []
+
+
 def looks_like_tool_markup(text):
-    """Recognize a raw protocol reply, including malformed and nameless blocks."""
-    return isinstance(text, str) and _START.match(text.lstrip()) is not None
+    """Recognize a raw protocol reply, including malformed and nameless blocks.
+
+    A reply may narrate before the block. Complete blocks are detected at the tail;
+    an unclosed opener is accepted there only in protocol shape (truncated output).
+    """
+    if not isinstance(text, str) or not text:
+        return False
+    if _START.match(text.lstrip()):
+        return True
+    if re.search(r"<tool_call\s*>[\s\S]*</tool_call\s*>\s*\Z", text, re.I):
+        return True
+    if re.search(rf"<function\s*=\s*{_NAME}\s*>[\s\S]*</function\s*>\s*\Z", text, re.I):
+        return True
+    for opener in _OPEN.finditer(text):
+        after = text[opener.end():]
+        if re.search(r"</tool_call\s*>", after, re.I):
+            continue
+        if re.match(r"\s*(?:<function\s*=|\{|\Z)", after, re.I):
+            return True
+    function_open = re.compile(rf"<function\s*=\s*{_NAME}\s*>", re.I)
+    for opener in function_open.finditer(text):
+        after = text[opener.end():]
+        if re.search(r"</function\s*>", after, re.I):
+            continue
+        if re.match(r"\s*(?:<arguments\s*>|<parameter\s*=|\{|\Z)", after, re.I):
+            return True
+    return False

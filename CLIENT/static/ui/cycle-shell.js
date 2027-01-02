@@ -897,6 +897,14 @@ const CycleShell = {
             if (r.kind === 'speech') this.appendStream(block, r.d.kind, r.d.text, r.d.step_no, !!r.d.final);
         }
 
+        // A turn whose answer never streamed (vision refusal notice, stop message, loop
+        // fallback) has no speech row: its text lives only in payload.final. Paint it into
+        // the strip so a rebuilt block is not an empty shell (mirrors CycleBlock.settle).
+        if (!(p.speech || []).length && block.finalText) {
+            this.appendStream(block, 'answer', block.finalText,
+                              Math.max(1, Number(block.counts.turns || 0)), true);
+        }
+
         // NO last-tool strip here (user rule 2026-11-08, revised): a rebuilt turn is a
         // SETTLED turn - its answer was already delivered, so the live strip must not come
         // back. The tool rows above carry the same information in the expanded body.

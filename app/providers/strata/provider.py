@@ -60,6 +60,11 @@ class StrataProvider(LlamaProvider):
                                      label="Strata")
         self._images_enabled: Optional[bool] = None
         self._images_checked_at: float = 0.0
+        # Last probe outcome: "explicit" (200 + images:false from /health) vs
+        # "probe_failed" (non-200 / exception). _vision_error words the refusal
+        # differently for the two: an explicit false is a projector-not-enabled
+        # fact; a probe failure must not claim the endpoint said images:false.
+        self._images_probe_state: str = "probe_failed"
 
     @property
     def name(self) -> str:
@@ -253,17 +258,20 @@ class StrataProvider(LlamaProvider):
         if self._images_enabled is not None and (now - self._images_checked_at) < _VISION_PROBE_TTL_SEC:
             return self._images_enabled
         enabled = False
+        probe_state = "probe_failed"
         try:
             client = await get_async_client()
             resp = await client.get(f"{self._api_url}/health", headers=self._headers)
             if resp.status_code == 200:
                 enabled = bool(resp.json().get("images", False))
+                probe_state = "explicit"
             else:
                 logger.debug("[STRATA] /health returned HTTP %s - treating vision as unavailable",
                              resp.status_code)
         except Exception as e:
             logger.debug("[STRATA] /health capability probe failed: %s", e)
         self._images_enabled = enabled
+        self._images_probe_state = probe_state
         self._images_checked_at = now
         return enabled
 
@@ -273,12 +281,25 @@ class StrataProvider(LlamaProvider):
         Same exception type llama.cpp uses, so chat_relay logs one clean line and the
         CLIENT shows its "Vision Not Available" card without retrying forever.
         """
+        if self._images_probe_state == "explicit":
+            return VisionNotAvailableError(
+                "I'm sorry, but vision is not available with the strata backend right now: this "
+                "Strata endpoint reports images:false in /health, so its vision projector "
+                "(vision encoder) is not enabled on the server. Restart Strata with the "
+                "vision encoder enabled (--vision gpu / --vision cpu) so /health reports "
+                "images:true, then send the image again.",
+                model=model,
+                reason="projector_not_enabled",
+                detail=("Strata endpoint reports images:false in /health - the vision "
+                        "projector (vision encoder) is not enabled on the server."),
+            )
         return VisionNotAvailableError(
-            "I'm sorry, but vision is not available with the strata backend right now: this "
-            "Strata endpoint reports images:false in /health, so it cannot see images. "
-            "Send text only, or switch config.SERVER_BACKEND back to \"llama\" with a "
-            "vision-capable model (and its mmproj) to work with images.",
+            "I'm sorry, but vision is not available with the strata backend right now: the "
+            "/health capability probe failed, so image support could not be verified. "
+            "Check that Strata is running and reports images:true in /health, then retry.",
             model=model,
+            reason="probe_failed",
+            detail="Strata /health capability probe failed; vision support could not be verified.",
         )
 
     # ---- OCR --------------------------------------------------------------

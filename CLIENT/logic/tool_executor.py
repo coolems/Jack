@@ -295,7 +295,7 @@ class ToolExecutor:
         self,
         tool_name: str,
         tool_args: Dict,
-        conversation_history: list,
+        conversation_history: list = None,
         websocket: Any = None,
         silent: bool = False,
         live_messages: list = None,
@@ -760,18 +760,42 @@ class ToolExecutor:
 
         # Re-attach extracted pixels to the protected current-user message so the next
         # provider call in the ReAct loop actually carries them (dedupe + size cap inside).
+        # Vision gate (fix 1): only when the provider answers the capability question
+        # SYNCHRONOUSLY (DeepSeek/OpenAI _model_supports_images) and the answer is
+        # KNOWN False do we skip the attach - the tool result text already carries
+        # the file path / rect, and the model can re-observe with cua_get_state.
+        # The common CoolemsClientProvider (WS relay) has no capability API, and
+        # Strata/Llama probe asynchronously or server-side, so for them the
+        # answer is unknown and we attach as before; provider_call drops
+        # tool-only pixels and retries once if the backend then refuses.
+        # The tool itself is never blocked: its file is still saved on disk.
         if _pending_images:
-            try:
-                from .base_mode import attach_images_to_current_user_message
-                _attach_target = live_messages if live_messages is not None else (conversation_history or [])
-                _added = attach_images_to_current_user_message(_attach_target, _pending_images)
-
+            _vision_known_false = False
+            _supports = getattr(self.provider, "_model_supports_images", None)
+            if callable(_supports):
+                try:
+                    _vision_known_false = not _supports(self.current_model)
+                except Exception as _cap_err:
+                    logger.debug(f"[AGENTIC.DEBUG] Vision capability probe failed (non-fatal): {_cap_err}")
+            if _vision_known_false:
                 logger.info(
-                    f"[AGENTIC.DEBUG] ToolExecutor.execute() - Re-attached {_added}/{len(_pending_images)} "
-                    f"tool image(s) from '{tool_name}' to the current user prompt for next provider call"
+                    f"[AGENTIC.DEBUG] ToolExecutor.execute() - NOT re-attaching {len(_pending_images)} "
+                    f"tool image(s) from '{tool_name}': provider reports no vision for "
+                    f"'{self.current_model}'; tool result text (path/rect) stands, "
+                    f"use cua_get_state for a text view."
                 )
-            except Exception as _attach_err:
-                logger.warning(f"[AGENTIC.DEBUG] Image re-attach failed (non-fatal): {_attach_err}")
+            else:
+                try:
+                    from .base_mode import attach_images_to_current_user_message
+                    _attach_target = live_messages if live_messages is not None else (conversation_history or [])
+                    _added = attach_images_to_current_user_message(_attach_target, _pending_images)
+
+                    logger.info(
+                        f"[AGENTIC.DEBUG] ToolExecutor.execute() - Re-attached {_added}/{len(_pending_images)} "
+                        f"tool image(s) from '{tool_name}' to the current user prompt for next provider call"
+                    )
+                except Exception as _attach_err:
+                    logger.warning(f"[AGENTIC.DEBUG] Image re-attach failed (non-fatal): {_attach_err}")
 
         total_elapsed = time.time() - exec_start
         logger.debug(f"[AGENTIC.DEBUG] ToolExecutor.execute() - COMPLETE | tool='{tool_name}' total_time={total_elapsed:.2f}s")

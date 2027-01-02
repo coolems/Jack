@@ -232,6 +232,14 @@ const CycleBlock = {
         this._stopTurnTimer(block);
         CycleShell.clearLastTool(block);
         CycleShell.settleStream(block);
+        // A final answer that never streamed (vision refusal notice, stop message, loop
+        // fallback) exists only in `finalText`: with no speech text the strip stays hidden
+        // and the block reads as an empty shell. Paint it as the answer so the text the
+        // turn ended with is actually on screen.
+        if (block.finalText && !this._hasAiText(block)) {
+            CycleShell.appendStream(block, 'answer', block.finalText,
+                                    Math.max(1, Number(block.counts.turns || 0)), true);
+        }
         // The turn is over: it keeps its strip only if it actually produced a message, and
         // that strip collapses to its newest message (no stack of steps left on screen).
         this.refreshAiVisibilityBlock(block);
